@@ -1,0 +1,15 @@
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Local scratch & raw source assets (not part of the repository)
+photos/
+*.tmp
+*.log
+.DS_Store

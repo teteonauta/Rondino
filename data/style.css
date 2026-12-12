@@ -1,0 +1,561 @@
+/* Rondino — Native Libadwaita / GTK4 stylesheet
+ * Matches GNOME Files (Nautilus) list appearance + Apple Music floating bottom player bar.
+ */
+
+/* ==========================================================================
+ * Opaque GNOME HIG Floating Bottom Player Bar (clean, zero blur artifacts)
+ * ========================================================================== */
+
+.floating-player-shadow {
+    border-radius: 16px;
+    box-shadow: 0 6px 20px alpha(black, 0.22),
+                0 1px 3px alpha(black, 0.12);
+}
+
+.floating-player-bar {
+    background-color: @popover_bg_color;
+    border: 1px solid @borders;
+    border-radius: 16px;
+    padding: 7px 12px;
+}
+
+.floating-cover-btn {
+    padding: 0;
+    border-radius: 8px;
+}
+
+.floating-cover-frame {
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 8px;
+    border: 1px solid alpha(@window_fg_color, 0.08);
+    background-color: alpha(@window_fg_color, 0.05);
+}
+
+.floating-track-title {
+    font-weight: 700;
+    padding: 1px 1px;
+}
+
+.floating-play-btn {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: @window_fg_color;
+    color: @window_bg_color;
+    transition: opacity 120ms ease;
+}
+
+.floating-play-btn:hover {
+    opacity: 0.88;
+}
+
+.floating-transport-btn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 4px;
+    border-radius: 999px;
+}
+
+.floating-secondary-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 4px;
+    border-radius: 999px;
+    opacity: 0.72;
+    transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.floating-secondary-btn:hover,
+.floating-secondary-btn:checked {
+    opacity: 1.0;
+}
+
+.floating-secondary-btn.accent-active,
+.floating-secondary-btn:checked {
+    color: @accent_color;
+    background-color: alpha(@accent_bg_color, 0.14);
+}
+
+/* Compact horizontal volume popover */
+popover.compact-volume-popover > contents {
+    padding: 4px 6px;
+}
+
+button.compact-mute-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 3px;
+    border-radius: 999px;
+}
+
+scale.compact-volume-scale {
+    padding: 0;
+    margin: 0;
+    min-height: 18px;
+}
+
+scale.compact-volume-scale trough {
+    min-height: 4px;
+    border-radius: 999px;
+}
+
+scale.compact-volume-scale slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
+}
+
+/* Keep context menus crisp and compact so every item displays without scrollbars */
+popover.rondino-context-menu modelbutton {
+    min-height: 28px;
+    padding: 2px 10px;
+}
+
+.floating-time-label {
+    font-size: 0.74em;
+    min-width: 32px;
+}
+
+scale.floating-progress-scale {
+    padding: 0;
+    margin: 0;
+    min-height: 12px;
+}
+
+scale.floating-progress-scale trough {
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.14);
+}
+
+scale.floating-progress-scale highlight {
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: @accent_bg_color;
+}
+
+scale.floating-progress-scale slider {
+    min-width: 10px;
+    min-height: 10px;
+    margin: -3px;
+    border-radius: 999px;
+    background-color: @accent_bg_color;
+    border: none;
+    opacity: 0.0;
+    transition: opacity 120ms ease;
+}
+
+.floating-player-bar:hover scale.floating-progress-scale slider,
+scale.floating-progress-scale:hover slider,
+scale.floating-progress-scale:focus slider {
+    opacity: 1.0;
+}
+
+/* ==========================================================================
+ * Navigation Sidebar, Transparent SearchBar & Reorder Controls
+ * ========================================================================== */
+
+searchbar.rondino-search-bar > revealer > box {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 4px 10px 6px 10px;
+}
+
+.rondino-sidebar-scroll {
+    padding-top: 2px;
+    padding-bottom: 12px;
+}
+
+list.navigation-sidebar row.sidebar-section-row {
+    min-height: 26px;
+    margin-top: 10px;
+    margin-bottom: 2px;
+    padding: 2px 6px 2px 10px;
+    background: transparent;
+}
+
+list.navigation-sidebar row.sidebar-section-row:first-child {
+    margin-top: 2px;
+}
+
+.sidebar-section-label {
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+list.navigation-sidebar row.drop-highlight {
+    box-shadow: inset 0 2px 0 0 @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.10);
+}
+
+/* ==========================================================================
+ * Content Area Headers
+ * ========================================================================== */
+
+.content-view-header {
+    padding: 14px 22px 8px 22px;
+}
+
+/* ==========================================================================
+ * Fixed-Card Harmonic Albums & Playlists Grid (HarmonicGrid)
+ * ========================================================================== */
+
+.harmonic-grid {
+    background: transparent;
+}
+
+.album-card {
+    padding: 6px;
+    border-radius: 11px;
+    background-color: transparent;
+    transition: background-color 140ms ease;
+}
+
+.album-card:hover {
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+.album-cover-frame {
+    border-radius: 8px;
+    border: 1px solid alpha(@window_fg_color, 0.10);
+    background-color: @card_bg_color;
+}
+
+.album-play-overlay-btn {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 999px;
+    margin: 8px;
+    background-color: alpha(@card_bg_color, 0.94);
+    color: @window_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.10);
+    opacity: 0.0;
+    transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.album-card:hover .album-play-overlay-btn,
+.album-play-overlay-btn:hover,
+.album-play-overlay-btn:focus {
+    opacity: 1.0;
+    box-shadow: 0 2px 6px alpha(black, 0.24);
+}
+
+.album-play-overlay-btn:hover {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
+
+.album-card-title {
+    font-weight: 600;
+    font-size: 0.88em;
+    margin-top: 6px;
+}
+
+.album-card-artist {
+    font-size: 0.80em;
+    opacity: 0.65;
+}
+
+/* ==========================================================================
+ * Nautilus-Style Track List (Gtk.ColumnView — borderless floating rounded rows)
+ * Matches GNOME Files list view with 3 zoom densities (small / medium / large).
+ * ========================================================================== */
+
+columnview.nautilus-track-view {
+    background-color: transparent;
+    padding: 0 12px;
+}
+
+columnview.nautilus-track-view > listview {
+    background-color: transparent;
+    padding: 4px 0 112px 0;
+}
+
+columnview.nautilus-track-view > listview > row {
+    margin: 1px 0;
+    padding: 0;
+    border-radius: 9px;
+    border: none;
+    background-color: transparent;
+    transition: background-color 110ms ease;
+}
+
+columnview.nautilus-track-view > listview > row > cell {
+    padding: 0;
+}
+
+columnview.nautilus-track-view > listview > row:hover {
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+columnview.nautilus-track-view > listview > row:selected {
+    background-color: alpha(@window_fg_color, 0.11);
+}
+
+columnview.nautilus-track-view.zoom-small > listview > row .track-cell-hit {
+    min-height: 36px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+
+columnview.nautilus-track-view.zoom-medium > listview > row .track-cell-hit {
+    min-height: 46px;
+    padding-top: 5px;
+    padding-bottom: 5px;
+}
+
+columnview.nautilus-track-view.zoom-large > listview > row .track-cell-hit {
+    min-height: 62px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+
+columnview.nautilus-track-view.no-covers.zoom-small > listview > row .track-cell-hit {
+    min-height: 32px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+
+columnview.nautilus-track-view.no-covers.zoom-medium > listview > row .track-cell-hit {
+    min-height: 38px;
+    padding-top: 5px;
+    padding-bottom: 5px;
+}
+
+columnview.nautilus-track-view.no-covers.zoom-large > listview > row .track-cell-hit {
+    min-height: 46px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+
+.track-row-cover {
+    border-radius: 6px;
+    border: 1px solid alpha(@window_fg_color, 0.08);
+    background-color: alpha(@window_fg_color, 0.04);
+}
+
+.track-row-title {
+    font-weight: 500;
+}
+
+.track-row-title.is-playing {
+    font-weight: 700;
+    color: @accent_color;
+}
+
+.song-playing-indicator {
+    color: @accent_color;
+}
+
+button.song-fav-button {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px;
+    border-radius: 999px;
+    opacity: 0.42;
+    transition: opacity 120ms ease, color 120ms ease;
+}
+
+button.song-fav-button:hover {
+    opacity: 1.0;
+}
+
+button.song-fav-button.is-favorite {
+    opacity: 1.0;
+    color: @accent_color;
+}
+
+/* ==========================================================================
+ * Right Side Drawer (Lyrics & Up Next Queue)
+ * ========================================================================== */
+
+.right-drawer-surface {
+    background-color: @window_bg_color;
+    border-left: 1px solid @borders;
+}
+
+.lyrics-panel {
+    background-color: transparent;
+}
+
+.lyrics-mode-badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: alpha(@accent_bg_color, 0.14);
+    color: @accent_color;
+    font-weight: 600;
+}
+
+button.lyrics-line-btn {
+    padding: 6px 10px;
+    border-radius: 10px;
+    transition: opacity 280ms ease, transform 280ms ease, background-color 180ms ease;
+}
+
+button.lyrics-line-btn:hover {
+    background-color: alpha(@window_fg_color, 0.05);
+}
+
+button.lyrics-line-btn .lyrics-line-label {
+    font-size: 1.18em;
+    font-weight: 700;
+    line-height: 1.32;
+    transition: color 260ms ease;
+}
+
+button.lyrics-line-btn.past {
+    opacity: 0.30;
+    transform: scale(0.98);
+}
+
+button.lyrics-line-btn.upcoming {
+    opacity: 0.48;
+    transform: scale(0.99);
+}
+
+button.lyrics-line-btn.active {
+    opacity: 1.0;
+    transform: scale(1.03);
+}
+
+button.lyrics-line-btn.active .lyrics-line-label {
+    color: @window_fg_color;
+}
+
+.lyrics-plain-text {
+    font-size: 1.05em;
+    line-height: 1.55;
+    opacity: 0.88;
+}
+
+button.queue-remove-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px;
+    border-radius: 999px;
+    opacity: 0.55;
+}
+
+button.queue-remove-btn:hover {
+    opacity: 1.0;
+}
+
+/* ==========================================================================
+ * Detail Banners & Playlist Cover Editor Swatches
+ * ========================================================================== */
+
+.detail-banner {
+    padding: 18px 24px 16px 24px;
+    border-bottom: 1px solid @borders;
+}
+
+.detail-cover-btn {
+    padding: 0;
+    border-radius: 12px;
+}
+
+.detail-cover-frame {
+    border-radius: 12px;
+    border: 1px solid alpha(@window_fg_color, 0.10);
+    box-shadow: 0 4px 14px alpha(black, 0.16);
+}
+
+.detail-title {
+    font-size: 1.55em;
+    font-weight: 800;
+}
+
+.detail-subtitle {
+    font-size: 1.00em;
+    font-weight: 600;
+    color: @accent_color;
+}
+
+.detail-subtitle-muted {
+    font-size: 1.00em;
+    font-weight: 500;
+    opacity: 0.72;
+}
+
+.detail-meta {
+    font-size: 0.86em;
+    opacity: 0.65;
+}
+
+.artist-avatar {
+    border-radius: 999px;
+    border: 1px solid alpha(@window_fg_color, 0.10);
+}
+
+/* Per-album sections inside Artists, Genres, and multi-disc Album views
+ * Match SongsTable's exact row heights and hover highlight proportions. */
+list.artist-album-tracks {
+    background-color: transparent;
+}
+
+list.artist-album-tracks > row.artist-track-row {
+    border-radius: 9px;
+    min-height: 38px;
+    padding: 5px 12px;
+    margin: 1px 0;
+    background-color: transparent;
+    transition: background-color 110ms ease;
+}
+
+list.artist-album-tracks.zoom-small > row.artist-track-row {
+    min-height: 32px;
+    padding: 4px 12px;
+}
+
+list.artist-album-tracks.zoom-medium > row.artist-track-row {
+    min-height: 38px;
+    padding: 5px 12px;
+}
+
+list.artist-album-tracks.zoom-large > row.artist-track-row {
+    min-height: 46px;
+    padding: 6px 12px;
+}
+
+list.artist-album-tracks > row.artist-track-row:hover {
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+.disc-section-heading {
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    margin-top: 6px;
+    margin-bottom: 2px;
+    margin-left: 8px;
+}
+
+.lyrics-editor-text {
+    background-color: transparent;
+    font-size: 0.96em;
+}
+
+.cover-swatch-btn {
+    padding: 3px;
+    border-radius: 8px;
+    border: 2px solid transparent;
+}
+
+.cover-swatch-btn.selected-swatch {
+    border-color: @accent_bg_color;
+}
+
+.cover-swatch-frame {
+    border-radius: 6px;
+}
+
+button.banner-circle-btn,
+menubutton.banner-circle-btn > button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 9999px;
+}

@@ -1,0 +1,1226 @@
+"""Main application window: GNOME HIG top bar, Nautilus-style lists, floating bottom player."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+gi.require_version("GObject", "2.0")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
+
+from rondino import APP_NAME
+from rondino.library import LibraryManager
+from rondino.models import Playlist
+from rondino.mpris import MprisService
+from rondino.player import PlayerController
+from rondino.preferences import PreferencesStore, ZOOM_LEVELS
+from rondino.widgets.albums_view import AlbumsView
+from rondino.widgets.artists_view import ArtistsView
+from rondino.widgets.floating_player import FloatingPlayerBar
+from rondino.widgets.genres_view import GenresView
+from rondino.widgets.lyrics_view import LyricsPanel
+from rondino.widgets.playlist_dialog import PlaylistEditorDialog
+from rondino.widgets.playlists_view import PlaylistDetailView, PlaylistsOverview
+from rondino.widgets.preferences_dialog import PreferencesDialog
+from rondino.widgets.queue_view import QueuePanel
+from rondino.widgets.sidebar import RondinoSidebar
+from rondino.widgets.smart_playlist_dialog import SmartPlaylistDialog
+from rondino.widgets.songs_view import SongsTable, SongsView
+
+VIEW_TITLES: dict[str, str] = {
+    "recent": "Adicionadas Recentemente",
+    "artists": "Artistas",
+    "albums": "Álbuns",
+    "songs": "Músicas",
+    "genres": "Gêneros",
+    "all-playlists": "Todas as Playlists",
+}
+
+
+class RondinoWindow(Adw.ApplicationWindow):
+    """Main window following GNOME HIG with floating Apple Music bottom player bar."""
+
+    def __init__(self, application: Adw.Application) -> None:
+        super().__init__(
+            application=application,
+            title=APP_NAME,
+            default_width=1140,
+            default_height=740,
+        )
+        self.set_size_request(540, 460)
+
+        self._prefs = PreferencesStore()
+        self._view_zooms: dict[str, str] = {
+            key: self._prefs.get_view_zoom(key)
+            for key in (
+                "recent",
+                "artists",
+                "albums",
+                "album-detail",
+                "songs",
+                "genres",
+                "all-playlists",
+                "playlist",
+            )
+        }
+        self._library = LibraryManager(
+            music_dirs=[Path(p) for p in self._prefs.music_folders]
+        )
+        self._syncing_drawer = False
+        self._navigating_programmatically = False
+        self._search_debounce_id: int = 0
+        self._active_search_query: str = ""
+        self._current_route: tuple[str, str, str] = ("albums", "", "")
+        self._back_stack: list[tuple[str, str, str]] = []
+
+        self._player = PlayerController()
+        self._player.connect("track-played", lambda _p, trk: self._library.record_play(trk))
+        self._mpris = MprisService(window=self, player=self._player, library=self._library)
+
+        # Stateful actions for contextual sorting in the hamburger menu
+        self._albums_sort = self._prefs.albums_sort
+        self._artists_sort = self._prefs.artists_sort
+        self._songs_sort = self._prefs.songs_sort
+        self._playlist_sort = self._prefs.playlist_sort
+        self._genres_sort = self._prefs.genres_sort
+
+        alb_sort_act = Gio.SimpleAction.new_stateful(
+            "albums-sort",
+            GLib.VariantType.new("s"),
+            GLib.Variant.new_string(self._albums_sort),
+        )
+        alb_sort_act.connect("activate", self._on_albums_sort_activated)
+        self.add_action(alb_sort_act)
+
+        art_sort_act = Gio.SimpleAction.new_stateful(
+            "artists-sort",
+            GLib.VariantType.new("s"),
+            GLib.Variant.new_string(self._artists_sort),
+        )
+        art_sort_act.connect("activate", self._on_artists_sort_activated)
+        self.add_action(art_sort_act)
+
+        songs_sort_act = Gio.SimpleAction.new_stateful(
+            "songs-sort",
+            GLib.VariantType.new("s"),
+            GLib.Variant.new_string(self._songs_sort),
+        )
+        songs_sort_act.connect("activate", self._on_songs_sort_activated)
+        self.add_action(songs_sort_act)
+
+        playlist_sort_act = Gio.SimpleAction.new_stateful(
+            "playlist-sort",
+            GLib.VariantType.new("s"),
+            GLib.Variant.new_string(self._playlist_sort),
+        )
+        playlist_sort_act.connect("activate", self._on_playlist_sort_activated)
+        self.add_action(playlist_sort_act)
+
+        genres_sort_act = Gio.SimpleAction.new_stateful(
+            "genres-sort",
+            GLib.VariantType.new("s"),
+            GLib.Variant.new_string(self._genres_sort),
+        )
+        genres_sort_act.connect("activate", self._on_genres_sort_activated)
+        self.add_action(genres_sort_act)
+
+        # Smooth desktop-friendly sidebar: Adw.OverlaySplitView with pin_sidebar=False
+        # automatically hides when collapsed (<820sp) and ALWAYS restores when widened!
+        self._split_view = Adw.OverlaySplitView(
+            sidebar_position=Gtk.PackType.START,
+            collapsed=False,
+            show_sidebar=True,
+            pin_sidebar=False,
+            min_sidebar_width=215,
+            max_sidebar_width=275,
+            sidebar_width_fraction=0.22,
+            sidebar=self._build_sidebar_pane(),
+            content=self._build_content_pane(),
+        )
+        self._split_view.bind_property(
+            "collapsed",
+            self._sidebar_toggle_btn,
+            "visible",
+            GObject.BindingFlags.SYNC_CREATE,
+        )
+        self._split_view.bind_property(
+            "show-sidebar",
+            self._sidebar_toggle_btn,
+            "active",
+            GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
+        )
+
+        # Full-window right overlay drawer (Lyrics / Up Next) on top of EVERYTHING,
+        # always collapsed=True so maximizing/resizing NEVER auto-opens it!
+        self._right_drawer = Adw.OverlaySplitView(
+            sidebar_position=Gtk.PackType.END,
+            collapsed=True,
+            show_sidebar=False,
+            enable_show_gesture=False,
+            enable_hide_gesture=True,
+            pin_sidebar=False,
+            min_sidebar_width=310,
+            max_sidebar_width=380,
+            sidebar_width_fraction=0.34,
+            content=self._split_view,
+            sidebar=self._build_right_drawer_panel(),
+        )
+        self._right_drawer.connect("notify::show-sidebar", self._on_drawer_visibility_changed)
+        self._floating_player.lyrics_toggle.connect("toggled", self._on_lyrics_toggle)
+        self._floating_player.queue_toggle.connect("toggled", self._on_queue_toggle)
+        self._player.connect("queue-changed", lambda _p: self._sync_drawer_clear_btn())
+        self._player.connect("track-changed", lambda _p, _t: self._sync_drawer_clear_btn())
+        self.set_content(self._right_drawer)
+
+        # Smooth spring-animated sidebar collapse below 820sp (keeps content spacious!)
+        # Note: ArtistsView & GenresView each use their own Adw.BreakpointBin (max-width: 690sp)
+        # so they adapt directly to their allocated pane width with zero overflow warnings.
+        bp_sidebar = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 820sp"))
+        bp_sidebar.add_setter(self._split_view, "collapsed", True)
+        self.add_breakpoint(bp_sidebar)
+
+        # Below 640sp: keep sidebar collapsed AND switch floating bar to compact scrubber
+        # (Adw.Breakpoint only activates the single most-specific matching breakpoint!)
+        bp_compact_bar = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
+        bp_compact_bar.add_setter(self._split_view, "collapsed", True)
+        bp_compact_bar.add_setter(self._floating_player, "compact", True)
+        self.add_breakpoint(bp_compact_bar)
+
+        # Keyboard shortcuts controller
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_ctrl)
+
+        self.connect("close-request", self._on_close_request)
+
+        # Initial landing view (configurable in Configurações; defaults to 'recent')
+        self._sidebar.select_item(self._prefs.startup_view)
+        self._sync_zoom_controls()
+
+    # ------------------------------------------------------------------
+    # Sidebar Pane (GNOME HIG: Search left, Title center, Hamburger right)
+    # ------------------------------------------------------------------
+
+    def _build_sidebar_pane(self) -> Gtk.Widget:
+        sidebar_toolbar = Adw.ToolbarView()
+        sidebar_toolbar.add_css_class("sidebar-pane")
+
+        sidebar_header = Adw.HeaderBar(show_end_title_buttons=False)
+
+        # Top-left: Search toggle button
+        self._search_toggle = Gtk.ToggleButton(
+            icon_name="edit-find-symbolic",
+            tooltip_text="Buscar na biblioteca (Ctrl+F)",
+        )
+        sidebar_header.pack_start(self._search_toggle)
+
+        # Center: App title
+        sidebar_header.set_title_widget(Adw.WindowTitle(title=APP_NAME))
+
+        # Top-right: Hamburger menu button containing Nautilus-style zoom stepper
+        menu_btn = Gtk.MenuButton(
+            icon_name="open-menu-symbolic",
+            tooltip_text="Menu Principal",
+            popover=self._build_primary_menu_popover(),
+        )
+        sidebar_header.pack_end(menu_btn)
+
+        sidebar_toolbar.add_top_bar(sidebar_header)
+
+        # Place Gtk.SearchBar in the sidebar content container (NOT a second top_bar)
+        # so sidebar_header stays pixel-aligned at y=0 with the content HeaderBar!
+        self._search_entry = Gtk.SearchEntry(
+            placeholder_text="Buscar músicas, álbuns...",
+            hexpand=True,
+        )
+        self._search_entry.connect("search-changed", self._on_search_changed)
+
+        self._search_bar = Gtk.SearchBar(
+            child=self._search_entry,
+            show_close_button=False,
+        )
+        self._search_bar.add_css_class("rondino-search-bar")
+        self._search_bar.connect_entry(self._search_entry)
+        self._search_bar.set_key_capture_widget(self)
+
+        self._search_toggle.bind_property(
+            "active",
+            self._search_bar,
+            "search-mode-enabled",
+            GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
+        )
+
+        # Navigation sidebar with reorderable Biblioteca + playlist context menus
+        self._sidebar = RondinoSidebar(
+            library=self._library,
+            library_order=self._prefs.library_order,
+        )
+        self._sidebar.connect("navigation-selected", self._on_navigation_selected)
+        self._sidebar.connect("play-playlist-requested", self._on_sidebar_play_playlist)
+        self._sidebar.connect("edit-playlist-requested", self._on_sidebar_edit_playlist)
+        self._sidebar.connect("delete-playlist-requested", self._on_sidebar_delete_playlist)
+        self._sidebar.connect("library-order-changed", self._on_library_order_changed)
+
+        sidebar_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
+        sidebar_body.append(self._search_bar)
+        sidebar_body.append(self._sidebar)
+        sidebar_toolbar.set_content(sidebar_body)
+        return sidebar_toolbar
+
+    def _build_primary_menu_popover(self) -> Gtk.PopoverMenu:
+        """Build the hamburger menu with icon-size row + contextual 'Ordenar por' section."""
+        self._primary_menu = Gio.Menu()
+        self._sort_menu_section = Gio.Menu()
+
+        # Custom icon-size row at the top (no theme switcher — follows GNOME system theme)
+        zoom_section = Gio.Menu()
+        zoom_item = Gio.MenuItem.new(None, None)
+        zoom_item.set_attribute_value("custom", GLib.Variant.new_string("zoom"))
+        zoom_section.append_item(zoom_item)
+        self._primary_menu.append_section(None, zoom_section)
+
+        # Dynamic section populated based on active view (Albums / Artists)
+        self._primary_menu.append_section("Ordenar por", self._sort_menu_section)
+
+        actions_section = Gio.Menu()
+        actions_section.append("Atualizar Biblioteca", "win.rescan-library")
+        actions_section.append("Nova Playlist", "win.new-playlist")
+        actions_section.append("Nova Playlist Inteligente", "win.new-smart-playlist")
+        self._primary_menu.append_section(None, actions_section)
+
+        app_section = Gio.Menu()
+        app_section.append("Configurações", "win.preferences")
+        app_section.append("Sobre o Rondino", "app.about")
+        self._primary_menu.append_section(None, app_section)
+
+        rescan_action = Gio.SimpleAction.new("rescan-library", None)
+        rescan_action.connect("activate", lambda *_a: self._on_rescan_library())
+        self.add_action(rescan_action)
+
+        new_pl_action = Gio.SimpleAction.new("new-playlist", None)
+        new_pl_action.connect("activate", lambda *_a: self._on_create_playlist_requested())
+        self.add_action(new_pl_action)
+
+        new_smart_action = Gio.SimpleAction.new("new-smart-playlist", None)
+        new_smart_action.connect("activate", lambda *_a: self._on_create_smart_playlist_requested())
+        self.add_action(new_smart_action)
+
+        prefs_action = Gio.SimpleAction.new("preferences", None)
+        prefs_action.connect("activate", lambda *_a: self._open_preferences_dialog())
+        self.add_action(prefs_action)
+
+        popover = Gtk.PopoverMenu.new_from_model(self._primary_menu)
+
+        # Nautilus-style row: "Tamanho do ícone" on the left, [-] [+] buttons on the right
+        zoom_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=12,
+            valign=Gtk.Align.CENTER,
+            margin_top=4,
+            margin_bottom=4,
+            margin_start=12,
+            margin_end=8,
+        )
+
+        zoom_title = Gtk.Label(
+            label="Tamanho do ícone",
+            xalign=0.0,
+            hexpand=True,
+            valign=Gtk.Align.CENTER,
+        )
+        zoom_box.append(zoom_title)
+
+        btn_group = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=4,
+            halign=Gtk.Align.END,
+            valign=Gtk.Align.CENTER,
+        )
+
+        self._zoom_out_btn = Gtk.Button(
+            icon_name="zoom-out-symbolic",
+            tooltip_text="Diminuir ícones (Ctrl+-)",
+        )
+        self._zoom_out_btn.add_css_class("circular")
+        self._zoom_out_btn.add_css_class("flat")
+        self._zoom_out_btn.connect("clicked", lambda _b: self.step_zoom(-1))
+
+        self._zoom_in_btn = Gtk.Button(
+            icon_name="zoom-in-symbolic",
+            tooltip_text="Aumentar ícones (Ctrl++)",
+        )
+        self._zoom_in_btn.add_css_class("circular")
+        self._zoom_in_btn.add_css_class("flat")
+        self._zoom_in_btn.connect("clicked", lambda _b: self.step_zoom(1))
+
+        btn_group.append(self._zoom_out_btn)
+        btn_group.append(self._zoom_in_btn)
+        zoom_box.append(btn_group)
+
+        popover.add_child(zoom_box, "zoom")
+        return popover
+
+    # ------------------------------------------------------------------
+    # Content Pane (Standard GNOME HeaderBar + Views + Floating Bottom Player)
+    # ------------------------------------------------------------------
+
+    def _build_content_pane(self) -> Gtk.Widget:
+        content_toolbar = Adw.ToolbarView()
+        content_toolbar.add_css_class("content-pane")
+
+        # Standard GNOME HIG HeaderBar (same natural height as sidebar HeaderBar!)
+        content_header = Adw.HeaderBar(show_start_title_buttons=False)
+
+        self._sidebar_toggle_btn = Gtk.ToggleButton(
+            icon_name="sidebar-show-symbolic",
+            tooltip_text="Mostrar / Ocultar Barra Lateral",
+            visible=False,
+        )
+        content_header.pack_start(self._sidebar_toggle_btn)
+
+        self._back_btn = Gtk.Button(
+            icon_name="go-previous-symbolic",
+            tooltip_text="Voltar",
+            visible=False,
+        )
+        self._back_btn.connect("clicked", self._on_header_back_clicked)
+        content_header.pack_start(self._back_btn)
+
+        self._content_title = Adw.WindowTitle(title="Álbuns")
+        content_header.set_title_widget(self._content_title)
+
+        content_toolbar.add_top_bar(content_header)
+
+        # Main views + floating bottom player bar layered cleanly via Gtk.Overlay
+        self._content_stack = self._build_content_stack()
+
+        self._floating_player = FloatingPlayerBar(
+            player=self._player,
+            library=self._library,
+        )
+        self._floating_player.connect("album-clicked", lambda _b, aid: self.navigate_to_album(aid))
+        self._floating_player.connect(
+            "favorite-toggled",
+            lambda _b, fav: self.show_toast(
+                "Adicionada aos Favoritos" if fav else "Removida dos Favoritos"
+            ),
+        )
+
+        self._main_overlay = Gtk.Overlay(child=self._content_stack)
+        self._main_overlay.add_overlay(self._floating_player)
+
+        self._toast_overlay = Adw.ToastOverlay(child=self._main_overlay)
+        content_toolbar.set_content(self._toast_overlay)
+        return content_toolbar
+
+    def _build_right_drawer_panel(self) -> Gtk.Widget:
+        """Full-height overlay drawer panel (Lyrics & Up Next) floating over the entire window."""
+        drawer_toolbar = Adw.ToolbarView()
+        drawer_toolbar.add_css_class("right-drawer-surface")
+
+        drawer_header = Adw.HeaderBar(
+            show_start_title_buttons=False,
+            show_end_title_buttons=False,
+        )
+
+        self._drawer_clear_btn = Gtk.Button(
+            label="Limpar",
+            visible=False,
+            sensitive=False,
+            tooltip_text="Limpar próximas faixas da fila",
+        )
+        self._drawer_clear_btn.add_css_class("flat")
+        self._drawer_clear_btn.connect("clicked", lambda _b: self._player.clear_upcoming())
+        drawer_header.pack_start(self._drawer_clear_btn)
+
+        self._drawer_title = Adw.WindowTitle(title="Letras")
+        drawer_header.set_title_widget(self._drawer_title)
+
+        close_btn = Gtk.Button(
+            icon_name="window-close-symbolic",
+            tooltip_text="Fechar painel (Esc)",
+        )
+        close_btn.add_css_class("flat")
+        close_btn.connect("clicked", lambda _b: self._right_drawer.set_show_sidebar(False))
+        drawer_header.pack_end(close_btn)
+
+        drawer_toolbar.add_top_bar(drawer_header)
+
+        self._lyrics_panel = LyricsPanel(player=self._player, library=self._library)
+        self._queue_panel = QueuePanel(player=self._player)
+
+        self._drawer_stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=150,
+            vexpand=True,
+            hexpand=True,
+        )
+        self._drawer_stack.add_named(self._lyrics_panel, "lyrics")
+        self._drawer_stack.add_named(self._queue_panel, "queue")
+        self._drawer_stack.set_visible_child_name("lyrics")
+
+        drawer_toolbar.set_content(self._drawer_stack)
+        return drawer_toolbar
+
+    def _build_content_stack(self) -> Gtk.Stack:
+        stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=100,
+            hhomogeneous=False,
+            vhomogeneous=False,
+            vexpand=True,
+            hexpand=True,
+        )
+
+        recent_albums = sorted(
+            self._library.albums, key=lambda a: a.added_order, reverse=True
+        )
+        self._recent_view = AlbumsView(
+            albums=recent_albums,
+            library=self._library,
+            player=self._player,
+            title="Adicionadas Recentemente",
+            subtitle="Últimos álbuns adicionados à sua biblioteca",
+            zoom_level=self._view_zooms["recent"],
+            detail_zoom_level=self._view_zooms["album-detail"],
+            show_track_covers=self._prefs.show_track_covers,
+            allow_sort=False,
+        )
+        self._artists_view = ArtistsView(
+            library=self._library,
+            player=self._player,
+            zoom_level=self._view_zooms["artists"],
+            sort_mode=self._artists_sort,
+        )
+        self._albums_view = AlbumsView(
+            albums=sorted(self._library.albums, key=lambda a: a.title.casefold()),
+            library=self._library,
+            player=self._player,
+            title="Álbuns",
+            zoom_level=self._view_zooms["albums"],
+            detail_zoom_level=self._view_zooms["album-detail"],
+            show_track_covers=self._prefs.show_track_covers,
+            sort_mode=self._albums_sort,
+            allow_sort=True,
+        )
+        self._songs_view = SongsView(
+            library=self._library,
+            player=self._player,
+            zoom_level=self._view_zooms["songs"],
+            sort_mode=self._songs_sort,
+            show_covers=self._prefs.show_track_covers,
+        )
+        self._genres_view = GenresView(
+            library=self._library,
+            player=self._player,
+            zoom_level=self._view_zooms["genres"],
+            sort_mode=self._genres_sort,
+        )
+        self._all_playlists_view = PlaylistsOverview(
+            library=self._library,
+            player=self._player,
+            on_open_playlist=self._open_playlist,
+            on_create_playlist=self._on_create_playlist_requested,
+            on_create_smart_playlist=self._on_create_smart_playlist_requested,
+            on_edit_playlist=self.open_edit_playlist_dialog,
+            on_delete_playlist=self.confirm_delete_playlist,
+            zoom_level=self._view_zooms["all-playlists"],
+        )
+        self._playlist_detail_view = PlaylistDetailView(
+            library=self._library,
+            player=self._player,
+            on_edit_playlist=self.open_edit_playlist_dialog,
+            on_delete_playlist=self.confirm_delete_playlist,
+            zoom_level=self._view_zooms["playlist"],
+            show_track_covers=self._prefs.show_track_covers,
+            sort_mode=self._playlist_sort,
+        )
+
+        # Wire navigation & toast signals from all track tables, album views, and artists view
+        for table in (
+            self._songs_view.table,
+            self._albums_view.detail_table,
+            self._recent_view.detail_table,
+            self._playlist_detail_view.table,
+        ):
+            self._connect_table_signals(table)
+
+        self._artists_view.connect("navigate-album", lambda _v, aid: self.navigate_to_album(aid))
+        self._artists_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
+        self._artists_view.connect(
+            "create-playlist-with-track",
+            lambda _v, trk: self._on_create_playlist_requested(initial_track=trk),
+        )
+
+        self._genres_view.connect("navigate-album", lambda _v, aid: self.navigate_to_album(aid))
+        self._genres_view.connect("navigate-artist", lambda _v, artist: self.navigate_to_artist(artist))
+        self._genres_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
+        self._genres_view.connect(
+            "create-playlist-with-track",
+            lambda _v, trk: self._on_create_playlist_requested(initial_track=trk),
+        )
+
+        for alb_view in (self._albums_view, self._recent_view):
+            alb_view.connect("navigate-artist", lambda _v, artist: self.navigate_to_artist(artist))
+            alb_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
+            alb_view.connect("detail-state-changed", self._on_album_detail_changed)
+            alb_view.connect(
+                "create-playlist-with-track",
+                lambda _v, trk: self._on_create_playlist_requested(initial_track=trk),
+            )
+            alb_view.connect(
+                "create-playlist-with-tracks",
+                lambda _v, trks: self._on_create_playlist_requested(initial_tracks=trks),
+            )
+
+        stack.add_named(self._recent_view, "recent")
+        stack.add_named(self._artists_view, "artists")
+        stack.add_named(self._albums_view, "albums")
+        stack.add_named(self._songs_view, "songs")
+        stack.add_named(self._genres_view, "genres")
+        stack.add_named(self._all_playlists_view, "all-playlists")
+        stack.add_named(self._playlist_detail_view, "playlist")
+
+        self._library.connect("library-reloaded", self._on_library_reloaded)
+        return stack
+
+    def _open_preferences_dialog(self) -> None:
+        dialog = PreferencesDialog(
+            parent=self,
+            prefs=self._prefs,
+            on_folders_changed=self._on_music_folders_changed,
+            on_show_track_covers_changed=self._on_show_track_covers_changed,
+        )
+        dialog.present(self)
+
+    def _on_show_track_covers_changed(self, show: bool) -> None:
+        for table in (
+            self._songs_view.table,
+            self._albums_view.detail_table,
+            self._recent_view.detail_table,
+            self._playlist_detail_view.table,
+        ):
+            table.set_show_covers(show)
+
+    def _on_music_folders_changed(self, folders: list[str]) -> int:
+        return self._library.set_music_dirs([Path(p) for p in folders])
+
+    def _on_rescan_library(self) -> None:
+        count = self._library.rescan()
+        word = "faixa" if count == 1 else "faixas"
+        self.show_toast(f"Biblioteca atualizada — {count} {word}")
+
+    def _on_library_reloaded(self, _lib: LibraryManager) -> None:
+        recent_albums = sorted(
+            self._library.albums, key=lambda a: a.added_order, reverse=True
+        )
+        self._recent_view.set_albums(recent_albums)
+        self._albums_view.set_albums(list(self._library.albums))
+
+    def _connect_table_signals(self, table: SongsTable) -> None:
+        table.connect("navigate-album", lambda _t, aid: self.navigate_to_album(aid))
+        table.connect("navigate-artist", lambda _t, artist: self.navigate_to_artist(artist))
+        table.connect("toast-requested", lambda _t, msg: self.show_toast(msg))
+        table.connect(
+            "create-playlist-with-track",
+            lambda _t, trk: self._on_create_playlist_requested(initial_track=trk),
+        )
+
+    def show_toast(self, message: str) -> None:
+        # Disable Pango markup parsing so playlist/track names containing '&' (e.g. "Foco & Código")
+        # never produce empty toasts!
+        self._toast_overlay.add_toast(Adw.Toast(title=message, use_markup=False, timeout=2))
+
+    # ------------------------------------------------------------------
+    # Right Side Drawer (Lyrics / Up Next Queue)
+    # ------------------------------------------------------------------
+
+    def _on_lyrics_toggle(self, btn: Gtk.ToggleButton) -> None:
+        if self._syncing_drawer:
+            return
+        self._syncing_drawer = True
+        if btn.get_active():
+            self._floating_player.queue_toggle.set_active(False)
+            self._drawer_stack.set_visible_child_name("lyrics")
+            self._drawer_title.set_title("Letras")
+            self._drawer_clear_btn.set_visible(False)
+            self._right_drawer.set_show_sidebar(True)
+        elif not self._floating_player.queue_toggle.get_active():
+            self._right_drawer.set_show_sidebar(False)
+        self._syncing_drawer = False
+
+    def _on_queue_toggle(self, btn: Gtk.ToggleButton) -> None:
+        if self._syncing_drawer:
+            return
+        self._syncing_drawer = True
+        if btn.get_active():
+            self._floating_player.lyrics_toggle.set_active(False)
+            self._drawer_stack.set_visible_child_name("queue")
+            self._drawer_title.set_title("A Seguir")
+            self._drawer_clear_btn.set_visible(True)
+            self._sync_drawer_clear_btn()
+            self._right_drawer.set_show_sidebar(True)
+        elif not self._floating_player.lyrics_toggle.get_active():
+            self._right_drawer.set_show_sidebar(False)
+        self._syncing_drawer = False
+
+    def _sync_drawer_clear_btn(self) -> None:
+        self._drawer_clear_btn.set_sensitive(bool(self._player.upcoming_tracks))
+
+    def _on_drawer_visibility_changed(self, split: Adw.OverlaySplitView, _pspec: object) -> None:
+        if self._syncing_drawer:
+            return
+        if not split.get_show_sidebar():
+            self._syncing_drawer = True
+            self._floating_player.lyrics_toggle.set_active(False)
+            self._floating_player.queue_toggle.set_active(False)
+            self._syncing_drawer = False
+
+    # ------------------------------------------------------------------
+    # Per-View Independent 3-level Zoom Control (in Sidebar Hamburger Menu)
+    # ------------------------------------------------------------------
+
+    def _active_zoom_key(self) -> str:
+        name = self._content_stack.get_visible_child_name() or "albums"
+        current = self._content_stack.get_visible_child()
+        if isinstance(current, AlbumsView) and current.visible_page_name == "detail":
+            return "album-detail"
+        return name if name in self._view_zooms else "albums"
+
+    def set_zoom_level(self, level: str, view_key: str | None = None) -> None:
+        key = view_key or self._active_zoom_key()
+        if level not in ZOOM_LEVELS or self._view_zooms.get(key) == level:
+            return
+        self._view_zooms[key] = level
+        self._prefs.set_view_zoom(key, level)
+
+        if key == "recent":
+            self._recent_view.set_grid_zoom_level(level)
+        elif key == "albums":
+            self._albums_view.set_grid_zoom_level(level)
+        elif key == "album-detail":
+            self._albums_view.set_detail_zoom_level(level)
+            self._recent_view.set_detail_zoom_level(level)
+        elif key == "artists":
+            self._artists_view.set_zoom_level(level)
+        elif key == "songs":
+            self._songs_view.set_zoom_level(level)
+        elif key == "genres":
+            self._genres_view.set_zoom_level(level)
+        elif key == "all-playlists":
+            self._all_playlists_view.set_zoom_level(level)
+        elif key == "playlist":
+            self._playlist_detail_view.set_zoom_level(level)
+
+        self._sync_zoom_controls()
+
+    def step_zoom(self, delta: int) -> None:
+        key = self._active_zoom_key()
+        current_level = self._view_zooms.get(key, "medium")
+        idx = ZOOM_LEVELS.index(current_level)
+        new_idx = max(0, min(len(ZOOM_LEVELS) - 1, idx + delta))
+        self.set_zoom_level(ZOOM_LEVELS[new_idx], view_key=key)
+
+    def _sync_zoom_controls(self) -> None:
+        key = self._active_zoom_key()
+        current_level = self._view_zooms.get(key, "medium")
+        idx = ZOOM_LEVELS.index(current_level)
+        self._zoom_out_btn.set_sensitive(idx > 0)
+        self._zoom_in_btn.set_sensitive(idx < len(ZOOM_LEVELS) - 1)
+
+    def _update_contextual_sort_menu(self, view_id: str) -> None:
+        """Populate the hamburger menu's 'Ordenar por' section according to the active view."""
+        self._sort_menu_section.remove_all()
+        if view_id == "albums":
+            self._sort_menu_section.append("Nome do Álbum", "win.albums-sort::title")
+            self._sort_menu_section.append("Nome do Artista", "win.albums-sort::artist")
+            self._sort_menu_section.append("Gênero", "win.albums-sort::genre")
+            self._sort_menu_section.append("Ano", "win.albums-sort::year")
+        elif view_id == "artists":
+            self._sort_menu_section.append("Nome (A–Z)", "win.artists-sort::name-asc")
+            self._sort_menu_section.append("Nome (Z–A)", "win.artists-sort::name-desc")
+            self._sort_menu_section.append("Mais Álbuns", "win.artists-sort::albums-desc")
+            self._sort_menu_section.append("Mais Faixas", "win.artists-sort::tracks-desc")
+        elif view_id == "songs":
+            self._sort_menu_section.append("Título (A–Z)", "win.songs-sort::title-asc")
+            self._sort_menu_section.append("Título (Z–A)", "win.songs-sort::title-desc")
+            self._sort_menu_section.append("Artista", "win.songs-sort::artist")
+            self._sort_menu_section.append("Álbum", "win.songs-sort::album")
+            self._sort_menu_section.append("Duração", "win.songs-sort::duration")
+            self._sort_menu_section.append("Adicionadas Recentemente", "win.songs-sort::recent")
+        elif view_id == "playlist":
+            self._sort_menu_section.append("Ordem da Playlist", "win.playlist-sort::playlist-order")
+            self._sort_menu_section.append("Título (A–Z)", "win.playlist-sort::title-asc")
+            self._sort_menu_section.append("Título (Z–A)", "win.playlist-sort::title-desc")
+            self._sort_menu_section.append("Artista", "win.playlist-sort::artist")
+            self._sort_menu_section.append("Álbum", "win.playlist-sort::album")
+            self._sort_menu_section.append("Duração", "win.playlist-sort::duration")
+            self._sort_menu_section.append("Adicionadas Recentemente", "win.playlist-sort::recent")
+        elif view_id == "genres":
+            self._sort_menu_section.append("Nome (A–Z)", "win.genres-sort::name-asc")
+            self._sort_menu_section.append("Nome (Z–A)", "win.genres-sort::name-desc")
+            self._sort_menu_section.append("Mais Álbuns", "win.genres-sort::albums-desc")
+            self._sort_menu_section.append("Mais Faixas", "win.genres-sort::tracks-desc")
+
+    def _on_albums_sort_activated(
+        self, action: Gio.SimpleAction, parameter: GLib.Variant
+    ) -> None:
+        mode = parameter.get_string()
+        action.set_state(parameter)
+        self._albums_sort = mode
+        self._prefs.albums_sort = mode
+        self._albums_view.set_sort_mode(mode)
+
+    def _on_artists_sort_activated(
+        self, action: Gio.SimpleAction, parameter: GLib.Variant
+    ) -> None:
+        mode = parameter.get_string()
+        action.set_state(parameter)
+        self._artists_sort = mode
+        self._prefs.artists_sort = mode
+        self._artists_view.set_sort_mode(mode)
+
+    def _on_songs_sort_activated(
+        self, action: Gio.SimpleAction, parameter: GLib.Variant
+    ) -> None:
+        mode = parameter.get_string()
+        action.set_state(parameter)
+        self._songs_sort = mode
+        self._prefs.songs_sort = mode
+        self._songs_view.set_sort_mode(mode)
+
+    def _on_playlist_sort_activated(
+        self, action: Gio.SimpleAction, parameter: GLib.Variant
+    ) -> None:
+        mode = parameter.get_string()
+        action.set_state(parameter)
+        self._playlist_sort = mode
+        self._prefs.playlist_sort = mode
+        self._playlist_detail_view.set_sort_mode(mode)
+
+    def _on_genres_sort_activated(
+        self, action: Gio.SimpleAction, parameter: GLib.Variant
+    ) -> None:
+        mode = parameter.get_string()
+        action.set_state(parameter)
+        self._genres_sort = mode
+        self._prefs.genres_sort = mode
+        self._genres_view.set_sort_mode(mode)
+
+    # ------------------------------------------------------------------
+    # Navigation & Search
+    # ------------------------------------------------------------------
+
+    def _on_navigation_selected(
+        self, _sidebar: RondinoSidebar, view_id: str, payload: str
+    ) -> None:
+        if not self._navigating_programmatically:
+            self._back_stack.clear()
+
+        if view_id == "playlist":
+            playlist = self._library.get_playlist(payload)
+            if playlist is not None:
+                self._playlist_detail_view.show_playlist(playlist)
+                self._content_stack.set_visible_child_name("playlist")
+                self._content_title.set_title(playlist.name)
+                self._current_route = ("playlist", payload, "")
+        else:
+            if not self._navigating_programmatically:
+                if view_id == "albums":
+                    self._albums_view.show_grid()
+                elif view_id == "recent":
+                    self._recent_view.show_grid()
+            self._content_stack.set_visible_child_name(view_id)
+            self._content_title.set_title(VIEW_TITLES.get(view_id, APP_NAME))
+            if view_id == "artists":
+                self._current_route = ("artists", self._artists_view._selected_artist, "")
+            else:
+                self._current_route = (view_id, payload, "")
+
+        self._apply_search_to_view(view_id, self._active_search_query)
+        self._update_contextual_sort_menu(view_id)
+        self._sync_back_button()
+        self._sync_zoom_controls()
+
+        if self._split_view.get_collapsed():
+            self._split_view.set_show_sidebar(False)
+
+    def _on_album_detail_changed(
+        self, view: AlbumsView, in_detail: bool, album_title: str
+    ) -> None:
+        current = self._content_stack.get_visible_child()
+        if current is not view:
+            return
+        name = self._content_stack.get_visible_child_name() or "albums"
+        if in_detail and album_title:
+            self._content_title.set_title(album_title)
+            alb_id = view._selected_album.album_id if view._selected_album is not None else ""
+            self._current_route = (name, "", alb_id)
+        else:
+            self._content_title.set_title(VIEW_TITLES.get(name, APP_NAME))
+            self._current_route = (name, "", "")
+        self._sync_back_button()
+        self._sync_zoom_controls()
+
+    def _sync_back_button(self) -> None:
+        current = self._content_stack.get_visible_child()
+        in_album_detail = isinstance(current, AlbumsView) and current.visible_page_name == "detail"
+        show_back = bool(self._back_stack) or in_album_detail
+        self._back_btn.set_visible(show_back)
+
+        if self._back_stack:
+            prev_view, prev_payload, _prev_alb = self._back_stack[-1]
+            if prev_view == "playlist":
+                pl = self._library.get_playlist(prev_payload)
+                dest_label = pl.name if pl is not None else "Playlist"
+            else:
+                dest_label = VIEW_TITLES.get(prev_view, "Voltar")
+            self._back_btn.set_tooltip_text(f"Voltar para {dest_label}")
+        else:
+            self._back_btn.set_tooltip_text("Voltar")
+
+    def _capture_current_route(self) -> tuple[str, str, str]:
+        view_id = self._content_stack.get_visible_child_name() or "albums"
+        if view_id == "artists":
+            return ("artists", self._artists_view._selected_artist, "")
+        if view_id == "playlist":
+            pl = self._playlist_detail_view._playlist
+            return ("playlist", pl.playlist_id if pl is not None else "", "")
+        if view_id in ("albums", "recent"):
+            view = self._albums_view if view_id == "albums" else self._recent_view
+            alb_id = (
+                view._selected_album.album_id
+                if view.visible_page_name == "detail" and view._selected_album is not None
+                else ""
+            )
+            return (view_id, "", alb_id)
+        return (view_id, "", "")
+
+    def _on_header_back_clicked(self, _btn: Gtk.Button) -> None:
+        if self._back_stack:
+            prev_view, prev_payload, prev_alb_id = self._back_stack.pop()
+            self._navigating_programmatically = True
+            try:
+                if prev_view == "playlist":
+                    self._sidebar.select_item("playlist", prev_payload)
+                else:
+                    self._sidebar.select_item(prev_view)
+                    if prev_view == "artists" and prev_payload:
+                        self._artists_view.select_artist(prev_payload)
+                    elif prev_view in ("albums", "recent"):
+                        view = self._albums_view if prev_view == "albums" else self._recent_view
+                        if prev_alb_id:
+                            view.open_album_by_id(prev_alb_id)
+                        else:
+                            view.show_grid()
+            finally:
+                self._navigating_programmatically = False
+            self._sync_back_button()
+            return
+
+        current = self._content_stack.get_visible_child()
+        if isinstance(current, AlbumsView):
+            current.show_grid()
+
+    def navigate_to_album(self, album_id: str) -> None:
+        origin = self._capture_current_route()
+        if not (origin[0] == "albums" and origin[2] == album_id):
+            self._back_stack.append(origin)
+        self._navigating_programmatically = True
+        try:
+            self._sidebar.select_item("albums")
+            self._albums_view.open_album_by_id(album_id)
+        finally:
+            self._navigating_programmatically = False
+        self._sync_back_button()
+
+    def navigate_to_artist(self, artist_name: str) -> None:
+        origin = self._capture_current_route()
+        if not (origin[0] == "artists" and origin[1] == artist_name):
+            self._back_stack.append(origin)
+        self._navigating_programmatically = True
+        try:
+            self._sidebar.select_item("artists")
+            self._artists_view.select_artist(artist_name)
+        finally:
+            self._navigating_programmatically = False
+        self._sync_back_button()
+
+    def _on_library_order_changed(self, _sidebar: RondinoSidebar, new_order: list[str]) -> None:
+        self._prefs.library_order = new_order
+
+    def _open_playlist(self, playlist: Playlist) -> None:
+        origin = self._capture_current_route()
+        if not (origin[0] == "playlist" and origin[1] == playlist.playlist_id):
+            self._back_stack.append(origin)
+        self._navigating_programmatically = True
+        try:
+            self._sidebar.select_item("playlist", playlist.playlist_id)
+        finally:
+            self._navigating_programmatically = False
+        self._sync_back_button()
+
+    def _apply_search_to_view(self, view_id: str | None, query: str) -> None:
+        if view_id == "recent":
+            self._recent_view.set_search_query(query)
+        elif view_id == "artists":
+            self._artists_view.set_search_query(query)
+        elif view_id == "albums":
+            self._albums_view.set_search_query(query)
+        elif view_id == "songs":
+            self._songs_view.set_search_query(query)
+        elif view_id == "genres":
+            self._genres_view.set_search_query(query)
+        elif view_id == "all-playlists":
+            self._all_playlists_view.set_search_query(query)
+        elif view_id == "playlist":
+            self._playlist_detail_view.set_search_query(query)
+
+    def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        self._active_search_query = entry.get_text()
+        if self._search_debounce_id != 0:
+            GLib.source_remove(self._search_debounce_id)
+
+        def _commit() -> bool:
+            self._search_debounce_id = 0
+            active_view = self._content_stack.get_visible_child_name()
+            self._apply_search_to_view(active_view, self._active_search_query)
+            return False
+
+        self._search_debounce_id = GLib.timeout_add(90, _commit)
+
+    # ------------------------------------------------------------------
+    # Playlist Create / Edit / Delete
+    # ------------------------------------------------------------------
+
+    def _on_create_playlist_requested(
+        self, *_args: object, initial_track=None, initial_tracks=None
+    ) -> None:
+        tracks_to_add = (
+            list(initial_tracks)
+            if initial_tracks
+            else ([initial_track] if initial_track is not None else [])
+        )
+
+        def on_save(name: str, desc: str, cover_id: str, cover_path: str) -> None:
+            created = self._library.create_playlist(
+                name=name,
+                description=desc,
+                cover_id=cover_id,
+                cover_path=cover_path,
+            )
+            if tracks_to_add:
+                self._library.add_tracks_to_playlist(tracks_to_add, created)
+                if len(tracks_to_add) == 1:
+                    self.show_toast(
+                        f'"{tracks_to_add[0].title}" adicionada à nova playlist "{created.name}"'
+                    )
+                else:
+                    self.show_toast(
+                        f'{len(tracks_to_add)} faixas adicionadas à nova playlist "{created.name}"'
+                    )
+            else:
+                self.show_toast(f'Playlist "{created.name}" criada')
+
+        dialog = PlaylistEditorDialog(
+            parent=self,
+            playlist=None,
+            on_save=on_save,
+            initial_tracks=tracks_to_add or None,
+        )
+        dialog.present(self)
+
+    def _on_create_smart_playlist_requested(self, *_args: object) -> None:
+        def on_save(name: str, spec, desc: str, cover_id: str, cover_path: str) -> None:
+            created = self._library.create_smart_playlist(
+                name=name,
+                smart_spec=spec,
+                description=desc,
+                cover_id=cover_id,
+                cover_path=cover_path,
+            )
+            count = len(created.tracks)
+            word = "faixa" if count == 1 else "faixas"
+            self.show_toast(f'Playlist inteligente "{created.name}" criada ({count} {word})')
+
+        dialog = SmartPlaylistDialog(
+            parent=self,
+            library=self._library,
+            playlist=None,
+            on_save=on_save,
+        )
+        dialog.present(self)
+
+    def open_edit_playlist_dialog(self, playlist: Playlist) -> None:
+        if playlist.is_favorites:
+            return
+        if playlist.is_smart:
+            def on_save_smart(name: str, spec, desc: str, cover_id: str, cover_path: str) -> None:
+                self._library.update_smart_playlist(
+                    playlist=playlist,
+                    name=name,
+                    smart_spec=spec,
+                    description=desc,
+                    cover_id=cover_id,
+                    cover_path=cover_path,
+                )
+                if self._content_stack.get_visible_child_name() == "playlist":
+                    self._content_title.set_title(playlist.name)
+                self.show_toast(f'Playlist inteligente "{playlist.name}" atualizada')
+
+            dialog = SmartPlaylistDialog(
+                parent=self,
+                library=self._library,
+                playlist=playlist,
+                on_save=on_save_smart,
+                on_delete=self.confirm_delete_playlist,
+            )
+            dialog.present(self)
+            return
+
+        def on_save(name: str, desc: str, cover_id: str, cover_path: str) -> None:
+            self._library.update_playlist(
+                playlist=playlist,
+                name=name,
+                description=desc,
+                cover_id=cover_id,
+                cover_path=cover_path,
+            )
+            if self._content_stack.get_visible_child_name() == "playlist":
+                self._content_title.set_title(playlist.name)
+            self.show_toast(f'Playlist "{playlist.name}" atualizada')
+
+        dialog = PlaylistEditorDialog(
+            parent=self,
+            playlist=playlist,
+            on_save=on_save,
+            on_delete=self.confirm_delete_playlist,
+        )
+        dialog.present(self)
+
+    def confirm_delete_playlist(self, playlist: Playlist) -> None:
+        if playlist.is_favorites:
+            return
+        alert = Adw.AlertDialog(
+            heading=f'Excluir "{playlist.name}"?',
+            body="A playlist será removida, mas suas músicas continuarão na biblioteca.",
+        )
+        alert.add_response("cancel", "Cancelar")
+        alert.add_response("delete", "Excluir")
+        alert.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        alert.set_default_response("cancel")
+        alert.set_close_response("cancel")
+
+        def on_response(_dlg: Adw.AlertDialog, response: str) -> None:
+            if response == "delete":
+                name = playlist.name
+                if self._library.delete_playlist(playlist):
+                    self.show_toast(f'Playlist "{name}" excluída')
+
+        alert.connect("response", on_response)
+        alert.present(self)
+
+    def _on_sidebar_play_playlist(self, _sidebar: RondinoSidebar, playlist_id: str) -> None:
+        pl = self._library.get_playlist(playlist_id)
+        if pl is not None and pl.tracks:
+            self._player.set_queue(pl.tracks, start_index=0, autoplay=True)
+
+    def _on_sidebar_edit_playlist(self, _sidebar: RondinoSidebar, playlist_id: str) -> None:
+        pl = self._library.get_playlist(playlist_id)
+        if pl is not None:
+            self.open_edit_playlist_dialog(pl)
+
+    def _on_sidebar_delete_playlist(self, _sidebar: RondinoSidebar, playlist_id: str) -> None:
+        pl = self._library.get_playlist(playlist_id)
+        if pl is not None:
+            self.confirm_delete_playlist(pl)
+
+    # ------------------------------------------------------------------
+    # Keyboard Shortcuts & Lifecycle
+    # ------------------------------------------------------------------
+
+    def _on_key_pressed(
+        self,
+        _controller: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        state: Gdk.ModifierType,
+    ) -> bool:
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        focus = self.get_focus()
+        in_text_input = isinstance(focus, (Gtk.Editable, Gtk.Text))
+
+        if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
+            self._search_bar.set_search_mode(True)
+            self._search_entry.grab_focus()
+            return True
+
+        if ctrl and keyval in (Gdk.KEY_l, Gdk.KEY_L):
+            t = self._floating_player.lyrics_toggle
+            if t.get_sensitive():
+                t.set_active(not t.get_active())
+            return True
+
+        if ctrl and keyval in (Gdk.KEY_u, Gdk.KEY_U):
+            t = self._floating_player.queue_toggle
+            t.set_active(not t.get_active())
+            return True
+
+        if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
+            self._on_create_playlist_requested()
+            return True
+
+        if ctrl and keyval == Gdk.KEY_comma:
+            self._open_preferences_dialog()
+            return True
+
+        if keyval == Gdk.KEY_F5 or (ctrl and keyval in (Gdk.KEY_r, Gdk.KEY_R)):
+            self._on_rescan_library()
+            return True
+
+        if ctrl and keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+            self.step_zoom(1)
+            return True
+
+        if ctrl and keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+            self.step_zoom(-1)
+            return True
+
+        if ctrl and keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
+            self.set_zoom_level("medium")
+            return True
+
+        if ctrl and keyval == Gdk.KEY_Right:
+            self._player.next_track()
+            return True
+
+        if ctrl and keyval == Gdk.KEY_Left:
+            self._player.previous_track()
+            return True
+
+        if keyval == Gdk.KEY_Escape and self._right_drawer.get_show_sidebar():
+            self._right_drawer.set_show_sidebar(False)
+            return True
+
+        if keyval == Gdk.KEY_space and not in_text_input:
+            if self._player.current_track is None and self._library.tracks:
+                self._player.set_queue(self._library.tracks, start_index=0, autoplay=True)
+            else:
+                self._player.toggle_play_pause()
+            return True
+
+        return False
+
+    def shutdown(self) -> None:
+        self._mpris.shutdown()
+        self._player.shutdown()
+
+    def _on_close_request(self, _window: Gtk.Window) -> bool:
+        self.shutdown()
+        return False
