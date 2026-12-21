@@ -17,6 +17,7 @@ from rondino.artwork import load_item_cover_async
 from rondino.library import LibraryManager
 from rondino.models import Playlist, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
+from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
 from rondino.widgets.track_info_dialog import TrackInfoDialog
 
@@ -76,8 +77,19 @@ class SongsTable(Adw.BreakpointBin):
         self._query = ""
         self._bound_title_cells: dict[
             Gtk.ListItem,
-            tuple[Gtk.ListItem, Track, Gtk.Box, Gtk.Image, Gtk.Label, Gtk.Image, Gtk.Label],
+            tuple[
+                Gtk.ListItem,
+                Track,
+                Gtk.Box,
+                Gtk.Image,
+                Gtk.Label,
+                Gtk.Image,
+                Gtk.Label,
+                ContentRatingBadge,
+            ],
         ] = {}
+        self._bound_text_cells: dict[Gtk.ListItem, tuple[Track, str, Gtk.Label]] = {}
+        self._bound_duration_cells: dict[Gtk.ListItem, tuple[Track, Gtk.Label]] = {}
 
         # Context menu action group (attached directly to the window-rooted popover)
         self._action_group = Gio.SimpleActionGroup()
@@ -150,14 +162,14 @@ class SongsTable(Adw.BreakpointBin):
         )
         self._duration_col = self._add_duration_column()
 
-        scrolled = Gtk.ScrolledWindow(
+        self._scrolled = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER,
             vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
             propagate_natural_width=False,
             vexpand=True,
             hexpand=True,
         )
-        scrolled.set_child(self._column_view)
+        self._scrolled.set_child(self._column_view)
 
         self._empty_status = Adw.StatusPage(
             icon_name="edit-find-symbolic",
@@ -167,7 +179,7 @@ class SongsTable(Adw.BreakpointBin):
         )
 
         self._stack = Gtk.Stack(vexpand=True, hexpand=True)
-        self._stack.add_named(scrolled, "table")
+        self._stack.add_named(self._scrolled, "table")
         self._stack.add_named(self._empty_status, "empty")
         self._stack.set_visible_child_name("table")
         self.set_child(self._stack)
@@ -270,7 +282,16 @@ class SongsTable(Adw.BreakpointBin):
         self._show_covers = flag
         self._apply_covers_class()
         size = LIST_ICON_SIZES.get(self._zoom_level, LIST_ICON_SIZES["medium"])
-        for item, track, cover_frame, cover_img, num_lbl, _ind, label in self._bound_title_cells.values():
+        for (
+            item,
+            track,
+            cover_frame,
+            cover_img,
+            num_lbl,
+            _ind,
+            label,
+            _badge,
+        ) in self._bound_title_cells.values():
             self._sync_title_cell_visual(item, track, cover_frame, cover_img, num_lbl, label, size)
 
     def _apply_covers_class(self) -> None:
@@ -285,7 +306,16 @@ class SongsTable(Adw.BreakpointBin):
         self._zoom_level = level
         self._apply_zoom_class()
         size = LIST_ICON_SIZES[level]
-        for item, track, cover_frame, cover_img, _num_lbl, _ind, _lbl in self._bound_title_cells.values():
+        for (
+            item,
+            track,
+            cover_frame,
+            cover_img,
+            _num_lbl,
+            _ind,
+            _lbl,
+            _badge,
+        ) in self._bound_title_cells.values():
             cover_frame.set_size_request(size, size)
             cover_img.set_pixel_size(size)
             if self._show_covers:
@@ -296,8 +326,18 @@ class SongsTable(Adw.BreakpointBin):
             self._column_view.remove_css_class(cls)
         self._column_view.add_css_class(f"zoom-{self._zoom_level}")
 
+    def scroll_to_top(self) -> None:
+        self._scrolled.get_vadjustment().set_value(0.0)
+
     def set_tracks(self, tracks: list[Track]) -> None:
-        self._store.splice(0, self._store.get_n_items(), list(tracks))
+        new_tracks = list(tracks)
+        cur_n = self._store.get_n_items()
+        if cur_n == len(new_tracks) and all(
+            self._store.get_item(i) is new_tracks[i] for i in range(cur_n)
+        ):
+            self._sync_empty_state()
+            return
+        self._store.splice(0, cur_n, new_tracks)
         self._sync_empty_state()
 
     def set_search_query(self, query: str) -> None:
@@ -455,19 +495,31 @@ class SongsTable(Adw.BreakpointBin):
         indicator.set_valign(Gtk.Align.CENTER)
         box.append(indicator)
 
-        label = Gtk.Label(
-            xalign=0.0,
+        title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
             hexpand=True,
-            width_chars=1,
+            halign=Gtk.Align.FILL,
             valign=Gtk.Align.CENTER,
             margin_end=6,
+        )
+
+        label = Gtk.Label(
+            xalign=0.0,
+            hexpand=False,
+            width_chars=1,
+            valign=Gtk.Align.CENTER,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
         )
         label.add_css_class("track-row-title")
-        box.append(label)
+        title_row.append(label)
 
-        box._RondinoParts = (cover_frame, cover_img, num_lbl, indicator, label)  # type: ignore[attr-defined]
+        badge = ContentRatingBadge()
+        title_row.append(badge)
+        box.append(title_row)
+
+        box._RondinoParts = (cover_frame, cover_img, num_lbl, indicator, label, badge)  # type: ignore[attr-defined]
         box._RondinoPosHandler = 0  # type: ignore[attr-defined]
         box._RondinoCoverToken = 0  # type: ignore[attr-defined]
         self._attach_row_context_gesture(box, item)
@@ -532,10 +584,11 @@ class SongsTable(Adw.BreakpointBin):
     def _bind_title_cell(self, _factory: Gtk.SignalListItemFactory, item: Gtk.ListItem) -> None:
         track: Track = item.get_item()
         box: Gtk.Box = item.get_child()
-        cover_frame, cover_img, num_lbl, indicator, label = box._RondinoParts  # type: ignore[attr-defined]
+        cover_frame, cover_img, num_lbl, indicator, label, badge = box._RondinoParts  # type: ignore[attr-defined]
 
         size = LIST_ICON_SIZES.get(self._zoom_level, LIST_ICON_SIZES["medium"])
         self._sync_title_cell_visual(item, track, cover_frame, cover_img, num_lbl, label, size)
+        badge.set_rating(track.content_rating)
 
         if not self._show_track_number:
             def _on_pos_changed(li: Gtk.ListItem, _pspec: object) -> None:
@@ -553,6 +606,7 @@ class SongsTable(Adw.BreakpointBin):
             num_lbl,
             indicator,
             label,
+            badge,
         )
 
     def _unbind_title_cell(self, _factory: Gtk.SignalListItemFactory, item: Gtk.ListItem) -> None:
@@ -569,6 +623,7 @@ class SongsTable(Adw.BreakpointBin):
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self._setup_text_cell)
         factory.connect("bind", lambda _f, item: self._bind_text_cell(item, attr))
+        factory.connect("unbind", self._unbind_text_cell)
 
         col = Gtk.ColumnViewColumn(title=title, factory=factory)
         col.set_fixed_width(width)
@@ -612,11 +667,18 @@ class SongsTable(Adw.BreakpointBin):
         box: Gtk.Box = item.get_child()
         label: Gtk.Label = box._RondinoLabel  # type: ignore[attr-defined]
         label.set_label(getattr(track, attr))
+        self._bound_text_cells[item] = (track, attr, label)
+
+    def _unbind_text_cell(
+        self, _factory: Gtk.SignalListItemFactory, item: Gtk.ListItem
+    ) -> None:
+        self._bound_text_cells.pop(item, None)
 
     def _add_duration_column(self) -> Gtk.ColumnViewColumn:
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self._setup_duration_cell)
         factory.connect("bind", self._bind_duration_cell)
+        factory.connect("unbind", self._unbind_duration_cell)
 
         col = Gtk.ColumnViewColumn(title="Duração", factory=factory)
         col.set_fixed_width(76)
@@ -660,6 +722,12 @@ class SongsTable(Adw.BreakpointBin):
         box: Gtk.Box = item.get_child()
         label: Gtk.Label = box._RondinoLabel  # type: ignore[attr-defined]
         label.set_label(track.duration_str)
+        self._bound_duration_cells[item] = (track, label)
+
+    def _unbind_duration_cell(
+        self, _factory: Gtk.SignalListItemFactory, item: Gtk.ListItem
+    ) -> None:
+        self._bound_duration_cells.pop(item, None)
 
     # ------------------------------------------------------------------
     # Context menu action handlers
@@ -732,9 +800,37 @@ class SongsTable(Adw.BreakpointBin):
             )
             dlg.present(root)
 
-    def _on_library_track_updated(self, _lib: LibraryManager, _track: Track) -> None:
-        tracks = [self._store.get_item(i) for i in range(self._store.get_n_items())]
-        self.set_tracks(tracks)
+    def _on_library_track_updated(self, _lib: LibraryManager, updated: Track) -> None:
+        size = LIST_ICON_SIZES.get(self._zoom_level, LIST_ICON_SIZES["medium"])
+        for (
+            item,
+            track,
+            cover_frame,
+            cover_img,
+            num_lbl,
+            indicator,
+            label,
+            badge,
+        ) in self._bound_title_cells.values():
+            if track.track_id == updated.track_id:
+                self._sync_title_cell_visual(
+                    item, updated, cover_frame, cover_img, num_lbl, label, size
+                )
+                badge.set_rating(updated.content_rating)
+                self._apply_playing_style(updated, indicator, label)
+
+        for track, attr, label in self._bound_text_cells.values():
+            if track.track_id == updated.track_id:
+                label.set_label(getattr(updated, attr))
+
+        for track, label in self._bound_duration_cells.values():
+            if track.track_id == updated.track_id:
+                label.set_label(updated.duration_str)
+
+        if self._sorter is not None:
+            self._sorter.changed(Gtk.SorterChange.DIFFERENT)
+        if self._query:
+            self._filter.changed(Gtk.FilterChange.DIFFERENT)
 
     # ------------------------------------------------------------------
     # Filtering, activation, and state sync
@@ -792,7 +888,16 @@ class SongsTable(Adw.BreakpointBin):
             label.remove_css_class("is-playing")
 
     def _on_player_track_changed(self, _player: PlayerController, _track: Track | None) -> None:
-        for _item, track, _cf, _ci, _num, indicator, label in self._bound_title_cells.values():
+        for (
+            _item,
+            track,
+            _cf,
+            _ci,
+            _num,
+            indicator,
+            label,
+            _badge,
+        ) in self._bound_title_cells.values():
             self._apply_playing_style(track, indicator, label)
 
 

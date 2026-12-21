@@ -20,6 +20,7 @@ from rondino.cover_generator import get_playlist_cover_manager
 from rondino.library import LibraryManager
 from rondino.models import Album, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
+from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
 from rondino.widgets.track_info_dialog import TrackInfoDialog
 
@@ -119,6 +120,9 @@ class GenresView(Adw.BreakpointBin):
             vexpand=True,
         )
         list_scroll.set_child(self._listbox)
+        list_vp = list_scroll.get_child()
+        if isinstance(list_vp, Gtk.Viewport):
+            list_vp.set_scroll_to_focus(False)
         left_col.append(list_scroll)
 
         # --- Right pane: Compact back bar (when collapsed) + Genre banner + albums ---
@@ -228,6 +232,9 @@ class GenresView(Adw.BreakpointBin):
             hexpand=True,
         )
         scroll.set_child(self._albums_container)
+        albums_vp = scroll.get_child()
+        if isinstance(albums_vp, Gtk.Viewport):
+            albums_vp.set_scroll_to_focus(False)
         right_col.append(scroll)
 
         self._nav_split = Adw.NavigationSplitView(
@@ -458,6 +465,22 @@ class GenresView(Adw.BreakpointBin):
             or any(q in t.title.casefold() or q in t.artist.casefold() for t in trks)
         )
 
+    def select_genre(self, genre_name: str) -> bool:
+        """Select a genre row by name (case-insensitive) and show its albums."""
+        if self._list_dirty:
+            self._rebuild_genres_list(genre_name)
+        target_cf = genre_name.strip().casefold()
+        row = self._listbox.get_first_child()
+        while row is not None:
+            gname: str = getattr(row, "genre_name", "")
+            if gname.casefold() == target_cf:
+                self._listbox.select_row(row)
+                if self._collapsed:
+                    self._nav_split.set_show_content(True)
+                return True
+            row = row.get_next_sibling()
+        return False
+
     def _on_genre_selected(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
         if row is None:
             return
@@ -530,14 +553,24 @@ class GenresView(Adw.BreakpointBin):
             alb_header.append(cover_btn)
 
             alb_meta_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER, hexpand=True)
+            alb_title_row = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=6,
+                halign=Gtk.Align.FILL,
+                valign=Gtk.Align.CENTER,
+                hexpand=True,
+            )
             alb_title = Gtk.Label(
                 label=album.title,
                 xalign=0.0,
                 ellipsize=Pango.EllipsizeMode.END,
                 single_line_mode=True,
                 width_chars=1,
+                hexpand=False,
             )
             alb_title.add_css_class("title-3")
+            alb_title_row.append(alb_title)
+            alb_title_row.append(ContentRatingBadge(album.content_rating))
 
             parts = [album.artist]
             if album.year > 0:
@@ -553,7 +586,7 @@ class GenresView(Adw.BreakpointBin):
             )
             alb_sub.add_css_class("caption")
             alb_sub.add_css_class("dim-label")
-            alb_meta_col.append(alb_title)
+            alb_meta_col.append(alb_title_row)
             alb_meta_col.append(alb_sub)
             alb_header.append(alb_meta_col)
 
@@ -599,10 +632,17 @@ class GenresView(Adw.BreakpointBin):
                 ind.set_visible(is_cur)
                 row_box.append(ind)
 
+                title_row = Gtk.Box(
+                    orientation=Gtk.Orientation.HORIZONTAL,
+                    spacing=6,
+                    hexpand=True,
+                    halign=Gtk.Align.FILL,
+                    valign=Gtk.Align.CENTER,
+                )
                 t_lbl = Gtk.Label(
                     label=track.title,
                     xalign=0.0,
-                    hexpand=True,
+                    hexpand=False,
                     width_chars=1,
                     ellipsize=Pango.EllipsizeMode.END,
                     single_line_mode=True,
@@ -610,7 +650,9 @@ class GenresView(Adw.BreakpointBin):
                 t_lbl.add_css_class("track-row-title")
                 if is_cur:
                     t_lbl.add_css_class("is-playing")
-                row_box.append(t_lbl)
+                title_row.append(t_lbl)
+                title_row.append(ContentRatingBadge(track.content_rating))
+                row_box.append(title_row)
 
                 dur_lbl = Gtk.Label(label=track.duration_str, xalign=1.0, width_chars=5)
                 dur_lbl.add_css_class("caption")

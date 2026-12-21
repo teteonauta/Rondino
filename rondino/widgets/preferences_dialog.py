@@ -97,6 +97,20 @@ class PreferencesDialog(Adw.PreferencesDialog):
         appearance_group.add(self._show_covers_row)
         page.add(appearance_group)
 
+        # --- Playback / Background group ---
+        playback_group = Adw.PreferencesGroup(title="Reprodução")
+        self._bg_play_row = Adw.SwitchRow(
+            title="Continuar tocando em segundo plano",
+            subtitle=(
+                "Ao fechar a janela, mantém a reprodução ativa e acessível "
+                "pelo painel de notificações do GNOME"
+            ),
+            active=self._prefs.background_playback,
+        )
+        self._bg_play_row.connect("notify::active", self._on_background_playback_toggled)
+        playback_group.add(self._bg_play_row)
+        page.add(playback_group)
+
         self.add(page)
 
         self._rebuild_folder_rows()
@@ -111,6 +125,9 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._prefs.show_track_covers = enabled
         if self._on_show_track_covers_changed is not None:
             self._on_show_track_covers_changed(enabled)
+
+    def _on_background_playback_toggled(self, row: Adw.SwitchRow, _pspec: object) -> None:
+        self._prefs.background_playback = bool(row.get_active())
 
     def _rebuild_folder_rows(self) -> None:
         for row in self._rows:

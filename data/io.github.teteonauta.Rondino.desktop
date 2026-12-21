@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Rondino
+GenericName=Player de Música
+Comment=Player de música local para GNOME
+Exec=/home/matheus/Projetos/Sonata/run.sh
+Icon=io.github.teteonauta.Rondino
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=Music;Audio;Player;Songs;Albums;Playlists;Rondino;
+StartupNotify=true
+StartupWMClass=io.github.teteonauta.Rondino
+DBusActivatable=false

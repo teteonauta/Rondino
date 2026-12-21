@@ -135,6 +135,9 @@ class PlaylistsOverview(Gtk.Box):
             hexpand=True,
         )
         scrolled.set_child(self._grid)
+        vp = scrolled.get_child()
+        if isinstance(vp, Gtk.Viewport):
+            vp.set_scroll_to_focus(False)
         self.append(scrolled)
 
         for playlist in library.playlists:
@@ -412,6 +415,7 @@ class PlaylistsOverview(Gtk.Box):
     def _play_playlist(self, playlist: Playlist) -> None:
         if playlist.tracks:
             self._player.set_queue(playlist.tracks, start_index=0, autoplay=True)
+            self._library.record_recent_playback(playlist=playlist)
 
 
 class PlaylistDetailView(Gtk.Box):
@@ -576,6 +580,10 @@ class PlaylistDetailView(Gtk.Box):
             self._load_detail_cover(self._playlist)
 
     def show_playlist(self, playlist: Playlist) -> None:
+        same_playlist = (
+            self._playlist is not None
+            and self._playlist.playlist_id == playlist.playlist_id
+        )
         self._playlist = playlist
         self._load_detail_cover(playlist)
         self._title.set_label(playlist.name)
@@ -635,6 +643,8 @@ class PlaylistDetailView(Gtk.Box):
         self._table.set_context_playlist(playlist)
         self._table.set_tracks(playlist.tracks)
         self._table.set_search_query(self._query)
+        if not same_playlist:
+            self._table.scroll_to_top()
         self._body_stack.set_visible_child_name("tracks" if count > 0 else "empty")
 
     @property
@@ -661,11 +671,15 @@ class PlaylistDetailView(Gtk.Box):
         if tracks:
             self._player.set_shuffle(False)
             self._player.set_queue(tracks, start_index=0, autoplay=True)
+            if self._playlist is not None:
+                self._library.record_recent_playback(playlist=self._playlist)
 
     def _on_shuffle(self, _btn: Gtk.Button) -> None:
         tracks = self._table.get_visible_tracks()
         if tracks:
             self._player.play_shuffled(tracks)
+            if self._playlist is not None:
+                self._library.record_recent_playback(playlist=self._playlist)
 
     def _on_edit_clicked(self, _btn: Gtk.Button) -> None:
         if self._playlist is not None and not self._playlist.is_favorites:

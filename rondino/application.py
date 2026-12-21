@@ -41,10 +41,17 @@ class RondinoApplication(Adw.Application):
     def do_activate(self) -> None:
         if self._window is None:
             self._window = RondinoWindow(application=self)
-        self._window.present()
+        self._window.restore_from_background()
+
+    def quit_app(self) -> None:
+        if self._window is not None:
+            self._window.prepare_for_quit()
+            self._window.shutdown()
+        self.quit()
 
     def do_shutdown(self) -> None:
         if self._window is not None:
+            self._window.prepare_for_quit()
             self._window.shutdown()
         Adw.Application.do_shutdown(self)
 
@@ -74,7 +81,7 @@ class RondinoApplication(Adw.Application):
 
     def _setup_actions(self) -> None:
         quit_action = Gio.SimpleAction.new("quit", None)
-        quit_action.connect("activate", lambda *_a: self.quit())
+        quit_action.connect("activate", lambda *_a: self.quit_app())
         self.add_action(quit_action)
         self.set_accels_for_action("app.quit", ["<Primary>q"])
 
@@ -88,7 +95,7 @@ class RondinoApplication(Adw.Application):
             application_icon=APP_ID,
             version=VERSION,
             developer_name="teteonauta",
-            comments="Player de música local para GNOME inspirado na clareza do iTunes 12, construído com GTK4, Libadwaita e GStreamer.",
+            comments="Player de música local para GNOME, inspirado no Apple Music com o design do GNOME.",
             license_type=Gtk.License.GPL_3_0,
             website="https://github.com/teteonauta/Rondino",
         )

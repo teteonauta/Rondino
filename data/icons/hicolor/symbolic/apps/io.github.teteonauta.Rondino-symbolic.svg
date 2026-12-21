@@ -1,5 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <path fill="#2e3436" d="M3 1C1.9 1 1 1.9 1 3v10c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2H3zm0 1.5h10c.28 0 .5.22.5.5v10c0 .28-.22.5-.5.5H3a.5.5 0 0 1-.5-.5V3c0-.28.22-.5.5-.5z"/>
-  <path fill="#2e3436" d="M7.25 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0 2.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z"/>
-  <path fill="#2e3436" d="M12.25 3.5a.75.75 0 0 0-.75.75v4.3l-1.35 1.35a.65.65 0 1 0 .92.92l1.6-1.6c.14-.14.23-.34.23-.55V4.25a.75.75 0 0 0-.65-.75z"/>
+  <!-- GNOME HIG / Libadwaita 16x16 Symbolic Turntable Icon for Rondino -->
+  <g fill="#222222">
+    <!-- Rounded turntable deck frame (1..15, rx=3, 1.5px stroke weight via evenodd) -->
+    <path fill-rule="evenodd" d="
+      M 4 1
+      H 12
+      A 3 3 0 0 1 15 4
+      V 12
+      A 3 3 0 0 1 12 15
+      H 4
+      A 3 3 0 0 1 1 12
+      V 4
+      A 3 3 0 0 1 4 1
+      Z
+      M 4 2.5
+      A 1.5 1.5 0 0 0 2.5 4
+      V 12
+      A 1.5 1.5 0 0 0 4 13.5
+      H 12
+      A 1.5 1.5 0 0 0 13.5 12
+      V 4
+      A 1.5 1.5 0 0 0 12 2.5
+      Z"/>
+
+    <!-- Vinyl record with clean center label cutout (clear separation from tonearm) -->
+    <path fill-rule="evenodd" d="
+      M 6.8 4.25
+      A 3.75 3.75 0 1 0 10.55 8.0
+      A 3.75 3.75 0 0 0 6.8 4.25
+      Z
+      M 6.8 6.6
+      A 1.4 1.4 0 1 1 6.8 9.4
+      A 1.4 1.4 0 1 1 6.8 6.6
+      Z"/>
+
+    <!-- Center spindle dot -->
+    <circle cx="6.8" cy="8.0" r="0.52"/>
+
+    <!-- Tonearm cylindrical pivot + curved arm + angled headshell -->
+    <rect x="11.35" y="3.2" width="1.7" height="2.4" rx="0.85"/>
+    <path d="
+      M 11.72 5.0
+      H 12.68
+      V 8.75
+      C 12.68 9.35 12.45 9.9 12.02 10.32
+      L 10.75 11.58
+      A 0.65 0.65 0 0 1 9.83 10.66
+      L 11.12 9.38
+      C 11.50 9.00 11.72 8.55 11.72 8.05
+      Z"/>
+  </g>
 </svg>

@@ -196,10 +196,15 @@ class MprisService:
         try:
             if interface_name == MPRIS_IFACE:
                 if method_name == "Raise":
-                    self._window.present()
+                    if hasattr(self._window, "restore_from_background"):
+                        self._window.restore_from_background()
+                    else:
+                        self._window.present()
                 elif method_name == "Quit":
                     app = self._window.get_application()
-                    if app is not None:
+                    if app is not None and hasattr(app, "quit_app"):
+                        app.quit_app()
+                    elif app is not None:
                         app.quit()
                     else:
                         self._window.close()

@@ -16,6 +16,7 @@ from rondino.artwork import load_item_cover_async
 from rondino.library import LibraryManager
 from rondino.models import Track, format_duration, format_remaining
 from rondino.player import PlayerController
+from rondino.widgets.content_badge import ContentRatingBadge
 
 
 def _volume_icon_name(volume: float) -> str:
@@ -28,11 +29,12 @@ def _volume_icon_name(volume: float) -> str:
     return "audio-volume-high-symbolic"
 
 
-class FloatingPlayerBar(Adw.Bin):
-    """Detached, translucent floating bottom player bar that adapts cleanly to any width.
+class FloatingPlayerBar(Adw.BreakpointBin):
+    """Detached floating bottom player bar that adapts smoothly to its allocated width.
 
-    - Elastic 3-zone horizontal layout so right-side controls (Volume, Lyrics, Queue)
-      never clip even at compact window widths.
+    - Uses Adw.BreakpointBin to adapt directly to the content pane width so it never
+      clips or forces Adw.OverlaySplitView to overflow at narrow or intermediate widths.
+    - Symmetric 3-zone layout keeps transport controls dead-center at all widths.
     - Compact horizontal volume popover instead of GTK's tall VolumeButton popup.
     - Lyrics toggle automatically disabled when the active track has no lyrics.
     """
@@ -46,36 +48,37 @@ class FloatingPlayerBar(Adw.Bin):
 
     def __init__(self, player: PlayerController, library: LibraryManager) -> None:
         super().__init__(
-            hexpand=True,
+            width_request=360,
+            height_request=56,
+            hexpand=False,
             vexpand=False,
-            halign=Gtk.Align.FILL,
+            halign=Gtk.Align.CENTER,
             valign=Gtk.Align.END,
             margin_start=12,
             margin_end=12,
             margin_bottom=22,
         )
+        # Allow the floating bar's drop-shadow to extend unclipped on all 4 sides
+        self.set_overflow(Gtk.Overflow.VISIBLE)
         self._player = player
         self._library = library
-        self._compact = False
+        self._compact_tier = 0
         self._updating_scale = False
         self._is_scrubbing = False
         self._commit_idle_id = 0
         self._pending_scrub_value = 0.0
         self._syncing_volume = False
         self._last_nonzero_volume = 0.8
+        self._tick_id: int = 0
+        self._anchor_pos: float = 0.0
+        self._anchor_duration: float = 0.0
+        self._anchor_time_us: int = GLib.get_monotonic_time()
 
-        clamp = Adw.Clamp(
-            maximum_size=920,
-            tightening_threshold=700,
-            hexpand=True,
-        )
-        self.set_child(clamp)
-
-        # Outer shadow wrapper (no overflow:hidden) separated from inner frosted bar
-        # so GTK4's GSK renderer never produces corner artifacts on backdrop-filter blur.
+        # Outer shadow wrapper (no overflow:hidden) separated from inner rounded bar
+        # so the drop-shadow renders cleanly on top, bottom, left, and right.
         shadow_wrap = Gtk.Box(hexpand=True, valign=Gtk.Align.CENTER)
         shadow_wrap.add_css_class("floating-player-shadow")
-        clamp.set_child(shadow_wrap)
+        self.set_child(shadow_wrap)
 
         # Symmetric 3-slot Box + horizontal SizeGroup on start & end slots:
         # guarantees transport controls stay DEAD-CENTER (0px drift) at EVERY
@@ -102,28 +105,80 @@ class FloatingPlayerBar(Adw.Bin):
         self._bar.append(center_slot)
         self._bar.append(end_slot)
 
+        # Self-contained breakpoints based on the bar's own allocated width:
+        #   <= 650sp: compact scrubber (fits inside 540px+ windows & 848px split pane)
+        #   <= 528sp: ultra-compact (for tiling WMs < 540px; hides timestamps & shuffle/repeat)
+        for max_w, tier in ((650, 1), (528, 2)):
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {max_w}sp"))
+            bp.add_setter(self, "compact-tier", tier)
+            self.add_breakpoint(bp)
+
         # Connect player & library signals
         self._player.connect("track-changed", self._on_track_changed)
         self._player.connect("state-changed", self._on_state_changed)
         self._player.connect("progress-changed", self._on_progress_changed)
+        self._player.connect("seeked", self._on_seeked)
         self._player.connect("volume-changed", self._on_player_volume_changed)
         self._player.connect("shuffle-changed", self._on_shuffle_changed)
         self._player.connect("repeat-changed", self._on_repeat_changed)
         self._library.connect("favorite-changed", self._on_favorite_changed)
         self._library.connect("track-updated", self._on_track_updated)
+        self.connect("map", self._on_map)
+        self.connect("unmap", self._on_unmap)
 
         self._sync_volume_ui(self._player.volume)
 
+    def do_measure(
+        self, orientation: Gtk.Orientation, for_size: int
+    ) -> tuple[int, int, int, int]:
+        mn, nat, mn_b, nat_b = Adw.BreakpointBin.do_measure(self, orientation, for_size)
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            # Cap natural width at 920px so halign=CENTER allocates ONLY the bar itself,
+            # leaving empty space on both sides 100% click-through in wide/fullscreen windows.
+            nat = max(mn, 920)
+        return mn, nat, mn_b, nat_b
+
+    @GObject.Property(type=int, default=0)
+    def compact_tier(self) -> int:
+        return self._compact_tier
+
+    @compact_tier.setter
+    def compact_tier(self, value: int) -> None:
+        if self._compact_tier == value:
+            return
+        self._compact_tier = value
+        if value == 0:
+            self._bar.remove_css_class("compact-bar")
+            self._bar.set_spacing(8)
+            self._scale.set_size_request(210, -1)
+            self._elapsed_lbl.set_visible(True)
+            self._remaining_lbl.set_visible(True)
+            self._shuffle_btn.set_visible(True)
+            self._repeat_btn.set_visible(True)
+        elif value == 1:
+            self._bar.add_css_class("compact-bar")
+            self._bar.set_spacing(6)
+            self._scale.set_size_request(112, -1)
+            self._elapsed_lbl.set_visible(True)
+            self._remaining_lbl.set_visible(True)
+            self._shuffle_btn.set_visible(True)
+            self._repeat_btn.set_visible(True)
+        else:
+            self._bar.add_css_class("compact-bar")
+            self._bar.set_spacing(6)
+            self._scale.set_size_request(96, -1)
+            self._elapsed_lbl.set_visible(False)
+            self._remaining_lbl.set_visible(False)
+            self._shuffle_btn.set_visible(False)
+            self._repeat_btn.set_visible(False)
+
     @GObject.Property(type=bool, default=False)
     def compact(self) -> bool:
-        return self._compact
+        return self._compact_tier > 0
 
     @compact.setter
     def compact(self, value: bool) -> None:
-        if self._compact == value:
-            return
-        self._compact = value
-        self._scale.set_size_request(126 if value else 210, -1)
+        self.compact_tier = 1 if value else 0
 
     @property
     def lyrics_toggle(self) -> Gtk.ToggleButton:
@@ -132,6 +187,76 @@ class FloatingPlayerBar(Adw.Bin):
     @property
     def queue_toggle(self) -> Gtk.ToggleButton:
         return self._queue_toggle
+
+    def set_tinted(self, enabled: bool) -> None:
+        if enabled:
+            self._bar.add_css_class("has-track-tint")
+        else:
+            self._bar.remove_css_class("has-track-tint")
+
+    def dismiss_popovers(self) -> None:
+        if self._volume_popover.get_visible():
+            self._volume_popover.popdown()
+
+    def _on_map(self, _widget: Gtk.Widget) -> None:
+        if self._player.current_track is not None and not self._is_scrubbing:
+            dur = float(max(self._player.duration, self._player.current_track.duration, 0))
+            self._set_progress_anchor(self._player.position, dur)
+            if dur > 0:
+                self._apply_progress_ui(self._anchor_pos, dur)
+        self._sync_tick_callback()
+
+    def _on_unmap(self, _widget: Gtk.Widget) -> None:
+        if self._tick_id != 0:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        if self._commit_idle_id != 0:
+            GLib.source_remove(self._commit_idle_id)
+            self._commit_idle_id = 0
+        if self._is_scrubbing:
+            self._is_scrubbing = False
+            self._player.set_scrubbing(False)
+        self.dismiss_popovers()
+
+    def _set_progress_anchor(self, position: float, duration: float) -> None:
+        self._anchor_pos = max(0.0, position)
+        if duration > 0:
+            self._anchor_duration = duration
+        self._anchor_time_us = GLib.get_monotonic_time()
+
+    def _sync_tick_callback(self) -> None:
+        should_run = (
+            self.get_mapped()
+            and self._player.is_playing
+            and self._player.current_track is not None
+            and not self._is_scrubbing
+        )
+        if should_run and self._tick_id == 0:
+            dur = float(max(self._player.duration, self._player.current_track.duration, 0))
+            self._set_progress_anchor(self._player.position, dur)
+            self._tick_id = self.add_tick_callback(self._on_frame_tick)
+        elif not should_run and self._tick_id != 0:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+
+    def _on_frame_tick(self, _widget: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
+        if (
+            not self.get_mapped()
+            or not self._player.is_playing
+            or self._player.current_track is None
+            or self._is_scrubbing
+        ):
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+
+        duration = self._anchor_duration
+        if duration <= 0:
+            return GLib.SOURCE_CONTINUE
+
+        elapsed = max(0.0, (clock.get_frame_time() - self._anchor_time_us) / 1_000_000.0)
+        interp = min(duration, self._anchor_pos + elapsed)
+        self._apply_progress_ui(interp, duration)
+        return GLib.SOURCE_CONTINUE
 
     # ------------------------------------------------------------------
     # Layout Sections
@@ -184,15 +309,25 @@ class FloatingPlayerBar(Adw.Bin):
             margin_start=2,
             hexpand=True,
         )
+        title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=5,
+            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.FILL,
+            hexpand=True,
+        )
         self._title_lbl = Gtk.Label(
             label="Rondino",
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             lines=1,
             width_chars=1,
-            hexpand=True,
+            hexpand=False,
         )
         self._title_lbl.add_css_class("floating-track-title")
+        self._rating_badge = ContentRatingBadge()
+        title_row.append(self._title_lbl)
+        title_row.append(self._rating_badge)
 
         self._subtitle_lbl = Gtk.Label(
             label="Nenhuma música tocando",
@@ -205,7 +340,7 @@ class FloatingPlayerBar(Adw.Bin):
         self._subtitle_lbl.add_css_class("caption")
         self._subtitle_lbl.add_css_class("dim-label")
 
-        text_col.append(self._title_lbl)
+        text_col.append(title_row)
         text_col.append(self._subtitle_lbl)
         box.append(text_col)
 
@@ -509,6 +644,20 @@ class FloatingPlayerBar(Adw.Bin):
     def _on_state_changed(self, _player: PlayerController, is_playing: bool) -> None:
         icon = "media-playback-pause-symbolic" if is_playing else "media-playback-start-symbolic"
         self._play_btn.set_icon_name(icon)
+        track = self._player.current_track
+        if track is not None:
+            dur = float(max(self._player.duration, track.duration, 0))
+            self._set_progress_anchor(self._player.position, dur)
+        self._sync_tick_callback()
+
+    def _on_seeked(self, _player: PlayerController, position: float) -> None:
+        if self._is_scrubbing:
+            return
+        dur = self._anchor_duration or self._adjustment.get_upper()
+        self._set_progress_anchor(position, dur)
+        if dur > 0:
+            self._apply_progress_ui(min(position, dur), dur)
+        self._sync_tick_callback()
 
     def _on_track_changed(self, _player: PlayerController, track: Track | None) -> None:
         if self._is_scrubbing:
@@ -519,6 +668,7 @@ class FloatingPlayerBar(Adw.Bin):
             self._cover_stack.set_visible_child_name("idle")
             self._cover_btn.set_sensitive(False)
             self._title_lbl.set_label("Rondino")
+            self._rating_badge.set_rating(None)
             self._subtitle_lbl.set_label("Nenhuma música tocando")
             self._scale.set_sensitive(False)
             self._last_elapsed_text = "0:00"
@@ -529,6 +679,9 @@ class FloatingPlayerBar(Adw.Bin):
             self._lyrics_toggle.set_sensitive(False)
             self._lyrics_toggle.set_tooltip_text("Nenhuma música tocando")
             self._sync_fav(None)
+            self._anchor_pos = 0.0
+            self._anchor_duration = 0.0
+            self._sync_tick_callback()
             return
 
         self._cover_token = getattr(self, "_cover_token", 0) + 1
@@ -545,6 +698,7 @@ class FloatingPlayerBar(Adw.Bin):
         self._cover_stack.set_visible_child_name("art")
         self._cover_btn.set_sensitive(True)
         self._title_lbl.set_label(track.title)
+        self._rating_badge.set_rating(track.content_rating)
         self._subtitle_lbl.set_label(track.subtitle)
         self._scale.set_sensitive(True)
 
@@ -569,6 +723,8 @@ class FloatingPlayerBar(Adw.Bin):
         self._elapsed_lbl.set_label("0:00")
         self._remaining_lbl.set_label(rem_init)
         self._sync_fav(track)
+        self._set_progress_anchor(0.0, float(max(1, track.duration)))
+        self._sync_tick_callback()
 
     def _on_favorite_changed(self, _lib: LibraryManager, changed: Track) -> None:
         current = self._player.current_track
@@ -591,6 +747,7 @@ class FloatingPlayerBar(Adw.Bin):
             )
         )
         self._title_lbl.set_label(current.title)
+        self._rating_badge.set_rating(current.content_rating)
         self._subtitle_lbl.set_label(current.subtitle)
         if current.has_lyrics:
             self._lyrics_toggle.set_sensitive(True)
@@ -617,26 +774,50 @@ class FloatingPlayerBar(Adw.Bin):
             self._fav_btn.set_tooltip_text("Adicionar aos Favoritos")
             self._fav_btn.remove_css_class("is-favorite")
 
+    def _apply_progress_ui(self, position: float, duration: float) -> None:
+        clamped = min(max(0.0, position), duration)
+        self._updating_scale = True
+        if abs(self._adjustment.get_upper() - duration) > 0.5:
+            self._adjustment.set_upper(duration)
+        if abs(self._adjustment.get_value() - clamped) >= 0.002:
+            self._adjustment.set_value(clamped)
+        self._updating_scale = False
+
+        elapsed_txt = format_duration(clamped)
+        if elapsed_txt != self._last_elapsed_text:
+            self._last_elapsed_text = elapsed_txt
+            self._elapsed_lbl.set_label(elapsed_txt)
+
+        rem_txt = format_remaining(clamped, duration)
+        if rem_txt != self._last_remaining_text:
+            self._last_remaining_text = rem_txt
+            self._remaining_lbl.set_label(rem_txt)
+
     def _on_progress_changed(
         self, _player: PlayerController, position: float, duration: float
     ) -> None:
         if duration <= 0 or self._is_scrubbing:
             return
-        self._updating_scale = True
-        if abs(self._adjustment.get_upper() - duration) > 0.5:
-            self._adjustment.set_upper(duration)
-        self._adjustment.set_value(min(position, duration))
-        self._updating_scale = False
+        self._anchor_duration = duration
+        now_us = GLib.get_monotonic_time()
+        if self._tick_id != 0 and self._player.is_playing:
+            est = self._anchor_pos + max(0.0, (now_us - self._anchor_time_us) / 1_000_000.0)
+            drift = position - est
+            # Gently correct tiny GStreamer query jitter; hard-snap on real discontinuities
+            if abs(drift) < 0.12:
+                self._anchor_pos = est + drift * 0.25
+            else:
+                self._anchor_pos = position
+            self._anchor_time_us = now_us
+            if abs(self._adjustment.get_upper() - duration) > 0.5:
+                self._updating_scale = True
+                self._adjustment.set_upper(duration)
+                self._updating_scale = False
+            return
 
-        elapsed_txt = format_duration(position)
-        if elapsed_txt != self._last_elapsed_text:
-            self._last_elapsed_text = elapsed_txt
-            self._elapsed_lbl.set_label(elapsed_txt)
-
-        rem_txt = format_remaining(position, duration)
-        if rem_txt != self._last_remaining_text:
-            self._last_remaining_text = rem_txt
-            self._remaining_lbl.set_label(rem_txt)
+        self._anchor_pos = position
+        self._anchor_time_us = now_us
+        self._apply_progress_ui(position, duration)
 
     # ------------------------------------------------------------------
     # Compact Volume Controls
@@ -681,6 +862,7 @@ class FloatingPlayerBar(Adw.Bin):
             return
         self._is_scrubbing = True
         self._pending_scrub_value = self._adjustment.get_value()
+        self._sync_tick_callback()
         self._player.set_scrubbing(True)
 
     def _schedule_commit_scrub(self) -> None:
@@ -693,7 +875,9 @@ class FloatingPlayerBar(Adw.Bin):
             return False
         target = self._adjustment.get_value()
         self._is_scrubbing = False
+        self._set_progress_anchor(target, self._anchor_duration or self._adjustment.get_upper())
         self._player.end_scrub(target)
+        self._sync_tick_callback()
         return False
 
     def _on_scale_change_value(

@@ -16,6 +16,7 @@ from rondino.artwork import load_item_cover_async
 from rondino.library import LibraryManager
 from rondino.models import Album, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
+from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
 from rondino.widgets.harmonic_grid import (
     CARD_HORIZONTAL_PADDING,
@@ -86,6 +87,13 @@ class _AlbumCard(Gtk.Box):
 
         self.append(overlay)
 
+        title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=5,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
         self._title_lbl = Gtk.Label(
             label=album.title,
             xalign=0.0,
@@ -93,10 +101,15 @@ class _AlbumCard(Gtk.Box):
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
             width_chars=1,
-            hexpand=True,
+            hexpand=False,
         )
         self._title_lbl.add_css_class("album-card-title")
-        self.append(self._title_lbl)
+        title_row.append(self._title_lbl)
+
+        self._rating_badge = ContentRatingBadge(album.content_rating)
+        self._rating_badge.set_margin_top(6)
+        title_row.append(self._rating_badge)
+        self.append(title_row)
 
         self._artist_lbl = Gtk.Label(
             label=album.artist,
@@ -119,6 +132,9 @@ class _AlbumCard(Gtk.Box):
         self._cover_frame.set_size_request(cover_size, cover_size)
         self._cover_img.set_pixel_size(cover_size)
         self.refresh_artwork()
+
+    def refresh_rating(self) -> None:
+        self._rating_badge.set_rating(self.album.content_rating)
 
     def refresh_artwork(self) -> None:
         self._cover_token += 1
@@ -257,8 +273,10 @@ class AlbumsView(Adw.Bin):
         for card in self._cards:
             if card.album.album_id == track.album_id:
                 card.refresh_artwork()
+                card.refresh_rating()
         if self._selected_album is not None and self._selected_album.album_id == track.album_id:
             self._set_detail_cover_async(self._selected_album)
+            self._detail_rating_badge.set_rating(self._selected_album.content_rating)
             if self._selected_album.has_multiple_discs:
                 self._render_multi_disc_tracks(self._selected_album)
 
@@ -301,6 +319,9 @@ class AlbumsView(Adw.Bin):
             hexpand=True,
         )
         self._scrolled.set_child(self._grid)
+        vp = self._scrolled.get_child()
+        if isinstance(vp, Gtk.Viewport):
+            vp.set_scroll_to_focus(False)
 
         self._empty_status = Adw.StatusPage(
             icon_name="folder-music-symbolic",
@@ -464,12 +485,23 @@ class AlbumsView(Adw.Bin):
             valign=Gtk.Align.START,
             margin_top=4,
         )
+        detail_title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
         self._detail_title = Gtk.Label(
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             width_chars=1,
+            hexpand=False,
         )
         self._detail_title.add_css_class("detail-title")
+        self._detail_rating_badge = ContentRatingBadge()
+        detail_title_row.append(self._detail_title)
+        detail_title_row.append(self._detail_rating_badge)
 
         self._detail_artist = Gtk.Label(
             xalign=0.0,
@@ -485,7 +517,7 @@ class AlbumsView(Adw.Bin):
         )
         self._detail_meta.add_css_class("detail-meta")
 
-        text_top.append(self._detail_title)
+        text_top.append(detail_title_row)
         text_top.append(self._detail_artist)
         text_top.append(self._detail_meta)
 
@@ -556,7 +588,7 @@ class AlbumsView(Adw.Bin):
             zoom_level=self._detail_zoom_level,
         )
 
-        discs_scroll = Gtk.ScrolledWindow(
+        self._discs_scroll = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER,
             vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
             vexpand=True,
@@ -571,11 +603,14 @@ class AlbumsView(Adw.Bin):
             margin_end=12,
             hexpand=True,
         )
-        discs_scroll.set_child(self._discs_container)
+        self._discs_scroll.set_child(self._discs_container)
+        discs_vp = self._discs_scroll.get_child()
+        if isinstance(discs_vp, Gtk.Viewport):
+            discs_vp.set_scroll_to_focus(False)
 
         self._detail_tracks_stack = Gtk.Stack(vexpand=True, hexpand=True)
         self._detail_tracks_stack.add_named(self._detail_table, "single-disc")
-        self._detail_tracks_stack.add_named(discs_scroll, "multi-disc")
+        self._detail_tracks_stack.add_named(self._discs_scroll, "multi-disc")
         self._detail_tracks_stack.set_visible_child_name("single-disc")
         root.append(self._detail_tracks_stack)
         return root
@@ -772,9 +807,14 @@ class AlbumsView(Adw.Bin):
             self.emit("toast-requested", f'"{album.title}" já está em "{pl.name}"')
 
     def _open_album_detail(self, album: Album) -> None:
+        same_album = (
+            self._selected_album is not None
+            and self._selected_album.album_id == album.album_id
+        )
         self._selected_album = album
         self._set_detail_cover_async(album)
         self._detail_title.set_label(album.title)
+        self._detail_rating_badge.set_rating(album.content_rating)
         self._detail_artist.set_label(album.artist)
         parts: list[str] = []
         if album.is_compilation:
@@ -791,11 +831,24 @@ class AlbumsView(Adw.Bin):
         self._detail_meta.set_label(" • ".join(parts))
 
         if album.has_multiple_discs:
+            saved_disc_v = (
+                self._discs_scroll.get_vadjustment().get_value() if same_album else 0.0
+            )
             self._render_multi_disc_tracks(album)
             self._detail_tracks_stack.set_visible_child_name("multi-disc")
+            if saved_disc_v > 0.5:
+                def _restore_disc_v(target: float = saved_disc_v) -> bool:
+                    adj = self._discs_scroll.get_vadjustment()
+                    adj.set_value(min(target, max(0.0, adj.get_upper() - adj.get_page_size())))
+                    return False
+                GLib.idle_add(_restore_disc_v, priority=GLib.PRIORITY_LOW)
+            else:
+                self._discs_scroll.get_vadjustment().set_value(0.0)
         else:
             self._detail_table.set_tracks(album.tracks)
             self._detail_table.set_search_query(self._query)
+            if not same_album:
+                self._detail_table.scroll_to_top()
             self._detail_tracks_stack.set_visible_child_name("single-disc")
 
         self._stack.set_visible_child_name("detail")
@@ -867,10 +920,17 @@ class AlbumsView(Adw.Bin):
                 ind.set_visible(is_cur)
                 row_box.append(ind)
 
+                title_row = Gtk.Box(
+                    orientation=Gtk.Orientation.HORIZONTAL,
+                    spacing=6,
+                    hexpand=True,
+                    halign=Gtk.Align.FILL,
+                    valign=Gtk.Align.CENTER,
+                )
                 t_lbl = Gtk.Label(
                     label=track.title,
                     xalign=0.0,
-                    hexpand=True,
+                    hexpand=False,
                     width_chars=1,
                     ellipsize=Pango.EllipsizeMode.END,
                     single_line_mode=True,
@@ -878,7 +938,9 @@ class AlbumsView(Adw.Bin):
                 t_lbl.add_css_class("track-row-title")
                 if is_cur:
                     t_lbl.add_css_class("is-playing")
-                row_box.append(t_lbl)
+                title_row.append(t_lbl)
+                title_row.append(ContentRatingBadge(track.content_rating))
+                row_box.append(title_row)
 
                 if album.is_compilation or track.artist != album.artist:
                     art_lbl = Gtk.Label(

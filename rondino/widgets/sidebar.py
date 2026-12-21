@@ -186,6 +186,9 @@ class RondinoSidebar(Adw.Bin):
         right_click.connect("pressed", self._on_right_click)
         self._listbox.add_controller(right_click)
 
+        # --- Top primary tab: Início (Apple Music macOS–style) ---
+        self._add_nav_row("home", "Início", "go-home-symbolic")
+
         # --- Section: Biblioteca (reorderable via drag-and-drop) ---
         self._lib_header_row = self._add_section_header("Biblioteca")
         for view_id in self._library_order:
@@ -307,15 +310,16 @@ class RondinoSidebar(Adw.Bin):
             (selected.view_id, selected.payload) if isinstance(selected, _SidebarRow) else None
         )
 
-        # Remove current library rows and re-insert right after the 'Biblioteca' header (index 0)
+        # Remove current library rows and re-insert right after the 'Biblioteca' header
         for view_id in self._library_order:
             row = self._rows_by_key.pop((view_id, ""), None)
             if row is not None:
                 self._listbox.remove(row)
 
         self._library_order = list(new_order)
-        for offset, view_id in enumerate(self._library_order, start=1):
-            self._insert_library_row(view_id, position=offset)
+        base_pos = self._lib_header_row.get_index() + 1
+        for offset, view_id in enumerate(self._library_order):
+            self._insert_library_row(view_id, position=base_pos + offset)
 
         if selected_key is not None and selected_key in self._rows_by_key:
             self._listbox.select_row(self._rows_by_key[selected_key])

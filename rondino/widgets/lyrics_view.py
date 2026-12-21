@@ -5,28 +5,187 @@ from __future__ import annotations
 import gi
 
 gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
 gi.require_version("GLib", "2.0")
+gi.require_version("Graphene", "1.0")
+gi.require_version("Gsk", "4.0")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
 from rondino.library import LibraryManager
 from rondino.models import Track
 from rondino.player import PlayerController
+from rondino.widgets.content_badge import ContentRatingBadge
+
+_SWEEP_FEATHER_PX = 34.0
+_WHITE_OPAQUE = Gdk.RGBA(red=1.0, green=1.0, blue=1.0, alpha=1.0)
+_WHITE_CLEAR = Gdk.RGBA(red=1.0, green=1.0, blue=1.0, alpha=0.0)
+
+
+class _ProgressiveLyricLabel(Gtk.Widget):
+    """GPU-accelerated wrapped lyric widget with smooth Apple Music–style progressive sweep."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(
+            hexpand=True,
+            vexpand=False,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+        )
+        self.add_css_class("lyrics-line-label")
+        self._text: str = text
+        self._active: bool = False
+        self._progress: float = 0.0
+        self._layout: Pango.Layout | None = None
+        self._layout_width: int = -1
+
+    def set_active_progress(self, active: bool, progress: float) -> None:
+        clamped = max(0.0, min(1.0, progress))
+        # Fine threshold so 100 Hz–240 Hz displays never skip frames on long verses
+        if active == self._active and abs(clamped - self._progress) < 0.0003:
+            return
+        self._active = active
+        self._progress = clamped
+        self.queue_draw()
+
+    def _get_layout(self, width_px: int) -> Pango.Layout:
+        w = max(1, width_px)
+        if self._layout is None:
+            layout = self.create_pango_layout(self._text)
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+            layout.set_alignment(Pango.Alignment.LEFT)
+            layout.set_line_spacing(1.24)
+            self._layout = layout
+            self._layout_width = -1
+        if self._layout_width != w:
+            self._layout.set_width(w * Pango.SCALE)
+            self._layout_width = w
+        return self._layout
+
+    def do_get_request_mode(self) -> Gtk.SizeRequestMode:
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(
+        self, orientation: Gtk.Orientation, for_size: int
+    ) -> tuple[int, int, int, int]:
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            layout = self._get_layout(260)
+            layout.set_width(-1)
+            self._layout_width = -1
+            w, _h = layout.get_pixel_size()
+            return (1, max(1, w), -1, -1)
+
+        avail = for_size if for_size > 0 else 260
+        layout = self._get_layout(avail)
+        _w, h = layout.get_pixel_size()
+        return (max(1, h), max(1, h), -1, -1)
+
+    def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
+        alloc_w = self.get_width()
+        alloc_h = self.get_height()
+        if alloc_w <= 0 or alloc_h <= 0:
+            return
+
+        layout = self._get_layout(alloc_w)
+        fg = self.get_color()
+
+        # Inactive lines (past/upcoming) or fully completed active lines: single fast GPU pass
+        if not self._active or self._progress >= 0.999:
+            snapshot.append_layout(layout, fg)
+            return
+
+        # Active line at start (0%): dimmed base only
+        dim_fg = Gdk.RGBA(
+            red=fg.red,
+            green=fg.green,
+            blue=fg.blue,
+            alpha=fg.alpha * 0.34,
+        )
+        snapshot.append_layout(layout, dim_fg)
+        if self._progress <= 0.001:
+            return
+
+        # Collect visual line bounding boxes from Pango so the wipe sweeps across wrapped lines
+        lines: list[tuple[float, float, float, float]] = []
+        p_iter = layout.get_iter()
+        while True:
+            _ink, logical = p_iter.get_line_extents()
+            lx = logical.x / Pango.SCALE
+            ly = logical.y / Pango.SCALE
+            lw = logical.width / Pango.SCALE
+            lh = logical.height / Pango.SCALE
+            lines.append((lx, ly, max(1.0, lw), max(1.0, lh)))
+            if not p_iter.next_line():
+                break
+
+        total_w = sum(line[2] for line in lines)
+        if total_w <= 0.0:
+            return
+
+        feather = _SWEEP_FEATHER_PX
+        head_px = self._progress * (total_w + feather)
+
+        # GPU alpha mask: solid white behind the sweep head + soft linear gradient at the leading edge
+        snapshot.push_mask(Gsk.MaskMode.ALPHA)
+        cum_x = 0.0
+        for lx, ly, lw, lh in lines:
+            local_head = head_px - cum_x
+            cum_x += lw
+            if local_head <= 0.0:
+                break
+
+            solid_end = local_head - feather
+            if solid_end >= lw:
+                # Entire visual line is already sung
+                r = Graphene.Rect().init(0.0, ly - 2.0, float(alloc_w), lh + 4.0)
+                snapshot.append_color(_WHITE_OPAQUE, r)
+            else:
+                if solid_end > 0.0:
+                    r_solid = Graphene.Rect().init(
+                        0.0, ly - 2.0, lx + solid_end, lh + 4.0
+                    )
+                    snapshot.append_color(_WHITE_OPAQUE, r_solid)
+                gx0 = lx + max(0.0, solid_end)
+                gx1 = lx + min(lw + feather, local_head)
+                gw = gx1 - gx0
+                if gw > 0.5:
+                    # Interpolate start alpha if the feather is still entering from the left edge
+                    start_alpha = 1.0 if solid_end >= 0.0 else max(0.0, min(1.0, local_head / feather))
+                    c_start = Gdk.RGBA(red=1.0, green=1.0, blue=1.0, alpha=start_alpha)
+                    stop0 = Gsk.ColorStop()
+                    stop0.offset = 0.0
+                    stop0.color = c_start
+                    stop1 = Gsk.ColorStop()
+                    stop1.offset = 1.0
+                    stop1.color = _WHITE_CLEAR
+                    g_rect = Graphene.Rect().init(gx0, ly - 2.0, gw, lh + 4.0)
+                    p_start = Graphene.Point().init(gx0, ly)
+                    p_end = Graphene.Point().init(gx1, ly)
+                    snapshot.append_linear_gradient(g_rect, p_start, p_end, [stop0, stop1])
+        snapshot.pop()
+
+        # Render full-brightness foreground text clipped cleanly through the soft alpha mask
+        snapshot.append_layout(layout, fg)
+        snapshot.pop()
 
 
 class LyricsPanel(Adw.Bin):
-    """Side panel displaying synced (animated) or plain lyrics for the active track."""
+    """Side panel displaying synced (progressive Apple Music sweep) or plain lyrics."""
 
     def __init__(self, player: PlayerController, library: LibraryManager | None = None) -> None:
         super().__init__(vexpand=True, hexpand=False)
         self.add_css_class("lyrics-panel")
         self._player = player
         self._current_track: Track | None = None
-        self._synced_lines: list[tuple[float, Gtk.Button]] = []
+        # Each entry: (start_ts, end_ts, button, progressive_label)
+        self._synced_lines: list[tuple[float, float, Gtk.Button, _ProgressiveLyricLabel]] = []
         self._active_index: int = -1
         self._scroll_anim: Adw.TimedAnimation | None = None
+        self._tick_id: int = 0
+        self._anchor_pos: float = 0.0
+        self._anchor_time_us: int = GLib.get_monotonic_time()
         self._dirty: bool = False
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True, hexpand=True)
@@ -36,8 +195,8 @@ class LyricsPanel(Adw.Bin):
         self._header = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=10,
-            margin_top=14,
-            margin_bottom=12,
+            margin_top=12,
+            margin_bottom=10,
             margin_start=16,
             margin_end=16,
             visible=False,
@@ -55,12 +214,23 @@ class LyricsPanel(Adw.Bin):
             valign=Gtk.Align.CENTER,
             hexpand=True,
         )
+        title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=5,
+            hexpand=True,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+        )
         self._title_lbl = Gtk.Label(
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
+            hexpand=False,
         )
         self._title_lbl.add_css_class("heading")
+        self._rating_badge = ContentRatingBadge()
+        title_row.append(self._title_lbl)
+        title_row.append(self._rating_badge)
         self._artist_lbl = Gtk.Label(
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
@@ -68,7 +238,7 @@ class LyricsPanel(Adw.Bin):
         )
         self._artist_lbl.add_css_class("caption")
         self._artist_lbl.add_css_class("dim-label")
-        title_col.append(self._title_lbl)
+        title_col.append(title_row)
         title_col.append(self._artist_lbl)
         self._header.append(title_col)
 
@@ -110,7 +280,7 @@ class LyricsPanel(Adw.Bin):
         empty_status.add_css_class("compact")
         self._stack.add_named(empty_status, "empty")
 
-        # Page 3: Synced lyrics (Apple Music animated lines)
+        # Page 3: Synced lyrics (Apple Music progressive animated lines)
         self._synced_scroll = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER,
             vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
@@ -119,10 +289,10 @@ class LyricsPanel(Adw.Bin):
         )
         self._synced_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=10,
-            margin_start=16,
-            margin_end=16,
-            margin_top=72,
+            spacing=12,
+            margin_start=14,
+            margin_end=14,
+            margin_top=14,
             margin_bottom=140,
         )
         self._synced_scroll.set_child(self._synced_box)
@@ -143,7 +313,7 @@ class LyricsPanel(Adw.Bin):
             selectable=True,
             margin_start=18,
             margin_end=18,
-            margin_top=18,
+            margin_top=14,
             margin_bottom=112,
         )
         self._plain_label.add_css_class("lyrics-plain-text")
@@ -153,23 +323,89 @@ class LyricsPanel(Adw.Bin):
         self._stack.set_visible_child_name("idle")
 
         self.connect("map", self._on_mapped)
+        self.connect("unmap", self._on_unmapped)
         self._player.connect("track-changed", self._on_track_changed)
+        self._player.connect("state-changed", self._on_state_changed)
         self._player.connect("progress-changed", self._on_progress_changed)
+        self._player.connect("seeked", self._on_seeked)
         if library is not None:
             library.connect("track-updated", self._on_track_updated)
+
+    # ------------------------------------------------------------------
+    # Native refresh-rate Gdk.FrameClock tick (60/100/120/144/240 Hz / VRR)
+    # Runs ONLY while mapped & playing (0% CPU when paused or hidden)
+    # ------------------------------------------------------------------
+
+    def _set_anchor(self, position: float) -> None:
+        self._anchor_pos = position
+        self._anchor_time_us = GLib.get_monotonic_time()
+
+    def _sync_tick_callback(self) -> None:
+        should_run = (
+            self.get_mapped()
+            and bool(self._synced_lines)
+            and self._player.is_playing
+        )
+        if should_run and self._tick_id == 0:
+            self._set_anchor(self._player.position)
+            self._tick_id = self.add_tick_callback(self._on_frame_tick)
+        elif not should_run and self._tick_id != 0:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+
+    def _on_frame_tick(self, _widget: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
+        if not self._synced_lines or not self._player.is_playing or not self.get_mapped():
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+        elapsed = max(0.0, (clock.get_frame_time() - self._anchor_time_us) / 1_000_000.0)
+        interp_pos = self._anchor_pos + elapsed
+        self._update_active_line(interp_pos, animate=True)
+        self._update_active_sweep(interp_pos)
+        return GLib.SOURCE_CONTINUE
 
     def _on_mapped(self, _widget: Gtk.Widget) -> None:
         if self._dirty:
             self._dirty = False
             self._render_track(self._player.current_track)
         elif self._synced_lines:
-            self._update_active_line(self._player.position, animate=False)
+            self._set_anchor(self._player.position)
+            self._update_active_line(self._anchor_pos, animate=False)
+            self._update_active_sweep(self._anchor_pos)
+        self._sync_tick_callback()
+
+    def _on_unmapped(self, _widget: Gtk.Widget) -> None:
+        self.pause_animations()
+
+    def _on_state_changed(self, _player: PlayerController, _is_playing: bool) -> None:
+        self._set_anchor(self._player.position)
+        self._sync_tick_callback()
+
+    def _on_seeked(self, _player: PlayerController, position: float) -> None:
+        self._set_anchor(position)
+        if self._synced_lines and self.get_mapped():
+            self._update_active_line(position, animate=True)
+            self._update_active_sweep(position)
 
     def _on_track_updated(self, _lib: LibraryManager, track: Track) -> None:
         if self._current_track is not None and self._current_track.track_id == track.track_id:
             self._on_track_changed(self._player, track)
 
+    def pause_animations(self) -> None:
+        if self._tick_id != 0:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        if self._scroll_anim is not None:
+            self._scroll_anim.pause()
+            self._scroll_anim = None
+
     def _clear_synced_lines(self) -> None:
+        self.pause_animations()
+        root = self.get_root()
+        if isinstance(root, Gtk.Window):
+            focus = root.get_focus()
+            if focus is not None and focus.is_ancestor(self._synced_box):
+                root.set_focus(None)
+
         self._synced_lines.clear()
         self._active_index = -1
         child = self._synced_box.get_first_child()
@@ -180,8 +416,10 @@ class LyricsPanel(Adw.Bin):
 
     def _on_track_changed(self, _player: PlayerController, track: Track | None) -> None:
         self._current_track = track
+        self._set_anchor(0.0)
         if not self.get_mapped():
             self._dirty = True
+            self._sync_tick_callback()
             return
         self._dirty = False
         self._render_track(track)
@@ -207,6 +445,7 @@ class LyricsPanel(Adw.Bin):
             )
         )
         self._title_lbl.set_label(track.title)
+        self._rating_badge.set_rating(track.content_rating)
         self._artist_lbl.set_label(track.artist)
         self._header.set_visible(True)
         self._header_sep.set_visible(True)
@@ -214,27 +453,37 @@ class LyricsPanel(Adw.Bin):
         if track.synced_lyrics:
             self._mode_badge.set_label("Sincronizada")
             self._mode_badge.set_visible(True)
-            for ts, text in track.synced_lyrics:
+
+            entries = track.synced_lyrics
+            total_dur = float(max(track.duration, 0))
+            for idx, (ts, text) in enumerate(entries):
+                # Estimate natural sung duration for smooth Apple Music sweep pacing:
+                # uses gap to next line, capped so instrumental pauses don't stall the sweep.
+                est_vocal = max(1.8, min(6.5, len(text.strip()) * 0.095 + 0.6))
+                if idx + 1 < len(entries):
+                    gap = max(0.35, entries[idx + 1][0] - ts)
+                    end_ts = ts + min(gap * 0.92, est_vocal)
+                else:
+                    rem = max(0.5, total_dur - ts) if total_dur > ts else est_vocal
+                    end_ts = ts + min(rem, est_vocal)
+
                 btn = Gtk.Button(halign=Gtk.Align.FILL, hexpand=True)
                 btn.add_css_class("flat")
                 btn.add_css_class("lyrics-line-btn")
                 btn.add_css_class("upcoming")
-                lbl = Gtk.Label(
-                    label=text,
-                    xalign=0.0,
-                    wrap=True,
-                    wrap_mode=Pango.WrapMode.WORD_CHAR,
-                    hexpand=True,
-                )
-                lbl.add_css_class("lyrics-line-label")
+
+                lbl = _ProgressiveLyricLabel(text)
                 btn.set_child(lbl)
                 btn.connect("clicked", lambda _b, t=ts: self._player.seek(t))
                 self._synced_box.append(btn)
-                self._synced_lines.append((ts, btn))
+                self._synced_lines.append((ts, end_ts, btn, lbl))
 
             self._stack.set_visible_child_name("synced")
             self._synced_scroll.get_vadjustment().set_value(0.0)
-            self._update_active_line(self._player.position, animate=False)
+            self._set_anchor(self._player.position)
+            self._update_active_line(self._anchor_pos, animate=False)
+            self._update_active_sweep(self._anchor_pos)
+            self._sync_tick_callback()
 
         elif track.plain_lyrics.strip():
             self._mode_badge.set_label("Texto")
@@ -249,14 +498,37 @@ class LyricsPanel(Adw.Bin):
     def _on_progress_changed(
         self, _player: PlayerController, position: float, _duration: float
     ) -> None:
+        now_us = GLib.get_monotonic_time()
+        if self._tick_id != 0 and self._player.is_playing:
+            est = self._anchor_pos + max(0.0, (now_us - self._anchor_time_us) / 1_000_000.0)
+            drift = position - est
+            # Gently blend small GStreamer query jitter; hard-snap only on real discontinuity
+            if abs(drift) < 0.12:
+                self._anchor_pos = est + drift * 0.25
+            else:
+                self._anchor_pos = position
+            self._anchor_time_us = now_us
+            return
+        self._anchor_pos = position
+        self._anchor_time_us = now_us
         if not self._synced_lines or not self.get_mapped():
             return
         self._update_active_line(position, animate=True)
+        self._update_active_sweep(position)
+
+    def _update_active_sweep(self, position: float) -> None:
+        idx = self._active_index
+        if not (0 <= idx < len(self._synced_lines)):
+            return
+        start_ts, end_ts, _btn, lbl = self._synced_lines[idx]
+        span = max(0.25, end_ts - start_ts)
+        raw_p = max(0.0, min(1.0, (position - start_ts) / span))
+        lbl.set_active_progress(True, raw_p)
 
     def _update_active_line(self, position: float, animate: bool) -> None:
         new_index = -1
-        for idx, (ts, _btn) in enumerate(self._synced_lines):
-            if position + 0.15 >= ts:
+        for idx, (ts, _end_ts, _btn, _lbl) in enumerate(self._synced_lines):
+            if position + 0.12 >= ts:
                 new_index = idx
             else:
                 break
@@ -267,30 +539,34 @@ class LyricsPanel(Adw.Bin):
         self._active_index = new_index
 
         if prev_index == -1 or abs(new_index - prev_index) > 1:
-            for idx, (_ts, btn) in enumerate(self._synced_lines):
+            for idx, (_ts, _end_ts, btn, lbl) in enumerate(self._synced_lines):
                 btn.remove_css_class("past")
                 btn.remove_css_class("active")
                 btn.remove_css_class("upcoming")
                 if idx < new_index:
                     btn.add_css_class("past")
+                    lbl.set_active_progress(False, 1.0)
                 elif idx == new_index:
                     btn.add_css_class("active")
+                    lbl.set_active_progress(True, 0.0)
                 else:
                     btn.add_css_class("upcoming")
+                    lbl.set_active_progress(False, 0.0)
         else:
-            # Fast incremental path during normal sequential playback (touches only 2 rows!)
             if 0 <= prev_index < len(self._synced_lines):
-                pbtn = self._synced_lines[prev_index][1]
+                _pts, _pend, pbtn, plbl = self._synced_lines[prev_index]
                 pbtn.remove_css_class("active")
                 pbtn.add_css_class("past" if prev_index < new_index else "upcoming")
+                plbl.set_active_progress(False, 1.0 if prev_index < new_index else 0.0)
             if 0 <= new_index < len(self._synced_lines):
-                nbtn = self._synced_lines[new_index][1]
+                _nts, _nend, nbtn, nlbl = self._synced_lines[new_index]
                 nbtn.remove_css_class("past")
                 nbtn.remove_css_class("upcoming")
                 nbtn.add_css_class("active")
+                nlbl.set_active_progress(True, 0.0)
 
         if 0 <= new_index < len(self._synced_lines):
-            target_btn = self._synced_lines[new_index][1]
+            target_btn = self._synced_lines[new_index][2]
             if animate:
                 GLib.idle_add(self._scroll_to_line, target_btn)
             else:
@@ -310,8 +586,7 @@ class LyricsPanel(Adw.Bin):
             return False
 
         line_center = bounds.origin.y + (bounds.size.height / 2.0)
-        # Position active line slightly above vertical center (Apple Music feel)
-        target_val = max(0.0, min(line_center - (page_size * 0.38), upper - page_size))
+        target_val = max(0.0, min(line_center - (page_size * 0.34), upper - page_size))
 
         if not animate:
             vadj.set_value(target_val)

@@ -17,8 +17,10 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
+from rondino.library import LibraryManager
 from rondino.models import Track
 from rondino.player import PlayerController
+from rondino.widgets.content_badge import ContentRatingBadge
 
 
 class _QueueItem(GObject.Object):
@@ -33,7 +35,9 @@ class _QueueItem(GObject.Object):
 class QueuePanel(Adw.Bin):
     """Side panel showing Now Playing + virtualized upcoming tracks with jump & remove."""
 
-    def __init__(self, player: PlayerController) -> None:
+    def __init__(
+        self, player: PlayerController, library: LibraryManager | None = None
+    ) -> None:
         super().__init__(vexpand=True, hexpand=False)
         self.add_css_class("lyrics-panel")
         self._player = player
@@ -72,7 +76,7 @@ class QueuePanel(Adw.Bin):
         self._now_heading.add_css_class("dim-label")
         queue_box.append(self._now_heading)
 
-        self._now_row, self._now_cover, self._now_title, self._now_artist = (
+        self._now_row, self._now_cover, self._now_title, self._now_badge, self._now_artist = (
             self._build_now_playing_row()
         )
         queue_box.append(self._now_row)
@@ -130,9 +134,13 @@ class QueuePanel(Adw.Bin):
         self.connect("map", self._on_mapped)
         self._player.connect("queue-changed", lambda _p: self._schedule_refresh())
         self._player.connect("track-changed", lambda _p, _t: self._schedule_refresh())
+        if library is not None:
+            library.connect("track-updated", lambda _l, _t: self._schedule_refresh())
         self._stack.set_visible_child_name("empty")
 
-    def _build_now_playing_row(self) -> tuple[Gtk.Box, Gtk.Image, Gtk.Label, Gtk.Label]:
+    def _build_now_playing_row(
+        self,
+    ) -> tuple[Gtk.Box, Gtk.Image, Gtk.Label, ContentRatingBadge, Gtk.Label]:
         box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=10,
@@ -155,14 +163,25 @@ class QueuePanel(Adw.Bin):
             hexpand=True,
             valign=Gtk.Align.CENTER,
         )
+        title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=5,
+            hexpand=True,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+        )
         t_lbl = Gtk.Label(
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
             width_chars=1,
+            hexpand=False,
         )
         t_lbl.add_css_class("track-row-title")
         t_lbl.add_css_class("is-playing")
+        badge = ContentRatingBadge()
+        title_row.append(t_lbl)
+        title_row.append(badge)
 
         a_lbl = Gtk.Label(
             xalign=0.0,
@@ -172,10 +191,10 @@ class QueuePanel(Adw.Bin):
         )
         a_lbl.add_css_class("caption")
         a_lbl.add_css_class("dim-label")
-        text_col.append(t_lbl)
+        text_col.append(title_row)
         text_col.append(a_lbl)
         box.append(text_col)
-        return box, img, t_lbl, a_lbl
+        return box, img, t_lbl, badge, a_lbl
 
     def _setup_row(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
         box = Gtk.Box(
@@ -201,13 +220,24 @@ class QueuePanel(Adw.Bin):
             hexpand=True,
             valign=Gtk.Align.CENTER,
         )
+        title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=5,
+            hexpand=True,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+        )
         t_lbl = Gtk.Label(
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
             width_chars=1,
+            hexpand=False,
         )
         t_lbl.add_css_class("track-row-title")
+        badge = ContentRatingBadge()
+        title_row.append(t_lbl)
+        title_row.append(badge)
 
         a_lbl = Gtk.Label(
             xalign=0.0,
@@ -217,7 +247,7 @@ class QueuePanel(Adw.Bin):
         )
         a_lbl.add_css_class("caption")
         a_lbl.add_css_class("dim-label")
-        text_col.append(t_lbl)
+        text_col.append(title_row)
         text_col.append(a_lbl)
         box.append(text_col)
 
@@ -231,7 +261,7 @@ class QueuePanel(Adw.Bin):
         rm_btn.connect("clicked", self._on_remove_btn_clicked, box)
         box.append(rm_btn)
 
-        box._RondinoParts = (img, t_lbl, a_lbl)  # type: ignore[attr-defined]
+        box._RondinoParts = (img, t_lbl, badge, a_lbl)  # type: ignore[attr-defined]
         box._RondinoQueueIdx = -1  # type: ignore[attr-defined]
         box._RondinoCoverToken = 0  # type: ignore[attr-defined]
         list_item.set_child(box)
@@ -239,11 +269,12 @@ class QueuePanel(Adw.Bin):
     def _bind_row(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
         entry: _QueueItem = list_item.get_item()
         box: Gtk.Box = list_item.get_child()
-        img, t_lbl, a_lbl = box._RondinoParts  # type: ignore[attr-defined]
+        img, t_lbl, badge, a_lbl = box._RondinoParts  # type: ignore[attr-defined]
         box._RondinoQueueIdx = entry.queue_index  # type: ignore[attr-defined]
 
         track = entry.track
         t_lbl.set_label(track.title)
+        badge.set_rating(track.content_rating)
         a_lbl.set_label(track.artist)
 
         token = getattr(box, "_RondinoCoverToken", 0) + 1
@@ -303,6 +334,7 @@ class QueuePanel(Adw.Bin):
         self._now_row.set_visible(has_cur)
         if current is not None:
             self._now_title.set_label(current.title)
+            self._now_badge.set_rating(current.content_rating)
             self._now_artist.set_label(current.artist)
             self._now_cover_token += 1
             tok = self._now_cover_token

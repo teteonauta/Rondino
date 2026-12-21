@@ -76,6 +76,8 @@ class Track(GObject.Object):
     added_order = GObject.Property(type=int, default=0)
     is_favorite = GObject.Property(type=bool, default=False)
     play_count = GObject.Property(type=int, default=0)
+    last_played_at = GObject.Property(type=int, default=0)
+    content_rating = GObject.Property(type=object, default=None)  # "explicit" | "clean" | None
 
     def __init__(
         self,
@@ -98,9 +100,12 @@ class Track(GObject.Object):
         added_order: int = 0,
         is_favorite: bool = False,
         play_count: int = 0,
+        last_played_at: int = 0,
+        content_rating: str | None = None,
         synced_lyrics: list[tuple[float, str]] | None = None,
         plain_lyrics: str = "",
     ) -> None:
+        normalized_rating = content_rating if content_rating in ("explicit", "clean") else None
         super().__init__(
             track_id=track_id,
             title=title,
@@ -121,6 +126,8 @@ class Track(GObject.Object):
             added_order=added_order,
             is_favorite=is_favorite,
             play_count=max(0, play_count),
+            last_played_at=max(0, last_played_at),
+            content_rating=normalized_rating,
         )
         self.synced_lyrics: list[tuple[float, str]] = list(synced_lyrics) if synced_lyrics else []
         self.plain_lyrics: str = plain_lyrics
@@ -182,6 +189,17 @@ class Album(GObject.Object):
         return sum(t.duration for t in self.tracks)
 
     @property
+    def content_rating(self) -> str | None:
+        """Return 'explicit' if any track is explicit, 'clean' if any is clean, else None."""
+        has_clean = False
+        for t in self.tracks:
+            if t.content_rating == "explicit":
+                return "explicit"
+            if t.content_rating == "clean":
+                has_clean = True
+        return "clean" if has_clean else None
+
+    @property
     def disc_numbers(self) -> list[int]:
         return sorted({max(1, t.disc_number) for t in self.tracks})
 
@@ -239,3 +257,14 @@ class Playlist(GObject.Object):
     @property
     def total_duration(self) -> int:
         return sum(t.duration for t in self.tracks)
+
+    @property
+    def content_rating(self) -> str | None:
+        """Return 'explicit' if any track is explicit, 'clean' if any is clean, else None."""
+        has_clean = False
+        for t in self.tracks:
+            if t.content_rating == "explicit":
+                return "explicit"
+            if t.content_rating == "clean":
+                has_clean = True
+        return "clean" if has_clean else None

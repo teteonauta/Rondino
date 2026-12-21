@@ -27,7 +27,7 @@ from typing import Callable
 
 import cairo
 import gi
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
@@ -1185,6 +1185,226 @@ class PlaylistCoverManager(GObject.Object):
                     return False
                 self._mem_cache_put(mem_key, tex)
                 on_ready(tex)
+                return False
+
+            GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)
+
+        self._executor.submit(_worker)
+
+    # ------------------------------------------------------------------
+    # Apple Music–style tall rectangular Featured Poster cards (Top Picks)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _sample_footer_rgb(sq_img: Image.Image) -> tuple[int, int, int]:
+        """Extract a rich, velvety ambient footer color from the cover's lower band."""
+        w, h = sq_img.size
+        strip = sq_img.crop((0, int(h * 0.72), w, h)).resize((48, 24), Image.Resampling.BILINEAR)
+        q_strip = strip.quantize(colors=6, method=Image.Quantize.MEDIANCUT)
+        pal = q_strip.getpalette() or []
+        counts = q_strip.getcolors() or []
+
+        best_rgb: RGB | None = None
+        best_score = -1.0
+        total = max(1, sum(c for c, _ in counts))
+        for cnt, idx in counts:
+            base = idx * 3
+            if base + 2 >= len(pal):
+                continue
+            r, g, b = pal[base] / 255.0, pal[base + 1] / 255.0, pal[base + 2] / 255.0
+            _h, s, v = colorsys.rgb_to_hsv(r, g, b)
+            score = (cnt / total) ** 0.6 * (0.45 + s * 1.15) * (0.4 + min(v, 0.85))
+            if score > best_score:
+                best_score = score
+                best_rgb = (r, g, b)
+
+        if best_rgb is None:
+            best_rgb = get_system_accent_rgb()
+
+        # Enrich & gently deepen the footer hue so white text pops cleanly like Apple Music cards
+        hue, sat, val = colorsys.rgb_to_hsv(*best_rgb)
+        if sat > 0.12:
+            sat = min(0.88, sat * 1.08)
+        if val > 0.56:
+            val = 0.34 + (val - 0.56) * 0.30
+        elif val < 0.14:
+            val = 0.16
+        r, g, b = colorsys.hsv_to_rgb(hue, sat, val)
+        return (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+
+    @classmethod
+    def _build_poster_rgb_bytes(
+        cls,
+        image_path: str,
+        width: int,
+        height: int,
+        fallback_rgb: RGB,
+    ) -> tuple[bytes, bool]:
+        """Compose a tall Apple Music–style poster (artwork + seamless blurred ambient footer)."""
+        sq_img: Image.Image | None = None
+        if image_path and Path(image_path).is_file():
+            try:
+                with Image.open(image_path) as raw:
+                    rgb = raw.convert("RGB")
+                    sq_img = ImageOps.fit(
+                        rgb,
+                        (width, width),
+                        method=Image.Resampling.LANCZOS,
+                        centering=(0.5, 0.5),
+                    )
+            except Exception:
+                sq_img = None
+
+        if sq_img is None:
+            # Clean fallback gradient artwork derived from system accent
+            palette = build_accent_palette(fallback_rgb)
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, width)
+            ctx = cairo.Context(surface)
+            _render_background(ctx, float(width), palette, "style-editorial")
+            buf = io.BytesIO()
+            surface.write_to_png(buf)
+            buf.seek(0)
+            with Image.open(buf) as gen:
+                sq_img = gen.convert("RGB")
+
+        footer_rgb = cls._sample_footer_rgb(sq_img)
+        footer_norm: RGB = (footer_rgb[0] / 255.0, footer_rgb[1] / 255.0, footer_rgb[2] / 255.0)
+        is_dark_footer = relative_luminance(footer_norm) < 0.42
+
+        canvas = Image.new("RGB", (width, height), footer_rgb)
+        canvas.paste(sq_img, (0, 0))
+
+        # Mirror & heavily blur the lower portion of the artwork downward so colors bleed naturally
+        footer_h = max(1, height - width)
+        bleed_src_h = min(width, max(64, int(width * 0.34)))
+        lower_strip = sq_img.crop((0, width - bleed_src_h, width, width))
+        mirrored = ImageOps.flip(lower_strip).resize((width, footer_h), Image.Resampling.BILINEAR)
+        canvas.paste(mirrored, (0, width))
+
+        # Blur the transition & footer zone seamlessly
+        blur_start = max(0, int(width * 0.74))
+        blur_region = canvas.crop((0, blur_start, width, height)).filter(
+            ImageFilter.GaussianBlur(radius=24)
+        )
+
+        # Build vertical alpha mask for silky color-bleed transition (zero hard seam!)
+        mask_img = Image.new("L", (1, height - blur_start), 0)
+        mask_px = mask_img.load()
+        span = max(1, height - blur_start)
+        seam_y = width - blur_start
+        for y in range(span):
+            if y < seam_y:
+                t = y / max(1, seam_y)
+                a = int(round((t * t) * 235))
+            else:
+                a = 255
+            mask_px[0, y] = max(0, min(255, a))
+        blur_mask = mask_img.resize((width, span), Image.Resampling.NEAREST)
+        canvas.paste(blur_region, (0, blur_start), blur_mask)
+
+        # Smooth ambient footer scrim tinted with extracted dominant color
+        tint_layer = Image.new("RGB", (width, span), footer_rgb)
+        tint_mask_1d = Image.new("L", (1, span), 0)
+        tpx = tint_mask_1d.load()
+        for y in range(span):
+            if y < seam_y:
+                t = y / max(1, seam_y)
+                a = int(round((t ** 1.8) * 192))
+            else:
+                t2 = (y - seam_y) / max(1, span - seam_y)
+                a = int(round(192 + t2 * 48))
+            tpx[0, y] = max(0, min(255, a))
+        tint_mask = tint_mask_1d.resize((width, span), Image.Resampling.NEAREST)
+        canvas.paste(tint_layer, (0, blur_start), tint_mask)
+
+        return canvas.tobytes(), is_dark_footer
+
+    def load_featured_poster_async(
+        self,
+        *,
+        playlist: Playlist | None = None,
+        image_path: str = "",
+        width: int = 448,
+        height: int = 584,
+        on_ready: Callable[[Gdk.Texture, bool], None],
+    ) -> None:
+        """Render & cache a tall Apple Music–style poster card off the main thread.
+
+        Delivers ``(texture, is_dark_footer)`` via ``GLib.idle_add``.
+        """
+        accent_rgb = get_system_accent_rgb()
+        spec = self.build_spec(playlist) if playlist is not None else None
+        cache_key_id = (
+            f"poster-pl:{self.get_cache_path(spec).name}"
+            if spec is not None
+            else f"poster-img:{image_path or _rgb_to_hex(accent_rgb)}"
+        )
+        mem_key = (cache_key_id, width * 10000 + height)
+        cached = self._mem_cache_get(mem_key)
+        if isinstance(cached, tuple):
+            on_ready(cached[0], cached[1])
+            return
+
+        def _worker() -> None:
+            try:
+                resolved_path = image_path
+                if spec is not None:
+                    if spec.custom_cover_path and not spec.is_favorites and Path(spec.custom_cover_path).is_file():
+                        resolved_path = spec.custom_cover_path
+                    else:
+                        resolved_path = str(self.ensure_generated_png(spec, cleanup=True))
+                raw_rgb, is_dark = self._build_poster_rgb_bytes(
+                    resolved_path, width, height, accent_rgb
+                )
+            except Exception:
+                return
+
+            def _deliver() -> bool:
+                try:
+                    gbytes = GLib.Bytes.new(raw_rgb)
+                    tex = Gdk.MemoryTexture.new(
+                        width,
+                        height,
+                        Gdk.MemoryFormat.R8G8B8,
+                        gbytes,
+                        width * 3,
+                    )
+                except Exception:
+                    return False
+                self._mem_cache_put(mem_key, (tex, is_dark))  # type: ignore[arg-type]
+                on_ready(tex, is_dark)
+                return False
+
+            GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)
+
+        self._executor.submit(_worker)
+
+    def load_track_palette_async(
+        self,
+        cover_path: str,
+        on_ready: Callable[[list[RGB] | None], None],
+    ) -> None:
+        """Extract and cache a 4-color dominant palette from a track's cover image off-thread."""
+        if not cover_path:
+            on_ready(None)
+            return
+
+        mem_key = (f"palette:{cover_path}", 0)
+        cached = self._mem_cache_get(mem_key)
+        if cached is not None:
+            on_ready(cached if isinstance(cached, list) else None)
+            return
+
+        def _worker() -> None:
+            palette: list[RGB] | None = None
+            try:
+                palette = extract_palette_from_covers((cover_path,))
+            except Exception:
+                palette = None
+
+            def _deliver() -> bool:
+                self._mem_cache_put(mem_key, palette if palette is not None else False)  # type: ignore[arg-type]
+                on_ready(palette)
                 return False
 
             GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)

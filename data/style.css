@@ -10,6 +10,12 @@
     border-radius: 16px;
     box-shadow: 0 6px 20px alpha(black, 0.22),
                 0 1px 3px alpha(black, 0.12);
+    transition: box-shadow 280ms ease;
+}
+
+.rondino-content-surface.album-detail-tinted .floating-player-shadow {
+    box-shadow: 0 10px 30px alpha(black, 0.34),
+                0 2px 8px alpha(black, 0.18);
 }
 
 .floating-player-bar {
@@ -17,6 +23,11 @@
     border: 1px solid @borders;
     border-radius: 16px;
     padding: 7px 12px;
+    transition: background-color 320ms ease, border-color 320ms ease;
+}
+
+.floating-player-bar.compact-bar {
+    padding: 7px 10px;
 }
 
 .floating-cover-btn {
@@ -194,6 +205,68 @@ list.navigation-sidebar row.drop-highlight {
 /* ==========================================================================
  * Content Area Headers
  * ========================================================================== */
+
+toolbarview.rondino-content-surface {
+    transition: background-color 320ms ease;
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted headerbar {
+    background: transparent;
+    box-shadow: none;
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted .detail-banner {
+    border-bottom-color: alpha(@window_fg_color, 0.12);
+}
+
+/* Monochrome Apple Music–style foreground controls on tinted album canvases
+ * so artist names, Play button, and active track never clash with album colors. */
+toolbarview.rondino-content-surface.album-detail-tinted .detail-subtitle {
+    color: alpha(@window_fg_color, 0.88);
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted .detail-meta {
+    opacity: 0.76;
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted .detail-banner button.suggested-action {
+    background-color: @window_fg_color;
+    color: @window_bg_color;
+    transition: opacity 120ms ease;
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted .detail-banner button.suggested-action:hover {
+    opacity: 0.88;
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted .detail-banner button.banner-circle-btn,
+toolbarview.rondino-content-surface.album-detail-tinted .detail-banner menubutton.banner-circle-btn > button {
+    background-color: alpha(@window_fg_color, 0.13);
+    color: @window_fg_color;
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted .detail-banner button.banner-circle-btn:hover,
+toolbarview.rondino-content-surface.album-detail-tinted .detail-banner menubutton.banner-circle-btn > button:hover {
+    background-color: alpha(@window_fg_color, 0.20);
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted .track-row-title.is-playing,
+toolbarview.rondino-content-surface.album-detail-tinted .song-playing-indicator {
+    color: @window_fg_color;
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted .dim-label {
+    opacity: 0.72;
+}
+
+.album-bottom-scrim {
+    background-image: linear-gradient(
+        to top,
+        alpha(@window_bg_color, 0.72) 0%,
+        alpha(@window_bg_color, 0.36) 48%,
+        alpha(@window_bg_color, 0.0) 100%
+    );
+}
 
 .content-view-header {
     padding: 14px 22px 8px 22px;
@@ -376,6 +449,17 @@ button.song-fav-button.is-favorite {
 .right-drawer-surface {
     background-color: @window_bg_color;
     border-left: 1px solid @borders;
+    transition: background-color 320ms ease, border-color 320ms ease;
+}
+
+.right-drawer-surface.lyrics-tinted headerbar {
+    background: transparent;
+    box-shadow: none;
+}
+
+.right-drawer-surface.lyrics-tinted .lyrics-mode-badge {
+    background-color: alpha(@window_fg_color, 0.14);
+    color: @window_fg_color;
 }
 
 .lyrics-panel {
@@ -391,35 +475,35 @@ button.song-fav-button.is-favorite {
 }
 
 button.lyrics-line-btn {
-    padding: 6px 10px;
+    padding: 7px 10px;
     border-radius: 10px;
     transition: opacity 280ms ease, transform 280ms ease, background-color 180ms ease;
 }
 
 button.lyrics-line-btn:hover {
-    background-color: alpha(@window_fg_color, 0.05);
+    background-color: alpha(@window_fg_color, 0.06);
 }
 
 button.lyrics-line-btn .lyrics-line-label {
-    font-size: 1.18em;
-    font-weight: 700;
-    line-height: 1.32;
+    font-size: 1.42em;
+    font-weight: 800;
+    line-height: 1.28;
     transition: color 260ms ease;
 }
 
 button.lyrics-line-btn.past {
-    opacity: 0.30;
+    opacity: 0.32;
     transform: scale(0.98);
 }
 
 button.lyrics-line-btn.upcoming {
-    opacity: 0.48;
+    opacity: 0.44;
     transform: scale(0.99);
 }
 
 button.lyrics-line-btn.active {
     opacity: 1.0;
-    transform: scale(1.03);
+    transform: scale(1.02);
 }
 
 button.lyrics-line-btn.active .lyrics-line-label {
@@ -427,9 +511,9 @@ button.lyrics-line-btn.active .lyrics-line-label {
 }
 
 .lyrics-plain-text {
-    font-size: 1.05em;
+    font-size: 1.16em;
     line-height: 1.55;
-    opacity: 0.88;
+    opacity: 0.90;
 }
 
 button.queue-remove-btn {
@@ -558,4 +642,174 @@ menubutton.banner-circle-btn > button {
     min-height: 44px;
     padding: 0;
     border-radius: 9999px;
+}
+
+/* ==========================================================================
+ * Explicit (E) / Clean (C) Content Rating Badge (GNOME HIG)
+ * ========================================================================== */
+
+label.content-rating-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 1;
+    min-width: 16px;
+    min-height: 16px;
+    padding: 0;
+    border-radius: 3px;
+    background-color: alpha(currentColor, 0.14);
+}
+
+label.content-rating-badge.explicit {
+    color: mix(@window_fg_color, @red_3, 0.58);
+}
+
+label.content-rating-badge.clean {
+    color: mix(@window_fg_color, @blue_3, 0.58);
+}
+
+/* ==========================================================================
+ * Home View (Início — Apple Music macOS shelves adapted to Libadwaita)
+ * ========================================================================== */
+
+.home-greeting-header {
+    padding: 18px 22px 8px 22px;
+}
+
+.home-sections-container {
+    padding: 8px 0 116px 0;
+}
+
+.home-shelf-header {
+    padding: 0 22px;
+}
+
+.home-shelf-title {
+    font-size: 1.14em;
+    font-weight: 700;
+}
+
+.home-shelf-nav-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border-radius: 999px;
+    opacity: 0.65;
+    transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.home-shelf-nav-btn:hover {
+    opacity: 1.0;
+}
+
+.home-shelf-nav-btn:disabled {
+    opacity: 0.24;
+}
+
+.home-shelf-more-btn {
+    padding: 2px 10px;
+    min-height: 26px;
+    border-radius: 999px;
+    font-size: 0.84em;
+    font-weight: 600;
+    color: @accent_color;
+}
+
+.home-carousel-track {
+    padding: 4px 16px 6px 16px;
+}
+
+/* Apple Music–style tall rectangular Top Picks poster card */
+.home-poster-slot {
+    padding: 4px;
+    border-radius: 15px;
+    background-color: transparent;
+}
+
+.home-poster-eyebrow {
+    font-size: 0.78em;
+    font-weight: 600;
+    opacity: 0.62;
+    margin-bottom: 5px;
+    margin-left: 2px;
+}
+
+.home-poster-card {
+    border-radius: 12px;
+    border: 1px solid alpha(@window_fg_color, 0.12);
+    background-color: @card_bg_color;
+    transition: border-color 140ms ease;
+}
+
+.home-poster-slot:hover .home-poster-card {
+    border-color: alpha(@window_fg_color, 0.22);
+}
+
+.home-poster-footer {
+    padding: 10px 13px 12px 13px;
+}
+
+.home-poster-title {
+    font-weight: 700;
+    font-size: 0.96em;
+    line-height: 1.18;
+}
+
+.home-poster-subtitle {
+    font-size: 0.80em;
+    opacity: 0.84;
+}
+
+.home-poster-footer.light-text .home-poster-title,
+.home-poster-footer.light-text .home-poster-subtitle {
+    color: #ffffff;
+}
+
+.home-poster-footer.light-text label.content-rating-badge.on-poster {
+    background-color: alpha(#ffffff, 0.22);
+    color: #ffffff;
+}
+
+.home-poster-footer.dark-text .home-poster-title,
+.home-poster-footer.dark-text .home-poster-subtitle {
+    color: #161616;
+}
+
+.home-poster-footer.dark-text label.content-rating-badge.on-poster {
+    background-color: alpha(#000000, 0.14);
+    color: #161616;
+}
+
+.home-poster-play-btn {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: alpha(#ffffff, 0.24);
+    color: #ffffff;
+    border: 1px solid alpha(#ffffff, 0.22);
+    opacity: 0.0;
+    transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.home-poster-footer.dark-text .home-poster-play-btn {
+    background-color: alpha(#000000, 0.14);
+    color: #161616;
+    border-color: alpha(#000000, 0.12);
+}
+
+.home-poster-slot:hover .home-poster-play-btn,
+.home-poster-play-btn:hover,
+.home-poster-play-btn:focus {
+    opacity: 1.0;
+}
+
+.home-poster-play-btn:hover {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    border-color: transparent;
+}
+
+.home-shelf-separator {
+    margin: 4px 22px;
+    opacity: 0.40;
 }

@@ -24,6 +24,7 @@ from rondino.library import LibraryManager
 from rondino.models import Album, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
 from rondino.widgets.artist_dialog import ArtistEditorDialog
+from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
 from rondino.widgets.track_info_dialog import TrackInfoDialog
 
@@ -137,6 +138,9 @@ class ArtistsView(Adw.BreakpointBin):
             vexpand=True,
         )
         list_scroll.set_child(self._listbox)
+        list_vp = list_scroll.get_child()
+        if isinstance(list_vp, Gtk.Viewport):
+            list_vp.set_scroll_to_focus(False)
         left_col.append(list_scroll)
 
         # --- Right pane: Compact back bar (only when collapsed) + Artist banner + albums ---
@@ -283,6 +287,9 @@ class ArtistsView(Adw.BreakpointBin):
             hexpand=True,
         )
         self._albums_scroll.set_child(self._albums_container)
+        albums_vp = self._albums_scroll.get_child()
+        if isinstance(albums_vp, Gtk.Viewport):
+            albums_vp.set_scroll_to_focus(False)
         right_col.append(self._albums_scroll)
 
         self._nav_split = Adw.NavigationSplitView(
@@ -636,14 +643,24 @@ class ArtistsView(Adw.BreakpointBin):
                 valign=Gtk.Align.CENTER,
                 hexpand=True,
             )
+            alb_title_row = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=6,
+                halign=Gtk.Align.FILL,
+                valign=Gtk.Align.CENTER,
+                hexpand=True,
+            )
             alb_title = Gtk.Label(
                 label=album.title,
                 xalign=0.0,
                 ellipsize=Pango.EllipsizeMode.END,
                 single_line_mode=True,
                 width_chars=1,
+                hexpand=False,
             )
             alb_title.add_css_class("title-3")
+            alb_title_row.append(alb_title)
+            alb_title_row.append(ContentRatingBadge(album.content_rating))
 
             alb_parts: list[str] = []
             if album.is_compilation:
@@ -667,7 +684,7 @@ class ArtistsView(Adw.BreakpointBin):
             )
             alb_sub.add_css_class("caption")
             alb_sub.add_css_class("dim-label")
-            alb_meta_col.append(alb_title)
+            alb_meta_col.append(alb_title_row)
             alb_meta_col.append(alb_sub)
             alb_header.append(alb_meta_col)
 
@@ -749,10 +766,17 @@ class ArtistsView(Adw.BreakpointBin):
                     ind.set_visible(is_cur)
                     row_box.append(ind)
 
+                    title_row = Gtk.Box(
+                        orientation=Gtk.Orientation.HORIZONTAL,
+                        spacing=6,
+                        hexpand=True,
+                        halign=Gtk.Align.FILL,
+                        valign=Gtk.Align.CENTER,
+                    )
                     t_lbl = Gtk.Label(
                         label=track.title,
                         xalign=0.0,
-                        hexpand=True,
+                        hexpand=False,
                         width_chars=1,
                         ellipsize=Pango.EllipsizeMode.END,
                         single_line_mode=True,
@@ -760,7 +784,9 @@ class ArtistsView(Adw.BreakpointBin):
                     t_lbl.add_css_class("track-row-title")
                     if is_cur:
                         t_lbl.add_css_class("is-playing")
-                    row_box.append(t_lbl)
+                    title_row.append(t_lbl)
+                    title_row.append(ContentRatingBadge(track.content_rating))
+                    row_box.append(title_row)
 
                     if album.is_compilation and track.artist != album.artist:
                         art_lbl = Gtk.Label(

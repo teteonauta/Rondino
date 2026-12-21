@@ -19,9 +19,10 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstPbutils", "1.0")
 from gi.repository import GLib, Gst, GstPbutils
 
+from rondino.content_rating import extract_content_rating, normalize_content_rating
 from rondino.models import Album, Track, natural_sort_key
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 _THREAD_LOCAL = threading.local()
 
 AUDIO_EXTENSIONS: frozenset[str] = frozenset(
@@ -32,6 +33,8 @@ AUDIO_EXTENSIONS: frozenset[str] = frozenset(
         ".oga",
         ".opus",
         ".m4a",
+        ".m4b",
+        ".mp4",
         ".aac",
         ".wav",
         ".aiff",
@@ -433,6 +436,7 @@ def _entry_to_track(entry: dict) -> Track:
         added_order=int(entry.get("added_order") or 0),
         is_favorite=False,
         play_count=0,
+        content_rating=normalize_content_rating(entry.get("content_rating")),
         synced_lyrics=synced,
         plain_lyrics=str(entry.get("plain_lyrics") or ""),
     )
@@ -465,6 +469,7 @@ def _track_to_entry(
         "uri": track.uri,
         "cover_path": track.cover_path,
         "added_order": track.added_order,
+        "content_rating": track.content_rating,
         "synced_lyrics": [[ts, txt] for ts, txt in track.synced_lyrics],
         "plain_lyrics": track.plain_lyrics,
     }
@@ -531,6 +536,9 @@ def _discover_single_file(
 
     if not info.get_audio_streams():
         return None
+    # Skip real video files (e.g. .mp4 movies) while allowing audio containers with embedded cover images
+    if any(not vs.is_image() for vs in info.get_video_streams()):
+        return None
 
     tags = _collect_tags(info)
     fallback_title, fallback_artist = _fallback_title_artist(audio_path)
@@ -571,6 +579,7 @@ def _discover_single_file(
     disc_number = int(tag_disc_num) if (ok_dn and tag_disc_num > 0) else 1
 
     is_compilation = _extract_is_compilation(tags, album_artist)
+    content_rating = extract_content_rating(tags)
 
     year = 0
     ok_dt, dt = tags.get_date_time(Gst.TAG_DATE_TIME)
@@ -622,6 +631,7 @@ def _discover_single_file(
         added_order=added_order,
         is_favorite=False,
         play_count=0,
+        content_rating=content_rating,
         synced_lyrics=synced_lyrics,
         plain_lyrics=plain_lyrics,
     )

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 
 import gi
 
@@ -13,6 +14,7 @@ gi.require_version("GLib", "2.0")
 gi.require_version("GObject", "2.0")
 from gi.repository import GLib, GObject
 
+from rondino.content_rating import normalize_content_rating
 from rondino.models import Album, Playlist, Track
 from rondino.scanner import (
     ScanResult,
@@ -36,6 +38,7 @@ class LibraryManager(GObject.Object):
         "playlist-updated": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "playlist-removed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "library-reloaded": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "play-history-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self, music_dirs: list[Path] | None = None) -> None:
@@ -121,10 +124,12 @@ class LibraryManager(GObject.Object):
     # Metadata, Play Count & Cover History persistence
     # ------------------------------------------------------------------
 
-    def _read_metadata_store(self) -> dict[str, dict]:
-        default = {
+    def _read_metadata_store(self) -> dict[str, object]:
+        default: dict[str, object] = {
             "tracks": {},
             "play_counts": {},
+            "last_played": {},
+            "recent_history": [],
             "cover_history": {},
             "artist_profiles": {},
         }
@@ -140,6 +145,12 @@ class LibraryManager(GObject.Object):
                     "play_counts": dict(raw.get("play_counts", {}))
                     if isinstance(raw.get("play_counts"), dict)
                     else {},
+                    "last_played": dict(raw.get("last_played", {}))
+                    if isinstance(raw.get("last_played"), dict)
+                    else {},
+                    "recent_history": list(raw.get("recent_history", []))
+                    if isinstance(raw.get("recent_history"), list)
+                    else [],
                     "cover_history": dict(raw.get("cover_history", {}))
                     if isinstance(raw.get("cover_history"), dict)
                     else {},
@@ -164,6 +175,7 @@ class LibraryManager(GObject.Object):
     def _apply_saved_metadata(self, tracks: list[Track]) -> None:
         overrides = self._meta_store["tracks"]
         play_counts = self._meta_store["play_counts"]
+        last_played = self._meta_store.setdefault("last_played", {})
         file_exists_cache: dict[str, bool] = {}
 
         def _exists(p: str) -> bool:
@@ -180,6 +192,9 @@ class LibraryManager(GObject.Object):
             saved_pc = play_counts.get(track.uri)
             if isinstance(saved_pc, int) and saved_pc >= 0:
                 track.play_count = saved_pc
+            saved_lp = last_played.get(track.uri)
+            if isinstance(saved_lp, int) and saved_lp > 0:
+                track.last_played_at = saved_lp
 
             ov = overrides.get(track.uri)
             if isinstance(ov, dict):
@@ -203,6 +218,8 @@ class LibraryManager(GObject.Object):
                     track.disc_number = max(1, ov["disc_number"])
                 if isinstance(ov.get("is_compilation"), bool):
                     track.is_compilation = ov["is_compilation"]
+                if "content_rating" in ov:
+                    track.content_rating = normalize_content_rating(ov.get("content_rating"))
                 if ov.get("cover_removed"):
                     track.cover_path = ""
                     track.cover_id = "no-cover"
@@ -310,12 +327,128 @@ class LibraryManager(GObject.Object):
 
     def record_play(self, track: Track) -> int:
         """Increment and persist the play count and reactively refresh smart playlists."""
+        now = int(time.time())
         track.play_count = max(0, track.play_count) + 1
+        track.last_played_at = now
         if track.uri:
             self._meta_store["play_counts"][track.uri] = track.play_count
+            self._meta_store.setdefault("last_played", {})[track.uri] = now
+            self._push_recent_history("album" if track.album_id else "track", track.album_id or track.uri, now)
             self._save_metadata_store()
         self.reevaluate_smart_playlists()
+        self.emit("play-history-changed")
         return track.play_count
+
+    def record_recent_playback(
+        self,
+        track: Track | None = None,
+        playlist: Playlist | None = None,
+    ) -> None:
+        """Record a recently started album, playlist, or track for the Home 'Tocados Recentemente' shelf."""
+        now = int(time.time())
+        changed = False
+        if playlist is not None and playlist.playlist_id:
+            self._push_recent_history("playlist", playlist.playlist_id, now)
+            changed = True
+        if track is not None:
+            track.last_played_at = now
+            if track.uri:
+                self._meta_store.setdefault("last_played", {})[track.uri] = now
+            if playlist is None:
+                if track.album_id:
+                    self._push_recent_history("album", track.album_id, now)
+                elif track.uri:
+                    self._push_recent_history("track", track.uri, now)
+            changed = True
+        if changed:
+            self._save_metadata_store()
+            self.emit("play-history-changed")
+
+    def _push_recent_history(self, kind: str, item_id: str, ts: int) -> None:
+        if not item_id:
+            return
+        history: list[dict] = self._meta_store.setdefault("recent_history", [])
+        filtered = [
+            e
+            for e in history
+            if isinstance(e, dict)
+            and not (e.get("kind") == kind and e.get("id") == item_id)
+        ]
+        filtered.insert(0, {"kind": kind, "id": item_id, "ts": ts})
+        self._meta_store["recent_history"] = filtered[:40]
+
+    def get_recently_played(self, limit: int = 16) -> list[tuple[str, Album | Playlist | Track]]:
+        """Resolve MRU playback history entries to live Album, Playlist, or Track objects."""
+        albums_by_id = {a.album_id: a for a in self.albums}
+        tracks_by_uri = {t.uri: t for t in self.tracks if t.uri}
+        history = self._meta_store.get("recent_history", [])
+        results: list[tuple[str, Album | Playlist | Track]] = []
+        seen: set[tuple[str, str]] = set()
+
+        if isinstance(history, list):
+            for entry in history:
+                if not isinstance(entry, dict):
+                    continue
+                kind = str(entry.get("kind") or "")
+                item_id = str(entry.get("id") or "")
+                if not kind or not item_id or (kind, item_id) in seen:
+                    continue
+                obj: Album | Playlist | Track | None = None
+                if kind == "album":
+                    obj = albums_by_id.get(item_id)
+                elif kind == "playlist":
+                    pl = self._playlists_by_id.get(item_id)
+                    if pl is not None and pl.tracks:
+                        obj = pl
+                elif kind == "track":
+                    obj = tracks_by_uri.get(item_id)
+                if obj is not None:
+                    seen.add((kind, item_id))
+                    results.append((kind, obj))
+                    if len(results) >= limit:
+                        return results
+
+        # Fallback: derive from tracks that have play_count > 0 if recent_history is empty
+        if not results:
+            played_tracks = [t for t in self.tracks if t.play_count > 0 or t.last_played_at > 0]
+            played_tracks.sort(key=lambda t: (t.last_played_at, t.play_count), reverse=True)
+            for trk in played_tracks:
+                alb = albums_by_id.get(trk.album_id)
+                if alb is not None and ("album", alb.album_id) not in seen:
+                    seen.add(("album", alb.album_id))
+                    results.append(("album", alb))
+                    if len(results) >= limit:
+                        break
+        return results
+
+    def get_most_played_albums(self, limit: int = 8) -> list[Album]:
+        """Return albums ranked by total play count across their tracks."""
+        scored: list[tuple[int, int, Album]] = []
+        for alb in self.albums:
+            plays = sum(t.play_count for t in alb.tracks)
+            if plays > 0:
+                latest = max((t.last_played_at for t in alb.tracks), default=0)
+                scored.append((plays, latest, alb))
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in scored[:limit]]
+
+    def get_rediscovery_albums(
+        self,
+        exclude_album_ids: set[str] | None = None,
+        limit: int = 12,
+    ) -> list[Album]:
+        """Return previously played albums that haven't been played recently (oldest last_played first)."""
+        excluded = exclude_album_ids or set()
+        candidates: list[tuple[int, int, Album]] = []
+        for alb in self.albums:
+            if alb.album_id in excluded:
+                continue
+            plays = sum(t.play_count for t in alb.tracks)
+            if plays > 0:
+                last_ts = max((t.last_played_at for t in alb.tracks), default=0)
+                candidates.append((last_ts, -plays, alb))
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        return [item[2] for item in candidates[:limit]]
 
     # ------------------------------------------------------------------
     # Artist Profiles (Custom Name, Photo & Description)
@@ -613,6 +746,7 @@ class LibraryManager(GObject.Object):
         composer: str = "",
         disc_number: int = 1,
         is_compilation: bool = False,
+        content_rating: str | None = None,
         apply_cover_to_album: bool = True,
     ) -> None:
         """Update track metadata, artwork (with history), lyrics, and regroup albums if needed."""
@@ -638,6 +772,7 @@ class LibraryManager(GObject.Object):
         track.track_number = max(1, int(track_number))
         track.disc_number = max(1, int(disc_number))
         track.is_compilation = bool(is_compilation)
+        track.content_rating = normalize_content_rating(content_rating)
         track.synced_lyrics = list(synced_lyrics)
         track.plain_lyrics = plain_lyrics
 
@@ -695,6 +830,7 @@ class LibraryManager(GObject.Object):
             "track_number": track.track_number,
             "disc_number": track.disc_number,
             "is_compilation": track.is_compilation,
+            "content_rating": track.content_rating,
             "cover_path": track.cover_path,
             "cover_removed": cover_removed,
             "synced_lyrics": [[ts, txt] for ts, txt in track.synced_lyrics],

@@ -40,6 +40,7 @@ PLAYLIST_SORT_MODES: tuple[str, ...] = (
 )
 GENRES_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "tracks-desc")
 STARTUP_VIEW_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("home", "Início"),
     ("recent", "Adicionadas Recentemente"),
     ("albums", "Álbuns"),
     ("songs", "Músicas"),
@@ -68,6 +69,7 @@ class PreferencesStore:
             "music_folders": [str(get_music_directory())],
             "show_track_covers": True,
             "startup_view": "recent",
+            "background_playback": False,
         }
         self._load()
 
@@ -131,6 +133,8 @@ class PreferencesStore:
                 startup = raw.get("startup_view")
                 if startup in STARTUP_VIEW_IDS:
                     self._data["startup_view"] = startup
+                if isinstance(raw.get("background_playback"), bool):
+                    self._data["background_playback"] = raw["background_playback"]
         except Exception:
             pass
 
@@ -291,4 +295,15 @@ class PreferencesStore:
     def startup_view(self, view_id: str) -> None:
         if view_id in STARTUP_VIEW_IDS and self._data.get("startup_view") != view_id:
             self._data["startup_view"] = view_id
+            self._save()
+
+    @property
+    def background_playback(self) -> bool:
+        return bool(self._data.get("background_playback", False))
+
+    @background_playback.setter
+    def background_playback(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("background_playback") != flag:
+            self._data["background_playback"] = flag
             self._save()

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import gi
 
+gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("Graphene", "1.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Graphene, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk
 
 
 def _count_menu_rows(model: Gio.MenuModel) -> tuple[int, int]:
@@ -40,6 +41,42 @@ def _find_scrolled_window(widget: Gtk.Widget) -> Gtk.ScrolledWindow | None:
     return None
 
 
+def _resolve_popover_host(anchor_widget: Gtk.Widget) -> Gtk.Widget | None:
+    """Resolve a safe container host for window-level popovers (never an Adw.OverlaySplitView)."""
+    root = anchor_widget.get_root()
+    if not isinstance(root, Gtk.Widget):
+        return None
+    content = root.get_content() if hasattr(root, "get_content") else None
+    if isinstance(content, Gtk.Widget) and not isinstance(content, Adw.OverlaySplitView):
+        return content
+    return anchor_widget
+
+
+def dismiss_active_context_menu(root_or_host: Gtk.Widget | None) -> None:
+    """Safely close and unparent any active context popover rooted under `root_or_host`."""
+    if root_or_host is None:
+        return
+    host = (
+        root_or_host.get_content()
+        if hasattr(root_or_host, "get_content") and root_or_host.get_content() is not None
+        else root_or_host
+    )
+    active: Gtk.Popover | None = getattr(host, "_rondino_active_popover", None)
+    if active is None:
+        return
+    host._rondino_active_popover = None  # type: ignore[attr-defined]
+    try:
+        if active.get_visible():
+            active.popdown()
+    except Exception:
+        pass
+    try:
+        if active.get_parent() is not None:
+            active.unparent()
+    except Exception:
+        pass
+
+
 def popup_context_menu(
     anchor_widget: Gtk.Widget,
     x: float,
@@ -47,11 +84,13 @@ def popup_context_menu(
     menu_model: Gio.MenuModel,
     action_groups: dict[str, Gio.ActionGroup] | None = None,
 ) -> Gtk.PopoverMenu | None:
-    """Open an unclipped context menu rooted on the window content with all items visible."""
-    root = anchor_widget.get_root()
-    if not isinstance(root, Gtk.Widget):
+    """Open an unclipped context menu rooted on the window overlay host with all items visible."""
+    parent = _resolve_popover_host(anchor_widget)
+    if parent is None:
         return None
-    parent = root.get_content() if hasattr(root, "get_content") and root.get_content() else root
+
+    # Dismiss any prior context popover cleanly before opening a new one
+    dismiss_active_context_menu(parent)
 
     pt = Graphene.Point()
     pt.x = float(x)
@@ -65,6 +104,7 @@ def popup_context_menu(
     popover.set_has_arrow(False)
     popover.set_autohide(True)
     popover.set_parent(parent)
+    parent._rondino_active_popover = popover  # type: ignore[attr-defined]
 
     if action_groups:
         for prefix, group in action_groups.items():
@@ -105,9 +145,16 @@ def popup_context_menu(
     rect.height = 1
     popover.set_pointing_to(rect)
 
-    def _cleanup(_p: Gtk.Popover) -> None:
-        GLib.idle_add(lambda: popover.unparent() if popover.get_parent() is not None else False)
+    def _finish_unparent() -> bool:
+        if getattr(parent, "_rondino_active_popover", None) is popover:
+            parent._rondino_active_popover = None  # type: ignore[attr-defined]
+        if popover.get_parent() is not None:
+            popover.unparent()
+        return GLib.SOURCE_REMOVE
 
-    popover.connect("closed", _cleanup)
+    def _on_closed(_p: Gtk.Popover) -> None:
+        GLib.idle_add(_finish_unparent)
+
+    popover.connect("closed", _on_closed)
     popover.popup()
     return popover

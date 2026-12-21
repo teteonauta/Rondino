@@ -244,6 +244,19 @@ class TrackInfoDialog(Adw.Dialog):
         )
         meta_group.add(self._compilation_row)
 
+        rating_model = Gtk.StringList.new(["Nenhuma", "Explícito (E)", "Limpo (C)"])
+        self._content_rating_row = Adw.ComboRow(
+            title="Classificação de Conteúdo",
+            model=rating_model,
+        )
+        rating_idx = (
+            1
+            if self._track.content_rating == "explicit"
+            else (2 if self._track.content_rating == "clean" else 0)
+        )
+        self._content_rating_row.set_selected(rating_idx)
+        meta_group.add(self._content_rating_row)
+
         dur_row = Adw.ActionRow(title="Duração", subtitle=self._track.duration_str)
         dur_row.add_css_class("property")
         meta_group.add(dur_row)
@@ -471,6 +484,10 @@ class TrackInfoDialog(Adw.Dialog):
         track_num = int(self._track_num_row.get_value())
         disc_num = int(self._disc_num_row.get_value())
         is_comp = bool(self._compilation_row.get_active())
+        sel_rating = int(self._content_rating_row.get_selected())
+        content_rating = (
+            "explicit" if sel_rating == 1 else ("clean" if sel_rating == 2 else None)
+        )
 
         start_it, end_it = self._lyrics_buffer.get_bounds()
         raw_lyrics = self._lyrics_buffer.get_text(start_it, end_it, False)
@@ -488,6 +505,7 @@ class TrackInfoDialog(Adw.Dialog):
             track_number=track_num,
             disc_number=disc_num,
             is_compilation=is_comp,
+            content_rating=content_rating,
             cover_path=self._cover_path,
             synced_lyrics=synced,
             plain_lyrics=plain,
