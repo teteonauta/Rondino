@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 import threading
 import time
+from typing import Callable
 
 import gi
 
@@ -25,6 +27,31 @@ from rondino.scanner import (
     scan_music_directories_incremental,
 )
 from rondino.smart_playlists import SmartPlaylistSpec, evaluate_smart_playlist
+
+logger = logging.getLogger(__name__)
+_UNSET = object()
+
+
+def _is_strict_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _atomic_write_json(path: Path, payload: object) -> None:
+    """Write JSON atomically via temp file + os.replace to prevent corruption on crash."""
+    tmp_path = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        logger.warning("Falha ao salvar arquivo JSON %s: %s", path, exc)
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class LibraryManager(GObject.Object):
@@ -52,19 +79,25 @@ class LibraryManager(GObject.Object):
         self._state_path = config_dir / "playlists.json"
         self._metadata_path = config_dir / "metadata.json"
 
-        self._meta_store: dict[str, dict] = self._read_metadata_store()
+        self._meta_store: dict[str, object] = self._read_metadata_store()
+        self._meta_dirty: bool = False
+        self._meta_save_timer_id: int = 0
 
         self.albums: list[Album] = []
         self.tracks: list[Track] = []
         self.playlists: list[Playlist] = []
+        self._albums_by_id: dict[str, Album] = {}
+        self._tracks_by_uri: dict[str, Track] = {}
         self._playlists_by_id: dict[str, Playlist] = {}
         self._playlist_counter: int = 1
         self._scan_generation: int = 0
+        self._initial_scan_completed: bool = False
 
         # Instant startup from disk index (zero blocking GStreamer calls);
         # then reconcile disk changes in a background thread.
         cached = load_cached_library(self._music_dirs)
         if cached is not None:
+            self._initial_scan_completed = True
             self._apply_scan_result(cached, initial=True)
             self._start_background_sync(force_reload=False)
         else:
@@ -85,40 +118,92 @@ class LibraryManager(GObject.Object):
         return self._music_dirs[0] if self._music_dirs else get_music_directory()
 
     def set_music_dirs(self, dirs: list[Path]) -> int:
-        """Replace configured music directories and rescan the library immediately."""
+        """Replace configured music directories and rescan the library synchronously."""
         self._music_dirs = [Path(d).expanduser() for d in dirs]
         return self.rescan()
 
+    def set_music_dirs_async(
+        self,
+        dirs: list[Path],
+        on_done: Callable[[int], None] | None = None,
+    ) -> None:
+        """Replace configured music directories and rescan off the GTK main thread."""
+        self._music_dirs = [Path(d).expanduser() for d in dirs]
+        self.rescan_async(on_done=on_done)
+
     def rescan(self) -> int:
-        """Rescan all configured Music directories, preserving favorites, playlists, and metadata."""
-        self._save_playlists_state()
-        self._save_metadata_store()
+        """Rescan all configured Music directories synchronously."""
+        if self._initial_scan_completed:
+            self._save_playlists_state()
+        self.flush_pending_saves()
         self._scan_generation += 1
         scan, _changed = scan_music_directories_incremental(self._music_dirs)
+        self._initial_scan_completed = True
         self._apply_scan_result(scan, initial=False)
         self.emit("library-reloaded")
         return len(self.tracks)
 
-    def _start_background_sync(self, force_reload: bool) -> None:
+    def rescan_async(self, on_done: Callable[[int], None] | None = None) -> None:
+        """Rescan all configured Music directories without blocking the UI thread."""
+        if self._initial_scan_completed:
+            self._save_playlists_state()
+        self.flush_pending_saves()
+        self._start_background_sync(force_reload=True, on_done=on_done)
+
+    def _start_background_sync(
+        self,
+        force_reload: bool,
+        on_done: Callable[[int], None] | None = None,
+    ) -> None:
         self._scan_generation += 1
         gen = self._scan_generation
         dirs = list(self._music_dirs)
 
         def _worker() -> None:
             scan, changed = scan_music_directories_incremental(dirs)
-            if not force_reload and not changed:
-                return
 
             def _apply_on_main() -> bool:
                 if self._scan_generation != gen:
                     return False
-                self._apply_scan_result(scan, initial=False)
-                self.emit("library-reloaded")
+                was_first = not self._initial_scan_completed
+                self._initial_scan_completed = True
+                if force_reload or changed or was_first:
+                    self._apply_scan_result(scan, initial=False)
+                    self.emit("library-reloaded")
+                if on_done is not None:
+                    try:
+                        on_done(len(self.tracks))
+                    except Exception as exc:
+                        logger.debug("Erro no callback de rescan: %s", exc)
                 return False
 
             GLib.idle_add(_apply_on_main)
 
         threading.Thread(target=_worker, name="rondino-lib-sync", daemon=True).start()
+
+    def _rebuild_lookups(self) -> None:
+        self._albums_by_id = {a.album_id: a for a in self.albums if a.album_id}
+        self._tracks_by_uri = {t.uri: t for t in self.tracks if t.uri}
+
+    def _resolve_live_track(self, track: Track) -> Track:
+        """Return the current in-library Track matching `track` (handles post-reload references)."""
+        if track.uri:
+            live = self._tracks_by_uri.get(track.uri)
+            if live is not None:
+                return live
+        return track
+
+    def flush_pending_saves(self) -> None:
+        """Immediately flush any debounced metadata changes to disk."""
+        if self._meta_save_timer_id != 0:
+            GLib.source_remove(self._meta_save_timer_id)
+            self._meta_save_timer_id = 0
+        if self._meta_dirty:
+            self._save_metadata_store()
+
+    def shutdown(self) -> None:
+        """Flush all pending state atomically before application exit."""
+        self.flush_pending_saves()
 
     # ------------------------------------------------------------------
     # Metadata, Play Count & Cover History persistence
@@ -158,19 +243,30 @@ class LibraryManager(GObject.Object):
                     if isinstance(raw.get("artist_profiles"), dict)
                     else {},
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Falha ao ler metadados %s: %s", self._metadata_path, exc)
         return default
 
     def _save_metadata_store(self) -> None:
-        try:
-            self._metadata_path.parent.mkdir(parents=True, exist_ok=True)
-            self._metadata_path.write_text(
-                json.dumps(self._meta_store, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-        except OSError:
-            pass
+        if self._meta_save_timer_id != 0:
+            GLib.source_remove(self._meta_save_timer_id)
+            self._meta_save_timer_id = 0
+        self._meta_dirty = False
+        _atomic_write_json(self._metadata_path, self._meta_store)
+
+    def _schedule_metadata_save(self, delay_ms: int = 1200) -> None:
+        """Coalesce frequent play-history writes without blocking every track transition."""
+        self._meta_dirty = True
+        if self._meta_save_timer_id != 0:
+            return
+
+        def _flush() -> bool:
+            self._meta_save_timer_id = 0
+            if self._meta_dirty:
+                self._save_metadata_store()
+            return False
+
+        self._meta_save_timer_id = GLib.timeout_add(delay_ms, _flush)
 
     def _apply_saved_metadata(self, tracks: list[Track]) -> None:
         overrides = self._meta_store["tracks"]
@@ -190,10 +286,10 @@ class LibraryManager(GObject.Object):
                 continue
             orig_cover = track.cover_path
             saved_pc = play_counts.get(track.uri)
-            if isinstance(saved_pc, int) and saved_pc >= 0:
+            if _is_strict_int(saved_pc) and saved_pc >= 0:
                 track.play_count = saved_pc
             saved_lp = last_played.get(track.uri)
-            if isinstance(saved_lp, int) and saved_lp > 0:
+            if _is_strict_int(saved_lp) and saved_lp > 0:
                 track.last_played_at = saved_lp
 
             ov = overrides.get(track.uri)
@@ -210,11 +306,11 @@ class LibraryManager(GObject.Object):
                     track.composer = ov["composer"].strip()
                 if "genre" in ov and isinstance(ov["genre"], str):
                     track.genre = ov["genre"].strip()
-                if isinstance(ov.get("year"), int):
+                if _is_strict_int(ov.get("year")):
                     track.year = max(0, ov["year"])
-                if isinstance(ov.get("track_number"), int):
+                if _is_strict_int(ov.get("track_number")):
                     track.track_number = max(1, ov["track_number"])
-                if isinstance(ov.get("disc_number"), int):
+                if _is_strict_int(ov.get("disc_number")):
                     track.disc_number = max(1, ov["disc_number"])
                 if isinstance(ov.get("is_compilation"), bool):
                     track.is_compilation = ov["is_compilation"]
@@ -325,19 +421,45 @@ class LibraryManager(GObject.Object):
             entry["deleted"] = deleted
         self._save_metadata_store()
 
+    def _is_track_in_latest_recent_playlist(self, track: Track) -> bool:
+        """Check whether the most recent history entry is a playlist containing `track`."""
+        history = self._meta_store.get("recent_history", [])
+        if not isinstance(history, list) or not history:
+            return False
+        top = history[0]
+        if not isinstance(top, dict) or top.get("kind") != "playlist":
+            return False
+        pl = self._playlists_by_id.get(str(top.get("id") or ""))
+        if pl is None:
+            return False
+        return any(
+            (track.uri and t.uri == track.uri) or t.track_id == track.track_id
+            for t in pl.tracks
+        )
+
     def record_play(self, track: Track) -> int:
         """Increment and persist the play count and reactively refresh smart playlists."""
+        live = self._resolve_live_track(track)
         now = int(time.time())
-        track.play_count = max(0, track.play_count) + 1
-        track.last_played_at = now
-        if track.uri:
-            self._meta_store["play_counts"][track.uri] = track.play_count
-            self._meta_store.setdefault("last_played", {})[track.uri] = now
-            self._push_recent_history("album" if track.album_id else "track", track.album_id or track.uri, now)
-            self._save_metadata_store()
+        new_count = max(0, live.play_count) + 1
+        live.play_count = new_count
+        live.last_played_at = now
+        if live is not track:
+            track.play_count = new_count
+            track.last_played_at = now
+        if live.uri:
+            self._meta_store["play_counts"][live.uri] = new_count
+            self._meta_store.setdefault("last_played", {})[live.uri] = now
+            if not self._is_track_in_latest_recent_playlist(live):
+                self._push_recent_history(
+                    "album" if live.album_id else "track",
+                    live.album_id or live.uri,
+                    now,
+                )
+            self._schedule_metadata_save()
         self.reevaluate_smart_playlists()
         self.emit("play-history-changed")
-        return track.play_count
+        return new_count
 
     def record_recent_playback(
         self,
@@ -351,17 +473,20 @@ class LibraryManager(GObject.Object):
             self._push_recent_history("playlist", playlist.playlist_id, now)
             changed = True
         if track is not None:
-            track.last_played_at = now
-            if track.uri:
-                self._meta_store.setdefault("last_played", {})[track.uri] = now
-            if playlist is None:
-                if track.album_id:
-                    self._push_recent_history("album", track.album_id, now)
-                elif track.uri:
-                    self._push_recent_history("track", track.uri, now)
+            live = self._resolve_live_track(track)
+            live.last_played_at = now
+            if live is not track:
+                track.last_played_at = now
+            if live.uri:
+                self._meta_store.setdefault("last_played", {})[live.uri] = now
+            if playlist is None and not self._is_track_in_latest_recent_playlist(live):
+                if live.album_id:
+                    self._push_recent_history("album", live.album_id, now)
+                elif live.uri:
+                    self._push_recent_history("track", live.uri, now)
             changed = True
         if changed:
-            self._save_metadata_store()
+            self._schedule_metadata_save()
             self.emit("play-history-changed")
 
     def _push_recent_history(self, kind: str, item_id: str, ts: int) -> None:
@@ -379,8 +504,8 @@ class LibraryManager(GObject.Object):
 
     def get_recently_played(self, limit: int = 16) -> list[tuple[str, Album | Playlist | Track]]:
         """Resolve MRU playback history entries to live Album, Playlist, or Track objects."""
-        albums_by_id = {a.album_id: a for a in self.albums}
-        tracks_by_uri = {t.uri: t for t in self.tracks if t.uri}
+        albums_by_id = self._albums_by_id
+        tracks_by_uri = self._tracks_by_uri
         history = self._meta_store.get("recent_history", [])
         results: list[tuple[str, Album | Playlist | Track]] = []
         seen: set[tuple[str, str]] = set()
@@ -507,15 +632,13 @@ class LibraryManager(GObject.Object):
                         track, cover_removed=(track.cover_id == "no-cover" and not track.cover_path)
                     )
             self.albums = group_tracks_into_albums(self.tracks)
+            self._rebuild_lookups()
 
         self._save_metadata_store()
 
         if renamed:
             self.reevaluate_smart_playlists()
             self.emit("library-reloaded")
-            for track in self.tracks:
-                if track.artist == clean_new:
-                    self.emit("track-updated", track)
 
         self.emit("artist-updated", clean_new)
         return clean_new
@@ -530,6 +653,7 @@ class LibraryManager(GObject.Object):
 
         self._apply_saved_metadata(self.tracks)
         self.albums = group_tracks_into_albums(self.tracks)
+        self._rebuild_lookups()
 
         # Also seed album-level cover history for existing embedded/folder covers
         seen_alb_covers: dict[str, bool] = {}
@@ -656,12 +780,26 @@ class LibraryManager(GObject.Object):
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
             return raw if isinstance(raw, dict) else {}
-        except Exception:
+        except Exception as exc:
+            logger.warning("Falha ao ler playlists %s: %s", self._state_path, exc)
             return {}
 
     def _save_playlists_state(self) -> None:
+        # Before initial scan completes on a cold start, self.tracks is empty; preserve
+        # previously saved URIs on disk instead of accidentally wiping them.
+        existing = self._read_playlists_state() if not self._initial_scan_completed else {}
+        existing_pl_uris: dict[str, list[str]] = {
+            str(item.get("playlist_id") or ""): list(item.get("track_uris", []))
+            for item in existing.get("playlists", [])
+            if isinstance(item, dict)
+        }
+        favorites = (
+            [t.uri for t in self.tracks if t.is_favorite and t.uri]
+            if self._initial_scan_completed
+            else list(existing.get("favorites", []))
+        )
         payload: dict[str, object] = {
-            "favorites": [t.uri for t in self.tracks if t.is_favorite and t.uri],
+            "favorites": favorites,
             "playlists": [
                 {
                     "playlist_id": pl.playlist_id,
@@ -669,7 +807,11 @@ class LibraryManager(GObject.Object):
                     "description": pl.description,
                     "cover_id": pl.cover_id,
                     "cover_path": pl.cover_path,
-                    "track_uris": [t.uri for t in pl.tracks if t.uri],
+                    "track_uris": (
+                        [t.uri for t in pl.tracks if t.uri]
+                        if (self._initial_scan_completed or pl.tracks)
+                        else existing_pl_uris.get(pl.playlist_id, [])
+                    ),
                 }
                 for pl in self.playlists
                 if not pl.is_favorites and not pl.is_smart
@@ -687,13 +829,7 @@ class LibraryManager(GObject.Object):
                 if pl.is_smart and isinstance(pl.smart_spec, SmartPlaylistSpec)
             ],
         }
-        try:
-            self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            self._state_path.write_text(
-                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
-        except OSError:
-            pass
+        _atomic_write_json(self._state_path, payload)
 
     @property
     def favorites_playlist(self) -> Playlist | None:
@@ -725,10 +861,7 @@ class LibraryManager(GObject.Object):
                     self.emit("playlist-updated", pl)
 
     def get_album(self, album_id: str) -> Album | None:
-        for alb in self.albums:
-            if alb.album_id == album_id:
-                return alb
-        return None
+        return self._albums_by_id.get(album_id)
 
     def update_track_metadata(
         self,
@@ -746,10 +879,11 @@ class LibraryManager(GObject.Object):
         composer: str = "",
         disc_number: int = 1,
         is_compilation: bool = False,
-        content_rating: str | None = None,
+        content_rating: object = _UNSET,
         apply_cover_to_album: bool = True,
     ) -> None:
         """Update track metadata, artwork (with history), lyrics, and regroup albums if needed."""
+        track = self._resolve_live_track(track)
         old_group_sig = (
             track.album,
             track.album_artist,
@@ -757,7 +891,6 @@ class LibraryManager(GObject.Object):
             track.disc_number,
             track.is_compilation,
         )
-        old_album = self.get_album(track.album_id)
 
         if title.strip():
             track.title = title.strip()
@@ -772,9 +905,24 @@ class LibraryManager(GObject.Object):
         track.track_number = max(1, int(track_number))
         track.disc_number = max(1, int(disc_number))
         track.is_compilation = bool(is_compilation)
-        track.content_rating = normalize_content_rating(content_rating)
+        if content_rating is not _UNSET:
+            track.content_rating = normalize_content_rating(content_rating)
         track.synced_lyrics = list(synced_lyrics)
         track.plain_lyrics = plain_lyrics
+
+        new_group_sig = (
+            track.album,
+            track.album_artist,
+            track.artist,
+            track.disc_number,
+            track.is_compilation,
+        )
+        regrouped = new_group_sig != old_group_sig
+        if regrouped:
+            self.albums = group_tracks_into_albums(self.tracks)
+            self._rebuild_lookups()
+
+        target_album = self.get_album(track.album_id)
 
         cached_cover = ""
         if cover_path:
@@ -790,10 +938,10 @@ class LibraryManager(GObject.Object):
         # Save override for this track
         self._persist_track_override(track, cover_removed=(not bool(cached_cover)))
 
-        if apply_cover_to_album and old_album is not None:
-            old_album.cover_path = track.cover_path
-            old_album.cover_id = track.cover_id
-            for sibling in old_album.tracks:
+        if apply_cover_to_album and target_album is not None:
+            target_album.cover_path = track.cover_path
+            target_album.cover_id = track.cover_id
+            for sibling in target_album.tracks:
                 if sibling is track:
                     continue
                 sibling.cover_path = track.cover_path
@@ -802,15 +950,7 @@ class LibraryManager(GObject.Object):
 
         self._save_metadata_store()
 
-        new_group_sig = (
-            track.album,
-            track.album_artist,
-            track.artist,
-            track.disc_number,
-            track.is_compilation,
-        )
-        if new_group_sig != old_group_sig:
-            self.albums = group_tracks_into_albums(self.tracks)
+        if regrouped:
             self.emit("library-reloaded")
 
         self.reevaluate_smart_playlists()
@@ -848,20 +988,23 @@ class LibraryManager(GObject.Object):
         return new_state
 
     def set_favorite(self, track: Track, favorite: bool) -> None:
-        if track.is_favorite == favorite:
+        live = self._resolve_live_track(track)
+        if live.is_favorite == favorite and track.is_favorite == favorite:
             return
-        track.is_favorite = favorite
+        live.is_favorite = favorite
+        if live is not track:
+            track.is_favorite = favorite
         fav_pl = self.favorites_playlist
         if fav_pl is not None:
             if favorite:
-                if track not in fav_pl.tracks:
-                    fav_pl.tracks.append(track)
+                if not any(t.track_id == live.track_id for t in fav_pl.tracks):
+                    fav_pl.tracks.append(live)
             else:
-                fav_pl.tracks = [t for t in fav_pl.tracks if t.track_id != track.track_id]
+                fav_pl.tracks = [t for t in fav_pl.tracks if t.track_id != live.track_id]
             self.emit("playlist-updated", fav_pl)
         self._save_playlists_state()
         self.reevaluate_smart_playlists()
-        self.emit("favorite-changed", track)
+        self.emit("favorite-changed", live)
 
     def set_tracks_favorite(self, tracks: list[Track], favorite: bool) -> int:
         """Mark or unmark a batch of tracks as favorite in one atomic update."""

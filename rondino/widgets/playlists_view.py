@@ -138,7 +138,24 @@ class PlaylistsOverview(Gtk.Box):
         vp = scrolled.get_child()
         if isinstance(vp, Gtk.Viewport):
             vp.set_scroll_to_focus(False)
-        self.append(scrolled)
+
+        self._content_stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=140,
+            vexpand=True,
+            hexpand=True,
+        )
+        self._content_stack.add_named(scrolled, "grid")
+        self._content_stack.add_named(
+            Adw.StatusPage(
+                icon_name="edit-find-symbolic",
+                title="Nenhuma playlist encontrada",
+                description="Tente buscar por outro nome ou faixa.",
+            ),
+            "empty-search",
+        )
+        self._content_stack.set_visible_child_name("grid")
+        self.append(self._content_stack)
 
         for playlist in library.playlists:
             self._append_card(playlist)
@@ -408,12 +425,20 @@ class PlaylistsOverview(Gtk.Box):
         )
 
     def _apply_filter(self) -> None:
+        visible_count = 0
         for card, _frame, _img, _name, _sub, pl in self._cards_by_id.values():
-            card.set_visible(self._matches_playlist(pl))
+            matches = self._matches_playlist(pl)
+            card.set_visible(matches)
+            if matches:
+                visible_count += 1
+        self._content_stack.set_visible_child_name(
+            "empty-search" if (self._query and visible_count == 0) else "grid"
+        )
         self._grid.queue_resize()
 
     def _play_playlist(self, playlist: Playlist) -> None:
         if playlist.tracks:
+            self._player.set_shuffle(False)
             self._player.set_queue(playlist.tracks, start_index=0, autoplay=True)
             self._library.record_recent_playback(playlist=playlist)
 

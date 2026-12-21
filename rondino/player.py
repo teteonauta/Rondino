@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import time
 
@@ -13,6 +14,8 @@ gi.require_version("Gst", "1.0")
 from gi.repository import GLib, GObject, Gst
 
 from rondino.models import Track
+
+logger = logging.getLogger(__name__)
 
 REPEAT_MODES: tuple[str, ...] = ("off", "all", "one")
 
@@ -39,8 +42,10 @@ class PlayerController(GObject.Object):
 
     def __init__(self) -> None:
         super().__init__()
-        Gst.init(None)
+        if not Gst.is_initialized():
+            Gst.init(None)
 
+        self._bus: Gst.Bus | None = None
         self._playbin = Gst.ElementFactory.make("playbin", "rondino-playbin")
         if self._playbin is not None:
             # Never open a video window when playing MP3/FLAC/M4A files with embedded cover art
@@ -49,9 +54,11 @@ class PlayerController(GObject.Object):
                 self._playbin.set_property("video-sink", null_vsink)
             self._playbin.set_property("volume", 0.8)
             bus = self._playbin.get_bus()
-            bus.add_signal_watch()
-            bus.connect("message::eos", self._on_gst_eos)
-            bus.connect("message::error", self._on_gst_error)
+            if bus is not None:
+                self._bus = bus
+                bus.add_signal_watch()
+                bus.connect("message::eos", self._on_gst_eos)
+                bus.connect("message::error", self._on_gst_error)
 
         self._original_queue: list[Track] = []
         self._queue: list[Track] = []
@@ -340,13 +347,9 @@ class PlayerController(GObject.Object):
             return
         if self._current_index + 1 < len(self._queue):
             self._load_track(self._current_index + 1, autoplay=True)
-            self.emit("queue-changed")
-        elif self._repeat_mode == "all":
-            self._load_track(0, autoplay=True)
-            self.emit("queue-changed")
         else:
             self._load_track(0, autoplay=True)
-            self.emit("queue-changed")
+        self.emit("queue-changed")
 
     def previous_track(self) -> None:
         if not self._queue:
@@ -437,6 +440,12 @@ class PlayerController(GObject.Object):
     def shutdown(self) -> None:
         self._cancel_tick_timer()
         self._stop_gst()
+        if self._bus is not None:
+            try:
+                self._bus.remove_signal_watch()
+            except Exception:
+                pass
+            self._bus = None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -506,5 +515,5 @@ class PlayerController(GObject.Object):
 
     def _on_gst_error(self, _bus: Gst.Bus, message: Gst.Message) -> None:
         err, debug = message.parse_error()
-        print(f"[Rondino GStreamer] Error: {err} ({debug})")
+        logger.warning("Erro no GStreamer: %s (%s)", err, debug)
         self.pause()

@@ -91,7 +91,7 @@ def normalize_content_rating(raw_value: object, *, key: str | None = None) -> Co
         is_explicit_key = norm_key == "EXPLICIT"
 
         if isinstance(raw_value, (bytes, bytearray, memoryview)):
-            decoded = _decode_bytes_safe(raw_value, prefer_int=(norm_key == "RTNG"))
+            decoded = _decode_bytes_safe(raw_value, prefer_int=is_advisory)
             if decoded is None:
                 return None
             return normalize_content_rating(decoded, key=key)
@@ -220,12 +220,28 @@ def parse_id3v2_txxx_frame(raw_frame: bytes) -> tuple[str, str] | None:
                 return None
             flags = raw_frame[8:10]
             payload = raw_frame[10:]
-            # Skip compressed/encrypted frames safely
-            if (flags[1] & 0x0C) != 0:
+            fmt_flags = flags[1]
+            # ID3v2.3: compression=0x80, encryption=0x40, grouping=0x20
+            # ID3v2.4: grouping=0x40, compression=0x08, encryption=0x04, unsync=0x02, dli=0x01
+            # Skip compressed/encrypted frames safely (v2.3 0x80/0x40 when v2.4 low bits unset, or v2.4 0x0C)
+            if (fmt_flags & 0x8C) != 0:
                 return None
+            # Handle v2.3 encryption (0x40) vs v2.4 grouping (0x40): if any v2.4 flag bit is set,
+            # treat 0x40 as v2.4 grouping (1-byte prefix); otherwise reject conservatively as encrypted.
+            if (fmt_flags & 0x40) != 0:
+                if (fmt_flags & 0x03) != 0 and len(payload) > 1:
+                    payload = payload[1:]
+                else:
+                    return None
+            # ID3v2.3 grouping identity adds a 1-byte group identifier prefix
+            if (fmt_flags & 0x20) != 0 and len(payload) > 1:
+                payload = payload[1:]
             # ID3v2.4 Data Length Indicator adds a 4-byte syncsafe length prefix
-            if (flags[1] & 0x01) != 0 and len(payload) > 4:
+            if (fmt_flags & 0x01) != 0 and len(payload) > 4:
                 payload = payload[4:]
+            # ID3v2.4 Unsynchronisation inserts 0x00 after every 0xFF
+            if (fmt_flags & 0x02) != 0:
+                payload = payload.replace(b"\xff\x00", b"\xff")
         elif raw_frame[:3] == b"TXX":
             payload = raw_frame[6:]
         else:

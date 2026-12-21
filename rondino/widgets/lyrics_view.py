@@ -64,6 +64,11 @@ class _ProgressiveLyricLabel(Gtk.Widget):
             self._layout_width = w
         return self._layout
 
+    def do_css_changed(self, change: Gtk.CssStyleChange) -> None:
+        Gtk.Widget.do_css_changed(self, change)
+        self._layout = None
+        self._layout_width = -1
+
     def do_get_request_mode(self) -> Gtk.SizeRequestMode:
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
@@ -71,10 +76,15 @@ class _ProgressiveLyricLabel(Gtk.Widget):
         self, orientation: Gtk.Orientation, for_size: int
     ) -> tuple[int, int, int, int]:
         if orientation == Gtk.Orientation.HORIZONTAL:
-            layout = self._get_layout(260)
+            prev_w = self._layout_width
+            layout = self._get_layout(prev_w if prev_w > 0 else 260)
             layout.set_width(-1)
-            self._layout_width = -1
             w, _h = layout.get_pixel_size()
+            if prev_w > 0:
+                layout.set_width(prev_w * Pango.SCALE)
+                self._layout_width = prev_w
+            else:
+                self._layout_width = -1
             return (1, max(1, w), -1, -1)
 
         avail = for_size if for_size > 0 else 260
@@ -394,6 +404,9 @@ class LyricsPanel(Adw.Bin):
         if self._tick_id != 0:
             self.remove_tick_callback(self._tick_id)
             self._tick_id = 0
+        if getattr(self, "_scroll_idle_id", 0) != 0:
+            GLib.source_remove(self._scroll_idle_id)
+            self._scroll_idle_id = 0
         if self._scroll_anim is not None:
             self._scroll_anim.pause()
             self._scroll_anim = None
@@ -567,12 +580,12 @@ class LyricsPanel(Adw.Bin):
 
         if 0 <= new_index < len(self._synced_lines):
             target_btn = self._synced_lines[new_index][2]
-            if animate:
-                GLib.idle_add(self._scroll_to_line, target_btn)
-            else:
-                GLib.idle_add(self._scroll_to_line, target_btn, False)
+            if getattr(self, "_scroll_idle_id", 0) != 0:
+                GLib.source_remove(self._scroll_idle_id)
+            self._scroll_idle_id = GLib.idle_add(self._scroll_to_line, target_btn, animate)
 
     def _scroll_to_line(self, btn: Gtk.Widget, animate: bool = True) -> bool:
+        self._scroll_idle_id = 0
         if not self.get_mapped() or not btn.get_mapped():
             return False
         ok, bounds = btn.compute_bounds(self._synced_box)

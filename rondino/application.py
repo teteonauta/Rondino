@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 
 import gi
@@ -10,8 +12,9 @@ gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
+gi.require_version("Gst", "1.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk
 
 from rondino import APP_ID, APP_NAME, VERSION
 from rondino.window import RondinoWindow
@@ -35,8 +38,21 @@ class RondinoApplication(Adw.Application):
 
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
+        self._configure_logging()
+        # Initialize GStreamer once on the main thread before any worker threads start
+        if not Gst.is_initialized():
+            Gst.init(None)
         self._register_icons()
         self._load_css()
+
+    @staticmethod
+    def _configure_logging() -> None:
+        debug = os.environ.get("RONDINO_DEBUG", "").strip().lower() in ("1", "true", "yes")
+        level = logging.DEBUG if debug else logging.WARNING
+        logging.basicConfig(
+            level=level,
+            format="[%(levelname)s] %(name)s: %(message)s",
+        )
 
     def do_activate(self) -> None:
         if self._window is None:

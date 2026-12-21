@@ -216,17 +216,25 @@ class PreferencesDialog(Adw.PreferencesDialog):
             self.add_toast(Adw.Toast(title="Pasta já está na biblioteca", use_markup=False, timeout=2))
             return
         self._rebuild_folder_rows()
-        count = self._on_folders_changed(self._prefs.music_folders)
-        if len(added) == 1:
-            msg = f'Pasta "{Path(added[0]).name}" adicionada — {count} faixas'
-        else:
-            msg = f"{len(added)} pastas adicionadas — {count} faixas"
-        self.add_toast(Adw.Toast(title=msg, use_markup=False, timeout=2))
+
+        def _on_scanned(count: int) -> None:
+            word = "faixa" if count == 1 else "faixas"
+            if len(added) == 1:
+                msg = f'Pasta "{Path(added[0]).name}" adicionada — {count} {word}'
+            else:
+                msg = f"{len(added)} pastas adicionadas — {count} {word}"
+            self.add_toast(Adw.Toast(title=msg, use_markup=False, timeout=2))
+
+        self._on_folders_changed(self._prefs.music_folders, _on_scanned)
 
     def _remove_path(self, path_str: str) -> None:
         if not self._prefs.remove_music_folder(path_str):
             return
         self._rebuild_folder_rows()
-        count = self._on_folders_changed(self._prefs.music_folders)
-        msg = f'Pasta "{Path(path_str).name}" removida — {count} faixas'
-        self.add_toast(Adw.Toast(title=msg, use_markup=False, timeout=2))
+
+        def _on_scanned(count: int) -> None:
+            word = "faixa" if count == 1 else "faixas"
+            msg = f'Pasta "{Path(path_str).name}" removida — {count} {word}'
+            self.add_toast(Adw.Toast(title=msg, use_markup=False, timeout=2))
+
+        self._on_folders_changed(self._prefs.music_folders, _on_scanned)

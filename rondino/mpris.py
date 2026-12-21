@@ -233,11 +233,18 @@ class MprisService:
                 elif method_name == "Seek":
                     (offset_us,) = parameters.unpack()
                     target = self._player.position + (offset_us / 1_000_000.0)
-                    self._player.seek(target)
+                    dur = self._player.duration
+                    if dur > 0 and target >= dur:
+                        self._player.next_track()
+                    else:
+                        self._player.seek(max(0.0, target))
                 elif method_name == "SetPosition":
                     track_path, pos_us = parameters.unpack()
                     if track_path == _track_object_path(self._player.current_track):
-                        self._player.seek(pos_us / 1_000_000.0)
+                        pos_s = pos_us / 1_000_000.0
+                        dur = self._player.duration
+                        if 0.0 <= pos_s <= dur:
+                            self._player.seek(pos_s)
                 elif method_name == "OpenUri":
                     (uri,) = parameters.unpack()
                     for trk in self._library.tracks:

@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import io
+import logging
 import math
+import os
 from pathlib import Path
 import re
 import threading
@@ -45,6 +47,8 @@ from rondino.artwork import (
     rgb_bytes_to_texture,
 )
 from rondino.models import Playlist
+
+logger = logging.getLogger(__name__)
 
 COVER_RENDER_SIZE = 600
 COVER_TITLE_FONT_SIZE = 92  # fixed large Apple Music editorial size at 600x600
@@ -235,13 +239,19 @@ def build_accent_palette(accent_rgb: RGB) -> list[RGB]:
     return [c0, c1, c2, c3]
 
 
-@lru_cache(maxsize=128)
-def extract_palette_from_covers(cover_paths: tuple[str, ...]) -> list[RGB] | None:
-    """Extract 2..4 vibrant, well-saturated dominant colors from up to 4 track cover images.
+def _file_mtime_ns(path_str: str) -> int:
+    if not path_str:
+        return 0
+    try:
+        return os.stat(path_str).st_mtime_ns
+    except OSError:
+        return 0
 
-    Avoids washed-out pastels, dead grays, and pure black. Returns None if no usable
-    cover image is available so caller can fall back to the GNOME accent palette.
-    """
+
+@lru_cache(maxsize=128)
+def _extract_palette_cached(keyed_paths: tuple[tuple[str, int], ...]) -> tuple[RGB, ...] | None:
+    """Cached immutable dominant palette extractor keyed by (path, mtime_ns)."""
+    cover_paths = tuple(p for p, _mt in keyed_paths)
     scored: list[tuple[float, RGB]] = []
     seen_files: set[str] = set()
 
@@ -279,7 +289,8 @@ def extract_palette_from_covers(cover_paths: tuple[str, ...]) -> list[RGB] | Non
                     val_score = 1.0 - abs(v - 0.62) * 0.85
                     score = (weight ** 0.55) * sat_score * max(0.25, val_score)
                     scored.append((score, (r, g, b)))
-        except Exception:
+        except Exception as exc:
+            logger.debug("Falha ao extrair paleta de %s: %s", p, exc)
             continue
 
     if not scored:
@@ -299,7 +310,7 @@ def extract_palette_from_covers(cover_paths: tuple[str, ...]) -> list[RGB] | Non
 
     # Sort palette from deeper anchor to brighter highlight for clean layered composition
     if len(chosen) == 1:
-        return build_accent_palette(chosen[0])
+        return tuple(build_accent_palette(chosen[0]))
 
     while len(chosen) < 4:
         base_rgb = chosen[-1]
@@ -319,7 +330,20 @@ def extract_palette_from_covers(cover_paths: tuple[str, ...]) -> list[RGB] | Non
 
     # Order: [deepest anchor, primary mid, vivid accent, luminous highlight]
     chosen.sort(key=relative_luminance)
-    return chosen
+    return tuple(chosen)
+
+
+def extract_palette_from_covers(cover_paths: tuple[str, ...]) -> list[RGB] | None:
+    """Extract 2..4 vibrant, well-saturated dominant colors from up to 4 track cover images.
+
+    Returns a fresh list (so callers never mutate cached state) and invalidates when
+    underlying files change on disk.
+    """
+    keyed = tuple((p, _file_mtime_ns(p)) for p in cover_paths if p)
+    if not keyed:
+        return None
+    res = _extract_palette_cached(keyed)
+    return list(res) if res is not None else None
 
 
 def resolve_style_id(playlist: Playlist, override_style: str | None = None) -> str:
@@ -855,10 +879,15 @@ class PlaylistCoverManager(GObject.Object):
         self._genre_cache_dir = Path(GLib.get_user_cache_dir()) / "rondino" / "genre_covers"
         self._genre_cache_dir.mkdir(parents=True, exist_ok=True)
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="rondino-cover")
+        self._shutdown = False
         self._gen_lock = threading.Lock()
         self._latest_cache_paths: dict[str, Path] = {}
         self._memory_cache: OrderedDict[tuple[str, int], Gdk.Texture] = OrderedDict()
         self._memory_cache_max = 64
+        self._poster_cache: OrderedDict[tuple[str, int], tuple[Gdk.Texture, bool]] = OrderedDict()
+        self._poster_cache_max = 32
+        self._palette_cache: OrderedDict[tuple[str, int], list[RGB] | None] = OrderedDict()
+        self._palette_cache_max = 128
         self._last_accent_hex = _rgb_to_hex(get_system_accent_rgb())
 
         try:
@@ -867,8 +896,13 @@ class PlaylistCoverManager(GObject.Object):
                 sm.connect("notify::accent-color", self._on_style_accent_changed)
             if hasattr(sm, "props") and hasattr(sm.props, "accent_color_rgba"):
                 sm.connect("notify::accent-color-rgba", self._on_style_accent_changed)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Não foi possível observar cor de destaque do sistema: %s", exc)
+
+    def shutdown(self) -> None:
+        """Stop background cover generation cleanly on application exit."""
+        self._shutdown = True
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
     @property
     def cache_dir(self) -> Path:
@@ -1051,13 +1085,32 @@ class PlaylistCoverManager(GObject.Object):
 
         # Custom user-chosen image always takes top priority (loaded asynchronously)
         if spec.custom_cover_path and not spec.is_favorites:
+            def _on_custom_ready(tex: Gdk.Texture | None) -> None:
+                if self._shutdown:
+                    return
+                if tex is not None:
+                    on_ready(tex)
+                else:
+                    # Fall back to generated dynamic cover if custom image is missing/corrupt
+                    self.load_texture_async(
+                        playlist,
+                        size=size,
+                        on_ready=on_ready,
+                        override_title=override_title,
+                        override_style=override_style,
+                        override_cover_path="",
+                    )
+
             hit = load_square_image_async(
                 spec.custom_cover_path,
                 size=size,
-                on_ready=lambda tex: on_ready(tex) if tex is not None else None,
+                on_ready=_on_custom_ready,
             )
             if hit is not None:
                 on_ready(hit)
+            return
+
+        if self._shutdown:
             return
 
         cache_path = self.get_cache_path(spec)
@@ -1072,19 +1125,25 @@ class PlaylistCoverManager(GObject.Object):
             return
 
         def _worker() -> None:
+            if self._shutdown:
+                return
             try:
                 png_path = self.ensure_generated_png(spec, cleanup=True)
                 decoded = decode_square_rgb_bytes(str(png_path), size)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Falha ao gerar capa da playlist %s: %s", spec.title, exc)
                 return
 
             def _deliver() -> bool:
+                if self._shutdown:
+                    return False
                 try:
                     if decoded is not None:
                         tex = rgb_bytes_to_texture(decoded[0], decoded[1])
                     else:
                         tex = Gdk.Texture.new_from_filename(str(png_path))
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Falha ao carregar textura da playlist %s: %s", spec.title, exc)
                     return False
                 self._mem_cache_put((str(png_path), size), tex)
                 on_ready(tex)
@@ -1092,7 +1151,10 @@ class PlaylistCoverManager(GObject.Object):
 
             GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)
 
-        self._executor.submit(_worker)
+        try:
+            self._executor.submit(_worker)
+        except RuntimeError:
+            return
 
     def render_style_preview_sync(
         self,
@@ -1112,18 +1174,20 @@ class PlaylistCoverManager(GObject.Object):
         if palette is None:
             palette = build_accent_palette(get_system_accent_rgb())
 
-        surface = _render_cover_surface(
-            title=title.strip() or "Nova Playlist",
-            palette=palette,
-            style_id=style_id if style_id in COVER_STYLE_IDS else COVER_STYLE_IDS[0],
-            font_family=get_system_font_family(),
-            size=max(96, size),
-        )
-        buf = io.BytesIO()
-        try:
-            surface.write_to_png(buf)
-        finally:
-            surface.finish()
+        font_family = get_system_font_family()
+        with self._gen_lock:
+            surface = _render_cover_surface(
+                title=title.strip() or "Nova Playlist",
+                palette=palette,
+                style_id=style_id if style_id in COVER_STYLE_IDS else COVER_STYLE_IDS[0],
+                font_family=font_family,
+                size=max(96, size),
+            )
+            buf = io.BytesIO()
+            try:
+                surface.write_to_png(buf)
+            finally:
+                surface.finish()
         return Gdk.Texture.new_from_bytes(GLib.Bytes.new(buf.getvalue()))
 
     # ------------------------------------------------------------------
@@ -1158,7 +1222,12 @@ class PlaylistCoverManager(GObject.Object):
             on_ready(cached)
             return
 
+        if self._shutdown:
+            return
+
         def _worker() -> None:
+            if self._shutdown:
+                return
             try:
                 with self._gen_lock:
                     if not cache_path.is_file():
@@ -1172,16 +1241,20 @@ class PlaylistCoverManager(GObject.Object):
                             size=COVER_RENDER_SIZE,
                         )
                 decoded = decode_square_rgb_bytes(str(cache_path), size)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Falha ao gerar capa do gênero %s: %s", title, exc)
                 return
 
             def _deliver() -> bool:
+                if self._shutdown:
+                    return False
                 try:
                     if decoded is not None:
                         tex = rgb_bytes_to_texture(decoded[0], decoded[1])
                     else:
                         tex = Gdk.Texture.new_from_filename(str(cache_path))
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Falha ao carregar textura do gênero %s: %s", title, exc)
                     return False
                 self._mem_cache_put(mem_key, tex)
                 on_ready(tex)
@@ -1189,14 +1262,19 @@ class PlaylistCoverManager(GObject.Object):
 
             GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)
 
-        self._executor.submit(_worker)
+        try:
+            self._executor.submit(_worker)
+        except RuntimeError:
+            return
 
     # ------------------------------------------------------------------
     # Apple Music–style tall rectangular Featured Poster cards (Top Picks)
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _sample_footer_rgb(sq_img: Image.Image) -> tuple[int, int, int]:
+    def _sample_footer_rgb(
+        sq_img: Image.Image, fallback_rgb: RGB = _DEFAULT_ACCENT_RGB
+    ) -> tuple[int, int, int]:
         """Extract a rich, velvety ambient footer color from the cover's lower band."""
         w, h = sq_img.size
         strip = sq_img.crop((0, int(h * 0.72), w, h)).resize((48, 24), Image.Resampling.BILINEAR)
@@ -1219,7 +1297,7 @@ class PlaylistCoverManager(GObject.Object):
                 best_rgb = (r, g, b)
 
         if best_rgb is None:
-            best_rgb = get_system_accent_rgb()
+            best_rgb = fallback_rgb
 
         # Enrich & gently deepen the footer hue so white text pops cleanly like Apple Music cards
         hue, sat, val = colorsys.rgb_to_hsv(*best_rgb)
@@ -1252,22 +1330,26 @@ class PlaylistCoverManager(GObject.Object):
                         method=Image.Resampling.LANCZOS,
                         centering=(0.5, 0.5),
                     )
-            except Exception:
+            except Exception as exc:
+                logger.debug("Falha ao abrir imagem do poster %s: %s", image_path, exc)
                 sq_img = None
 
         if sq_img is None:
             # Clean fallback gradient artwork derived from system accent
             palette = build_accent_palette(fallback_rgb)
             surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, width)
-            ctx = cairo.Context(surface)
-            _render_background(ctx, float(width), palette, "style-editorial")
-            buf = io.BytesIO()
-            surface.write_to_png(buf)
+            try:
+                ctx = cairo.Context(surface)
+                _render_background(ctx, float(width), palette, "style-horizon")
+                buf = io.BytesIO()
+                surface.write_to_png(buf)
+            finally:
+                surface.finish()
             buf.seek(0)
             with Image.open(buf) as gen:
                 sq_img = gen.convert("RGB")
 
-        footer_rgb = cls._sample_footer_rgb(sq_img)
+        footer_rgb = cls._sample_footer_rgb(sq_img, fallback_rgb=fallback_rgb)
         footer_norm: RGB = (footer_rgb[0] / 255.0, footer_rgb[1] / 255.0, footer_rgb[2] / 255.0)
         is_dark_footer = relative_luminance(footer_norm) < 0.42
 
@@ -1332,20 +1414,26 @@ class PlaylistCoverManager(GObject.Object):
 
         Delivers ``(texture, is_dark_footer)`` via ``GLib.idle_add``.
         """
+        if self._shutdown:
+            return
         accent_rgb = get_system_accent_rgb()
         spec = self.build_spec(playlist) if playlist is not None else None
-        cache_key_id = (
-            f"poster-pl:{self.get_cache_path(spec).name}"
-            if spec is not None
-            else f"poster-img:{image_path or _rgb_to_hex(accent_rgb)}"
-        )
-        mem_key = (cache_key_id, width * 10000 + height)
-        cached = self._mem_cache_get(mem_key)
-        if isinstance(cached, tuple):
+        if spec is not None:
+            custom_mtime = _file_mtime_ns(spec.custom_cover_path) if spec.custom_cover_path else 0
+            cache_key_id = f"poster-pl:{self.get_cache_path(spec).name}:{custom_mtime}"
+        else:
+            img_mtime = _file_mtime_ns(image_path)
+            cache_key_id = f"poster-img:{image_path or _rgb_to_hex(accent_rgb)}:{img_mtime}"
+        poster_key = (cache_key_id, width * 10000 + height)
+        cached = self._poster_cache.get(poster_key)
+        if cached is not None:
+            self._poster_cache.move_to_end(poster_key)
             on_ready(cached[0], cached[1])
             return
 
         def _worker() -> None:
+            if self._shutdown:
+                return
             try:
                 resolved_path = image_path
                 if spec is not None:
@@ -1356,10 +1444,13 @@ class PlaylistCoverManager(GObject.Object):
                 raw_rgb, is_dark = self._build_poster_rgb_bytes(
                     resolved_path, width, height, accent_rgb
                 )
-            except Exception:
+            except Exception as exc:
+                logger.debug("Falha ao renderizar poster %s: %s", cache_key_id, exc)
                 return
 
             def _deliver() -> bool:
+                if self._shutdown:
+                    return False
                 try:
                     gbytes = GLib.Bytes.new(raw_rgb)
                     tex = Gdk.MemoryTexture.new(
@@ -1369,15 +1460,22 @@ class PlaylistCoverManager(GObject.Object):
                         gbytes,
                         width * 3,
                     )
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Falha ao criar textura do poster: %s", exc)
                     return False
-                self._mem_cache_put(mem_key, (tex, is_dark))  # type: ignore[arg-type]
+                self._poster_cache[poster_key] = (tex, is_dark)
+                self._poster_cache.move_to_end(poster_key)
+                while len(self._poster_cache) > self._poster_cache_max:
+                    self._poster_cache.popitem(last=False)
                 on_ready(tex, is_dark)
                 return False
 
             GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)
 
-        self._executor.submit(_worker)
+        try:
+            self._executor.submit(_worker)
+        except RuntimeError:
+            return
 
     def load_track_palette_async(
         self,
@@ -1385,31 +1483,43 @@ class PlaylistCoverManager(GObject.Object):
         on_ready: Callable[[list[RGB] | None], None],
     ) -> None:
         """Extract and cache a 4-color dominant palette from a track's cover image off-thread."""
-        if not cover_path:
+        if not cover_path or self._shutdown:
             on_ready(None)
             return
 
-        mem_key = (f"palette:{cover_path}", 0)
-        cached = self._mem_cache_get(mem_key)
-        if cached is not None:
-            on_ready(cached if isinstance(cached, list) else None)
+        pal_key = (cover_path, _file_mtime_ns(cover_path))
+        if pal_key in self._palette_cache:
+            self._palette_cache.move_to_end(pal_key)
+            cached = self._palette_cache[pal_key]
+            on_ready(list(cached) if cached is not None else None)
             return
 
         def _worker() -> None:
+            if self._shutdown:
+                return
             palette: list[RGB] | None = None
             try:
                 palette = extract_palette_from_covers((cover_path,))
-            except Exception:
+            except Exception as exc:
+                logger.debug("Falha ao extrair paleta da faixa %s: %s", cover_path, exc)
                 palette = None
 
             def _deliver() -> bool:
-                self._mem_cache_put(mem_key, palette if palette is not None else False)  # type: ignore[arg-type]
-                on_ready(palette)
+                if self._shutdown:
+                    return False
+                self._palette_cache[pal_key] = list(palette) if palette is not None else None
+                self._palette_cache.move_to_end(pal_key)
+                while len(self._palette_cache) > self._palette_cache_max:
+                    self._palette_cache.popitem(last=False)
+                on_ready(list(palette) if palette is not None else None)
                 return False
 
             GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)
 
-        self._executor.submit(_worker)
+        try:
+            self._executor.submit(_worker)
+        except RuntimeError:
+            return
 
 
 _COVER_MANAGER: PlaylistCoverManager | None = None

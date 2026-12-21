@@ -18,8 +18,7 @@ from rondino.library import LibraryManager
 from rondino.models import Playlist, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
 from rondino.widgets.content_badge import ContentRatingBadge
-from rondino.widgets.context_menu import popup_context_menu
-from rondino.widgets.track_info_dialog import TrackInfoDialog
+from rondino.widgets.track_menu import TrackContextMenuController
 
 # Nautilus-style 3 discrete icon sizes (pixels) for list rows
 LIST_ICON_SIZES: dict[str, int] = {
@@ -73,7 +72,6 @@ class SongsTable(Adw.BreakpointBin):
         self._sort_mode: str | None = sort_mode
         self._compact_tier: int = 0
         self._context_playlist: Playlist | None = None
-        self._context_track: Track | None = None
         self._query = ""
         self._bound_title_cells: dict[
             Gtk.ListItem,
@@ -91,27 +89,18 @@ class SongsTable(Adw.BreakpointBin):
         self._bound_text_cells: dict[Gtk.ListItem, tuple[Track, str, Gtk.Label]] = {}
         self._bound_duration_cells: dict[Gtk.ListItem, tuple[Track, Gtk.Label]] = {}
 
-        # Context menu action group (attached directly to the window-rooted popover)
-        self._action_group = Gio.SimpleActionGroup()
-
-        for name, cb in (
-            ("play", self._on_ctx_play),
-            ("play-next", self._on_ctx_play_next),
-            ("play-later", self._on_ctx_play_later),
-            ("toggle-favorite", self._on_ctx_toggle_favorite),
-            ("new-playlist-with-track", self._on_ctx_new_playlist_with_track),
-            ("remove-from-playlist", self._on_ctx_remove_from_playlist),
-            ("go-album", self._on_ctx_go_album),
-            ("go-artist", self._on_ctx_go_artist),
-            ("show-info", self._on_ctx_show_info),
-        ):
-            act = Gio.SimpleAction.new(name, None)
-            act.connect("activate", cb)
-            self._action_group.add_action(act)
-
-        add_pl_act = Gio.SimpleAction.new("add-to-playlist", GLib.VariantType.new("s"))
-        add_pl_act.connect("activate", self._on_ctx_add_to_playlist)
-        self._action_group.add_action(add_pl_act)
+        # Shared track context menu controller
+        self._track_menu = TrackContextMenuController(
+            owner=self,
+            library=self._library,
+            player=self._player,
+            action_prefix="track",
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+            on_create_playlist_with_track=lambda t: self.emit("create-playlist-with-track", t),
+            on_navigate_album=lambda aid: self.emit("navigate-album", aid),
+            on_navigate_artist=lambda a: self.emit("navigate-artist", a),
+            get_context_playlist=lambda: self._context_playlist,
+        )
 
         self._store = Gio.ListStore(item_type=Track)
         self._filter = Gtk.CustomFilter.new(self._filter_func, None)
@@ -374,68 +363,7 @@ class SongsTable(Adw.BreakpointBin):
         track: Track | None = item.get_item()
         if track is None:
             return
-        self._context_track = track
-
-        menu = Gio.Menu()
-
-        # Section 1: Queue actions (double-click plays directly, so no redundant 'Reproduzir')
-        play_sec = Gio.Menu()
-        play_sec.append("Reproduzir a Seguir", "track.play-next")
-        play_sec.append("Reproduzir por Último", "track.play-later")
-        menu.append_section(None, play_sec)
-
-        # Section 2: Favorites & Playlists
-        lib_sec = Gio.Menu()
-        fav_label = (
-            "Remover dos Favoritos" if track.is_favorite else "Adicionar aos Favoritos"
-        )
-        lib_sec.append(fav_label, "track.toggle-favorite")
-
-        pl_submenu = Gio.Menu()
-        new_pl_sec = Gio.Menu()
-        new_pl_sec.append("Nova Playlist…", "track.new-playlist-with-track")
-        pl_submenu.append_section(None, new_pl_sec)
-
-        user_playlists = [
-            pl
-            for pl in self._library.get_user_playlists()
-            if self._context_playlist is None
-            or pl.playlist_id != self._context_playlist.playlist_id
-        ]
-        if user_playlists:
-            existing_sec = Gio.Menu()
-            for pl in user_playlists:
-                item_menu = Gio.MenuItem.new(pl.name, "track.add-to-playlist")
-                item_menu.set_action_and_target_value(
-                    "track.add-to-playlist", GLib.Variant.new_string(pl.playlist_id)
-                )
-                existing_sec.append_item(item_menu)
-            pl_submenu.append_section(None, existing_sec)
-
-        lib_sec.append_submenu("Adicionar à Playlist", pl_submenu)
-
-        if (
-            self._context_playlist is not None
-            and not self._context_playlist.is_favorites
-            and not self._context_playlist.is_smart
-        ):
-            lib_sec.append("Remover desta Playlist", "track.remove-from-playlist")
-        menu.append_section(None, lib_sec)
-
-        # Section 3: Navigation & Track Info
-        nav_sec = Gio.Menu()
-        nav_sec.append("Ir para o Álbum", "track.go-album")
-        nav_sec.append("Ir para o Artista", "track.go-artist")
-        nav_sec.append("Informações da Faixa…", "track.show-info")
-        menu.append_section(None, nav_sec)
-
-        popup_context_menu(
-            anchor_widget=widget,
-            x=x,
-            y=y,
-            menu_model=menu,
-            action_groups={"track": self._action_group},
-        )
+        self._track_menu.popup(widget, x, y, track)
 
     # ------------------------------------------------------------------
     # Column builders
@@ -728,77 +656,6 @@ class SongsTable(Adw.BreakpointBin):
         self, _factory: Gtk.SignalListItemFactory, item: Gtk.ListItem
     ) -> None:
         self._bound_duration_cells.pop(item, None)
-
-    # ------------------------------------------------------------------
-    # Context menu action handlers
-    # ------------------------------------------------------------------
-
-    def _on_ctx_play(self, *_args: object) -> None:
-        if self._context_track is not None:
-            self._player.play_track(self._context_track, context_tracks=self.get_visible_tracks())
-
-    def _on_ctx_play_next(self, *_args: object) -> None:
-        if self._context_track is not None:
-            self._player.play_next([self._context_track])
-            self.emit("toast-requested", f'"{self._context_track.title}" tocará a seguir')
-
-    def _on_ctx_play_later(self, *_args: object) -> None:
-        if self._context_track is not None:
-            self._player.play_later([self._context_track])
-            self.emit("toast-requested", f'"{self._context_track.title}" adicionada ao final da fila')
-
-    def _on_ctx_toggle_favorite(self, *_args: object) -> None:
-        if self._context_track is not None:
-            now_fav = self._library.toggle_favorite(self._context_track)
-            self.emit(
-                "toast-requested",
-                "Adicionada aos Favoritos" if now_fav else "Removida dos Favoritos",
-            )
-
-    def _on_ctx_new_playlist_with_track(self, *_args: object) -> None:
-        if self._context_track is not None:
-            self.emit("create-playlist-with-track", self._context_track)
-
-    def _on_ctx_add_to_playlist(self, _action: Gio.SimpleAction, param: GLib.Variant) -> None:
-        if self._context_track is None:
-            return
-        pl = self._library.get_playlist(param.get_string())
-        if pl is not None:
-            added = self._library.add_track_to_playlist(self._context_track, pl)
-            msg = (
-                f'Adicionada a "{pl.name}"'
-                if added
-                else f'Já está em "{pl.name}"'
-            )
-            self.emit("toast-requested", msg)
-
-    def _on_ctx_remove_from_playlist(self, *_args: object) -> None:
-        if self._context_track is not None and self._context_playlist is not None:
-            self._library.remove_track_from_playlist(self._context_track, self._context_playlist)
-            self.emit("toast-requested", f'Removida de "{self._context_playlist.name}"')
-
-    def _on_ctx_go_album(self, *_args: object) -> None:
-        if self._context_track is not None and self._context_track.album_id:
-            self.emit("navigate-album", self._context_track.album_id)
-
-    def _on_ctx_go_artist(self, *_args: object) -> None:
-        if self._context_track is not None and self._context_track.artist:
-            self.emit("navigate-artist", self._context_track.artist)
-
-    def _on_ctx_show_info(self, *_args: object) -> None:
-        if self._context_track is None:
-            return
-        root = self.get_root()
-        if isinstance(root, Gtk.Window):
-            dlg = TrackInfoDialog(
-                parent=root,
-                track=self._context_track,
-                library=self._library,
-                on_saved=lambda t: self.emit(
-                    "toast-requested", f'"{t.title}" atualizada'
-                ),
-            )
-            dlg.present(root)
 
     def _on_library_track_updated(self, _lib: LibraryManager, updated: Track) -> None:
         size = LIST_ICON_SIZES.get(self._zoom_level, LIST_ICON_SIZES["medium"])

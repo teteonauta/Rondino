@@ -172,14 +172,6 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._shuffle_btn.set_visible(False)
             self._repeat_btn.set_visible(False)
 
-    @GObject.Property(type=bool, default=False)
-    def compact(self) -> bool:
-        return self._compact_tier > 0
-
-    @compact.setter
-    def compact(self, value: bool) -> None:
-        self.compact_tier = 1 if value else 0
-
     @property
     def lyrics_toggle(self) -> Gtk.ToggleButton:
         return self._lyrics_toggle
@@ -888,8 +880,12 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         duration = self._adjustment.get_upper()
         clamped = max(0.0, min(value, duration))
         self._pending_scrub_value = clamped
-        self._elapsed_lbl.set_label(format_duration(clamped))
-        self._remaining_lbl.set_label(format_remaining(clamped, duration))
+        elapsed_txt = format_duration(clamped)
+        rem_txt = format_remaining(clamped, duration)
+        self._last_elapsed_text = elapsed_txt
+        self._last_remaining_text = rem_txt
+        self._elapsed_lbl.set_label(elapsed_txt)
+        self._remaining_lbl.set_label(rem_txt)
 
         # Only seek immediately for non-pointer adjustments (e.g. keyboard arrows).
         # While dragging/holding with mouse or touch, wait until release!

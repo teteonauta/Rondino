@@ -136,7 +136,6 @@ def popup_context_menu(
         popover.set_position(
             Gtk.PositionType.RIGHT if mx < win_w * 0.65 else Gtk.PositionType.LEFT
         )
-        popover.set_valign(Gtk.Align.CENTER)
 
     rect = Gdk.Rectangle()
     rect.x = int(mx)

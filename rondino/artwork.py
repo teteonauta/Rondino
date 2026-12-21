@@ -10,6 +10,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
+import logging
 import math
 import os
 import threading
@@ -25,6 +26,8 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("GLib", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -169,7 +172,8 @@ _FALLBACK_PALETTES = [
     (_hex("#833ab4"), _hex("#fd1d1d"), _hex("#fcb045"), _hex("#ffffff"), "rings"),
 ]
 
-_TEXTURE_CACHE: dict[tuple[str, int], Gdk.Texture] = {}
+_TEXTURE_CACHE: OrderedDict[tuple[str, int], Gdk.Texture] = OrderedDict()
+_TEXTURE_CACHE_MAX: int = 128
 _FILE_TEXTURE_CACHE: OrderedDict[tuple[str, int], tuple[Gdk.Texture, int]] = OrderedDict()
 _FILE_TEXTURE_CACHE_BYTES: int = 0
 _FILE_TEXTURE_CACHE_MAX_BYTES: int = 36 * 1024 * 1024  # 36 MB RAM cap
@@ -179,6 +183,7 @@ _PENDING_QUEUE: deque[tuple[str, int]] = deque()
 _ACTIVE_DECODES: int = 0
 _MAX_CONCURRENT_DECODES: int = 8  # caps in-flight RGB buffers to ~1.5 MB, zero exit deadlock
 _DECODE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="rondino-art")
+_SHUTDOWN: bool = False
 _THUMB_CACHE_DIR: Path | None = None
 _PLACEHOLDER_TEX: Gdk.Texture | None = None
 
@@ -307,34 +312,45 @@ def _decode_square_rgb_bytes(image_path: str, bucket: int) -> bytes | None:
             if img.size != (bucket, bucket):
                 img = img.resize((bucket, bucket), Image.Resampling.LANCZOS)
             rgb_bytes = img.tobytes()
-            tmp_path = thumb_path.with_suffix(".tmp")
+            tmp_path = thumb_path.with_name(
+                f".{thumb_path.name}.{threading.get_ident()}.tmp"
+            )
             try:
                 img.save(tmp_path, format="JPEG", quality=88)
                 os.replace(tmp_path, thumb_path)
-            except OSError:
+            except OSError as exc:
+                logger.debug("Falha ao gravar thumbnail %s: %s", thumb_path, exc)
                 try:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
             return rgb_bytes
     except Exception:
-        # Fallback to GdkPixbuf for exotic formats (e.g. SVG)
+        # Fallback to GdkPixbuf for exotic formats (e.g. SVG), preserving aspect ratio via center-crop
         try:
-            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(image_path, bucket, bucket, False)
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file(image_path)
             if pixbuf is None:
                 return None
-            if pixbuf.get_has_alpha():
-                # Composite onto dark neutral via Pillow or drop alpha
-                raw = pixbuf.get_pixels()
-                im = Image.frombytes(
-                    "RGBA", (pixbuf.get_width(), pixbuf.get_height()), raw,
-                    "raw", "RGBA", pixbuf.get_rowstride(),
-                ).convert("RGB")
-                if im.size != (bucket, bucket):
-                    im = im.resize((bucket, bucket), Image.Resampling.BILINEAR)
-                return im.tobytes()
-            return pixbuf.get_pixels()
-        except Exception:
+            pw, ph = pixbuf.get_width(), pixbuf.get_height()
+            if pw <= 0 or ph <= 0:
+                return None
+            mode = "RGBA" if pixbuf.get_has_alpha() else "RGB"
+            im = Image.frombytes(
+                mode, (pw, ph), pixbuf.get_pixels(),
+                "raw", mode, pixbuf.get_rowstride(),
+            )
+            if mode != "RGB":
+                im = im.convert("RGB")
+            side = min(pw, ph)
+            if pw != ph:
+                left = (pw - side) // 2
+                top = (ph - side) // 2
+                im = im.crop((left, top, left + side, top + side))
+            if im.size != (bucket, bucket):
+                im = im.resize((bucket, bucket), Image.Resampling.LANCZOS)
+            return im.tobytes()
+        except Exception as exc:
+            logger.debug("Falha ao decodificar imagem %s: %s", image_path, exc)
             return None
 
 
@@ -366,23 +382,40 @@ def load_square_image_texture(image_path: str, size: int = 256) -> Gdk.Texture |
     return tex
 
 
+def shutdown_artwork_pool() -> None:
+    """Stop background artwork decoding cleanly on application shutdown."""
+    global _SHUTDOWN
+    _SHUTDOWN = True
+    with _CACHE_LOCK:
+        _PENDING_QUEUE.clear()
+        _IN_FLIGHT.clear()
+    _DECODE_POOL.shutdown(wait=False, cancel_futures=True)
+
+
 def _pump_decode_queue() -> None:
     """Submit pending thumbnail decodes up to _MAX_CONCURRENT_DECODES (main-thread driven)."""
     global _ACTIVE_DECODES
+    if _SHUTDOWN:
+        return
     while _ACTIVE_DECODES < _MAX_CONCURRENT_DECODES and _PENDING_QUEUE:
         cache_key = _PENDING_QUEUE.popleft()
         image_path, bucket = cache_key
         _ACTIVE_DECODES += 1
 
         def _worker(path=image_path, bkt=bucket, key=cache_key) -> None:
+            if _SHUTDOWN:
+                return
             try:
                 rgb = _decode_square_rgb_bytes(path, bkt)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Erro no worker de capa %s: %s", path, exc)
                 rgb = None
 
             def _deliver() -> bool:
                 global _ACTIVE_DECODES
                 _ACTIVE_DECODES = max(0, _ACTIVE_DECODES - 1)
+                if _SHUTDOWN:
+                    return False
                 tex = _rgb_bytes_to_texture(rgb, bkt) if rgb is not None else None
                 if tex is not None:
                     _cache_put_file_texture(key, tex)
@@ -391,14 +424,18 @@ def _pump_decode_queue() -> None:
                 for cb in cbs:
                     try:
                         cb(tex)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Erro no callback de capa %s: %s", path, exc)
                 _pump_decode_queue()
                 return False
 
             GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)
 
-        _DECODE_POOL.submit(_worker)
+        try:
+            _DECODE_POOL.submit(_worker)
+        except RuntimeError:
+            _ACTIVE_DECODES = max(0, _ACTIVE_DECODES - 1)
+            break
 
 
 def load_square_image_async(
@@ -407,7 +444,7 @@ def load_square_image_async(
     on_ready: Callable[[Gdk.Texture | None], None],
 ) -> Gdk.Texture | None:
     """Return cached texture immediately if in RAM, else decode off the main thread."""
-    if not image_path:
+    if not image_path or _SHUTDOWN:
         return None
     bucket = _bucket_size(size)
     cache_key = (image_path, bucket)
@@ -688,6 +725,7 @@ def get_cover_texture(cover_id: str, size: int = 256) -> Gdk.Texture:
     key = (cover_id, size)
     cached = _TEXTURE_CACHE.get(key)
     if cached is not None:
+        _TEXTURE_CACHE.move_to_end(key)
         return cached
 
     style = _style_for_id(cover_id)
@@ -714,8 +752,13 @@ def get_cover_texture(cover_id: str, size: int = 256) -> Gdk.Texture:
     ctx.fill()
 
     buf = io.BytesIO()
-    surface.write_to_png(buf)
-    surface.finish()
+    try:
+        surface.write_to_png(buf)
+    finally:
+        surface.finish()
     texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(buf.getvalue()))
     _TEXTURE_CACHE[key] = texture
+    _TEXTURE_CACHE.move_to_end(key)
+    while len(_TEXTURE_CACHE) > _TEXTURE_CACHE_MAX:
+        _TEXTURE_CACHE.popitem(last=False)
     return texture

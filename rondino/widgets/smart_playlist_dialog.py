@@ -594,6 +594,7 @@ class SmartPlaylistDialog(Adw.Dialog):
         toolbar_view.set_content(scroll)
         self.set_child(toolbar_view)
 
+        self.connect("closed", lambda *_a: self._cancel_preview_debounce())
         self._evaluate_live_preview()
         self._refresh_style_swatches()
         self._refresh_cover_preview()
@@ -741,13 +742,13 @@ class SmartPlaylistDialog(Adw.Dialog):
     def _on_choose_image_clicked(self, _btn: Gtk.Button) -> None:
         dialog = Gtk.FileDialog(title="Escolher Capa da Playlist Inteligente")
         img_filter = Gtk.FileFilter()
-        img_filter.set_name("Imagens (PNG, JPEG, WebP)")
-        img_filter.add_mime_type("image/png")
-        img_filter.add_mime_type("image/jpeg")
-        img_filter.add_mime_type("image/webp")
+        img_filter.set_name("Imagens (PNG, JPEG, WebP, SVG)")
+        for mime in ("image/png", "image/jpeg", "image/webp", "image/svg+xml"):
+            img_filter.add_mime_type(mime)
         filters = Gio.ListStore.new(Gtk.FileFilter)
         filters.append(img_filter)
         dialog.set_filters(filters)
+        dialog.set_default_filter(img_filter)
         dialog.open(self._parent, None, self._on_file_chosen)
 
     def _on_file_chosen(self, dialog: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
@@ -759,19 +760,23 @@ class SmartPlaylistDialog(Adw.Dialog):
             self._selected_cover_path = gfile.get_path()
             self._refresh_cover_preview()
 
+    def _cancel_preview_debounce(self) -> None:
+        if self._preview_debounce_id != 0:
+            GLib.source_remove(self._preview_debounce_id)
+            self._preview_debounce_id = 0
+
     def _on_save_clicked(self, *_args: object) -> None:
         name = self._name_row.get_text().strip()
         if not name:
             return
-        if self._preview_debounce_id != 0:
-            GLib.source_remove(self._preview_debounce_id)
-            self._preview_debounce_id = 0
+        self._cancel_preview_debounce()
         spec = self.build_spec()
         desc = self._desc_row.get_text().strip()
         self._on_save(name, spec, desc, self._selected_style_id, self._selected_cover_path)
         self.close()
 
     def _on_delete_clicked(self, _btn: Gtk.Button) -> None:
+        self._cancel_preview_debounce()
         pl = self._playlist
         cb = self._on_delete
         self.close()

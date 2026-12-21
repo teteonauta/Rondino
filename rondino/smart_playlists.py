@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 import random
 import time
 import unicodedata
@@ -88,6 +89,7 @@ VALID_MATCH_MODES: frozenset[str] = frozenset({"all", "any"})
 VALID_SMART_SORT_IDS: frozenset[str] = frozenset(sid for sid, _lbl in SMART_SORT_MODES)
 
 
+@lru_cache(maxsize=16384)
 def _normalize_text(text: str) -> str:
     """Fold case and strip combining accents for forgiving Portuguese/international matching."""
     folded = text.strip().casefold()
@@ -100,6 +102,8 @@ def _normalize_text(text: str) -> str:
 
 def parse_duration_value(raw: Any) -> int | None:
     """Parse duration expressed as integer seconds or 'M:SS' / 'H:MM:SS'."""
+    if isinstance(raw, bool):
+        return None
     if isinstance(raw, (int, float)):
         return max(0, int(round(raw)))
     s = str(raw or "").strip()
@@ -211,11 +215,16 @@ class SmartPlaylistSpec:
     limit: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        valid_limit = (
+            isinstance(self.limit, int)
+            and not isinstance(self.limit, bool)
+            and self.limit > 0
+        )
         return {
             "match_mode": self.match_mode if self.match_mode in VALID_MATCH_MODES else "all",
             "rules": [r.to_dict() for r in self.rules],
             "sort_by": self.sort_by if self.sort_by in VALID_SMART_SORT_IDS else "recent",
-            "limit": int(self.limit) if (isinstance(self.limit, int) and self.limit > 0) else None,
+            "limit": int(self.limit) if valid_limit else None,
         }
 
     @classmethod
@@ -239,7 +248,11 @@ class SmartPlaylistSpec:
             sort_by = "recent"
 
         raw_limit = raw.get("limit")
-        limit = int(raw_limit) if isinstance(raw_limit, int) and raw_limit > 0 else None
+        limit = (
+            int(raw_limit)
+            if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0
+            else None
+        )
         return cls(match_mode=match_mode, rules=rules, sort_by=sort_by, limit=limit)
 
     def clone(self) -> SmartPlaylistSpec:

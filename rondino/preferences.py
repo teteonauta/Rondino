@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 from pathlib import Path
+import threading
 
 import gi
 
@@ -11,6 +14,8 @@ gi.require_version("GLib", "2.0")
 from gi.repository import GLib
 
 from rondino.scanner import get_music_directory
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_LIBRARY_ORDER: list[str] = ["recent", "artists", "albums", "songs", "genres"]
 ZOOM_LEVELS: tuple[str, ...] = ("small", "medium", "large")
@@ -135,15 +140,26 @@ class PreferencesStore:
                     self._data["startup_view"] = startup
                 if isinstance(raw.get("background_playback"), bool):
                     self._data["background_playback"] = raw["background_playback"]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Falha ao ler preferências %s: %s", self._path, exc)
 
     def _save(self) -> None:
+        tmp_path = self._path.with_name(
+            f".{self._path.name}.{threading.get_ident()}.tmp"
+        )
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+            tmp_path.write_text(
+                json.dumps(self._data, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, self._path)
+        except OSError as exc:
+            logger.warning("Falha ao salvar preferências %s: %s", self._path, exc)
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @property
     def library_order(self) -> list[str]:

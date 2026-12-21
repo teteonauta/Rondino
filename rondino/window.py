@@ -16,6 +16,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from rondino import APP_NAME
+from rondino.artwork import shutdown_artwork_pool
 from rondino.cover_generator import RGB, get_playlist_cover_manager
 from rondino.library import LibraryManager
 from rondino.models import Playlist
@@ -81,7 +82,6 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._navigating_programmatically = False
         self._search_debounce_id: int = 0
         self._active_search_query: str = ""
-        self._current_route: tuple[str, str, str] = ("albums", "", "")
         self._back_stack: list[tuple[str, str, str]] = []
         self._in_background: bool = False
         self._force_quit: bool = False
@@ -105,6 +105,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._player = PlayerController()
         self._player.connect("track-played", lambda _p, trk: self._library.record_play(trk))
         self._player.connect("track-changed", self._on_player_track_changed_for_tint)
+        self._player.connect("state-changed", self._on_player_state_changed)
         self._library.connect("track-updated", self._on_library_track_updated_for_tint)
         self._mpris = MprisService(window=self, player=self._player, library=self._library)
 
@@ -655,13 +656,15 @@ class RondinoWindow(Adw.ApplicationWindow):
         ):
             table.set_show_covers(show)
 
-    def _on_music_folders_changed(self, folders: list[str]) -> int:
-        return self._library.set_music_dirs([Path(p) for p in folders])
+    def _on_music_folders_changed(self, folders: list[str], on_done=None) -> None:
+        self._library.set_music_dirs_async([Path(p) for p in folders], on_done=on_done)
 
     def _on_rescan_library(self) -> None:
-        count = self._library.rescan()
-        word = "faixa" if count == 1 else "faixas"
-        self.show_toast(f"Biblioteca atualizada — {count} {word}")
+        def _done(count: int) -> None:
+            word = "faixa" if count == 1 else "faixas"
+            self.show_toast(f"Biblioteca atualizada — {count} {word}")
+
+        self._library.rescan_async(on_done=_done)
 
     def _on_library_reloaded(self, _lib: LibraryManager) -> None:
         recent_albums = sorted(
@@ -729,6 +732,10 @@ class RondinoWindow(Adw.ApplicationWindow):
         if track is not None:
             self._library.record_recent_playback(track=track)
         self._refresh_track_tint(track)
+        if self._in_background:
+            self._update_background_portal_status()
+
+    def _on_player_state_changed(self, _player: PlayerController, _is_playing: bool) -> None:
         if self._in_background:
             self._update_background_portal_status()
 
@@ -969,6 +976,8 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         return name if name in self._view_zooms else "albums"
 
     def set_zoom_level(self, level: str, view_key: str | None = None) -> None:
+        if view_key is None and (self._content_stack.get_visible_child_name() or "") == "home":
+            return
         key = view_key or self._active_zoom_key()
         if level not in ZOOM_LEVELS or self._view_zooms.get(key) == level:
             return
@@ -1111,7 +1120,6 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                 self._playlist_detail_view.show_playlist(playlist)
                 self._content_stack.set_visible_child_name("playlist")
                 self._content_title.set_title(playlist.name)
-                self._current_route = ("playlist", payload, "")
         else:
             if not self._navigating_programmatically:
                 if view_id == "albums":
@@ -1120,10 +1128,6 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                     self._recent_view.show_grid()
             self._content_stack.set_visible_child_name(view_id)
             self._content_title.set_title(VIEW_TITLES.get(view_id, APP_NAME))
-            if view_id == "artists":
-                self._current_route = ("artists", self._artists_view._selected_artist, "")
-            else:
-                self._current_route = (view_id, payload, "")
 
         self._apply_search_to_view(view_id, self._active_search_query)
         self._update_contextual_sort_menu(view_id)
@@ -1143,11 +1147,9 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         name = self._content_stack.get_visible_child_name() or "albums"
         if in_detail and album_title:
             self._content_title.set_title(album_title)
-            alb_id = view._selected_album.album_id if view._selected_album is not None else ""
-            self._current_route = (name, "", alb_id)
         else:
             self._content_title.set_title(VIEW_TITLES.get(name, APP_NAME))
-            self._current_route = (name, "", "")
+        self._update_contextual_sort_menu("album-detail" if in_detail else name)
         self._sync_back_button()
         self._sync_zoom_controls()
         self._sync_album_detail_tint()
@@ -1442,6 +1444,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
     def _on_sidebar_play_playlist(self, _sidebar: RondinoSidebar, playlist_id: str) -> None:
         pl = self._library.get_playlist(playlist_id)
         if pl is not None and pl.tracks:
+            self._player.set_shuffle(False)
             self._player.set_queue(pl.tracks, start_index=0, autoplay=True)
             self._library.record_recent_playback(playlist=pl)
 
@@ -1507,7 +1510,8 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             return True
 
         if ctrl and keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
-            self.set_zoom_level("medium")
+            if (self._content_stack.get_visible_child_name() or "") != "home":
+                self.set_zoom_level("medium")
             return True
 
         if ctrl and keyval == Gdk.KEY_Right:
@@ -1562,7 +1566,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         self.present()
 
     def _update_background_portal_status(self) -> None:
-        """Best-effort XDG Background Portal status for GNOME Quick Settings Background Apps."""
+        """Best-effort async XDG Background Portal status for GNOME Quick Settings."""
         track = self._player.current_track
         if track is not None:
             status_msg = (
@@ -1572,20 +1576,27 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             )
         else:
             status_msg = "Em segundo plano"
+
+        def _on_bus_ready(_src, res) -> None:
+            try:
+                bus = Gio.bus_get_finish(res)
+                bus.call(
+                    "org.freedesktop.portal.Desktop",
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.Background",
+                    "SetStatus",
+                    GLib.Variant("(a{sv})", ({"message": GLib.Variant("s", status_msg)},)),
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    1000,
+                    None,
+                    None,
+                )
+            except Exception:
+                pass
+
         try:
-            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-            bus.call(
-                "org.freedesktop.portal.Desktop",
-                "/org/freedesktop/portal/desktop",
-                "org.freedesktop.portal.Background",
-                "SetStatus",
-                GLib.Variant("(a{sv})", ({"message": GLib.Variant("s", status_msg)},)),
-                None,
-                Gio.DBusCallFlags.NONE,
-                1000,
-                None,
-                None,
-            )
+            Gio.bus_get(Gio.BusType.SESSION, None, _on_bus_ready)
         except Exception:
             pass
 
@@ -1602,6 +1613,11 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         if self._is_shutdown:
             return
         self._is_shutdown = True
+        if self._search_debounce_id != 0:
+            GLib.source_remove(self._search_debounce_id)
+            self._search_debounce_id = 0
+        self._lyrics_panel.pause_animations()
+        self._home_view.pause_animations()
         display = Gdk.Display.get_default()
         if display is not None:
             try:
@@ -1610,6 +1626,9 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                 pass
         self._mpris.shutdown()
         self._player.shutdown()
+        self._library.shutdown()
+        get_playlist_cover_manager().shutdown()
+        shutdown_artwork_pool()
 
     def _on_close_request(self, _window: Gtk.Window) -> bool:
         if (

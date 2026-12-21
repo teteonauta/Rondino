@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -21,6 +22,8 @@ from gi.repository import GLib, Gst, GstPbutils
 
 from rondino.content_rating import extract_content_rating, normalize_content_rating
 from rondino.models import Album, Track, natural_sort_key
+
+logger = logging.getLogger(__name__)
 
 INDEX_VERSION = 2
 _THREAD_LOCAL = threading.local()
@@ -104,7 +107,7 @@ def parse_lrc_text(raw_text: str) -> tuple[list[tuple[float, str]], str]:
         return [], ""
 
     offset_sec = 0.0
-    synced: list[tuple[float, str]] = []
+    raw_synced: list[tuple[float, str]] = []
     plain_lines: list[str] = []
 
     for line in cleaned.splitlines():
@@ -127,14 +130,14 @@ def parse_lrc_text(raw_text: str) -> tuple[list[tuple[float, str]], str]:
                 secs = int(m.group(2))
                 frac_str = m.group(3)
                 frac = int(frac_str) / (10 ** len(frac_str)) if frac_str else 0.0
-                ts = max(0.0, mins * 60.0 + secs + frac - offset_sec)
-                synced.append((ts, text))
+                raw_synced.append((mins * 60.0 + secs + frac, text))
         else:
             if _LRC_META_RE.match(line):
                 continue
             plain_lines.append(line.rstrip())
 
-    if synced:
+    if raw_synced:
+        synced = [(max(0.0, ts - offset_sec), text) for ts, text in raw_synced]
         synced.sort(key=lambda pair: pair[0])
         return synced, ""
 
@@ -192,9 +195,16 @@ def _cache_embedded_cover(sample: Gst.Sample | None, cache_dir: Path) -> str:
     digest = hashlib.sha256(data).hexdigest()[:16]
     dest = cache_dir / f"{digest}.img"
     if not dest.is_file():
+        tmp = cache_dir / f".{digest}.{threading.get_ident()}.tmp"
         try:
-            dest.write_bytes(data)
-        except OSError:
+            tmp.write_bytes(data)
+            os.replace(tmp, dest)
+        except OSError as exc:
+            logger.debug("Falha ao gravar capa embutida %s: %s", dest, exc)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
             return ""
     return str(dest)
 
@@ -233,9 +243,16 @@ def cache_cover_file(source_path: str) -> str:
     digest = hashlib.sha256(data).hexdigest()[:16]
     dest = cache_dir / f"{digest}.img"
     if not dest.is_file():
+        tmp = cache_dir / f".{digest}.{threading.get_ident()}.tmp"
         try:
-            dest.write_bytes(data)
-        except OSError:
+            tmp.write_bytes(data)
+            os.replace(tmp, dest)
+        except OSError as exc:
+            logger.debug("Falha ao copiar capa para cache %s: %s", dest, exc)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
             return source_path
     return str(dest)
 
@@ -379,7 +396,7 @@ def _read_library_index() -> dict[str, dict]:
 
 def _write_library_index(entries: dict[str, dict]) -> None:
     idx_path = _get_library_index_path()
-    tmp_path = idx_path.with_suffix(".json.tmp")
+    tmp_path = idx_path.with_name(f".{idx_path.name}.{threading.get_ident()}.tmp")
     payload = {"version": INDEX_VERSION, "entries": entries}
     try:
         idx_path.parent.mkdir(parents=True, exist_ok=True)
@@ -388,7 +405,8 @@ def _write_library_index(entries: dict[str, dict]) -> None:
             encoding="utf-8",
         )
         os.replace(tmp_path, idx_path)
-    except OSError:
+    except OSError as exc:
+        logger.warning("Falha ao salvar índice da biblioteca: %s", exc)
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
@@ -396,13 +414,15 @@ def _write_library_index(entries: dict[str, dict]) -> None:
 
 
 def _sidecar_signature(audio_path: Path, dir_entries: dict[str, Path]) -> str:
-    """Return a compact mtime signature for matching .lrc/.txt sidecars."""
+    """Return a compact mtime signature for matching non-empty .lrc/.txt sidecars."""
     stem_cf = audio_path.stem.casefold()
     for ext in (".lrc", ".txt"):
         candidate = dir_entries.get(f"{stem_cf}{ext}")
-        if candidate is not None:
+        if candidate is not None and candidate.is_file():
             try:
                 st = candidate.stat()
+                if st.st_size == 0:
+                    continue
                 return f"{ext}:{st.st_mtime_ns}:{st.st_size}"
             except OSError:
                 continue
@@ -649,7 +669,8 @@ def scan_music_directories_incremental(
     music_dirs: list[Path],
 ) -> tuple[ScanResult, bool]:
     """Incrementally scan music directories using the disk index; returns (result, changed)."""
-    Gst.init(None)
+    if not Gst.is_initialized():
+        Gst.init(None)
     roots = [Path(d).expanduser() for d in music_dirs]
     existing_roots = [r for r in roots if r.is_dir()]
     if not existing_roots:
@@ -660,11 +681,14 @@ def scan_music_directories_incremental(
     root_prefixes = tuple(str(r.resolve()) for r in existing_roots)
 
     # Collect audio files across all roots, deduplicating by canonical resolved path
+    # while indexing under the logical path inside owning_root.resolve() so symlinks work cleanly
     audio_files: list[tuple[Path, Path, str, int, int]] = []
     seen_resolved: set[str] = set()
+    seen_index_keys: set[str] = set()
     dir_entry_maps: dict[Path, dict[str, Path]] = {}
 
     for root in existing_roots:
+        root_resolved = root.resolve()
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
             current_dir = Path(dirpath)
@@ -678,11 +702,14 @@ def scan_music_directories_incremental(
                     try:
                         resolved_str = str(fpath.resolve())
                         st = fpath.stat()
+                        rel = fpath.relative_to(root)
+                        index_key = str(root_resolved / rel)
                     except OSError:
                         continue
                     if resolved_str not in seen_resolved:
                         seen_resolved.add(resolved_str)
-                        audio_files.append((fpath, root, resolved_str, st.st_mtime_ns, st.st_size))
+                        seen_index_keys.add(index_key)
+                        audio_files.append((fpath, root, index_key, st.st_mtime_ns, st.st_size))
             dir_entry_maps[current_dir] = entries
 
     all_tracks: list[Track] = []
@@ -699,7 +726,7 @@ def scan_music_directories_incremental(
     to_discover: list[tuple[Path, Path, str, dict[str, Path], str, int, int, str]] = []
     index_changed = False
 
-    for audio_path, owning_root, resolved_str, mtime_ns, file_size in audio_files:
+    for audio_path, owning_root, index_key, mtime_ns, file_size in audio_files:
         parent_dir = audio_path.parent
         dir_entries = dir_entry_maps.get(parent_dir, {})
         if parent_dir not in folder_cover_cache:
@@ -707,7 +734,7 @@ def scan_music_directories_incremental(
         folder_cover = folder_cover_cache[parent_dir]
         sidecar_sig = _sidecar_signature(audio_path, dir_entries)
 
-        cached = old_index.get(resolved_str)
+        cached = old_index.get(index_key)
         if (
             isinstance(cached, dict)
             and cached.get("mtime_ns") == mtime_ns
@@ -718,7 +745,7 @@ def scan_music_directories_incremental(
             cover_p = str(cached.get("cover_path") or "")
             if not cover_p or os.path.isfile(cover_p):
                 all_tracks.append(_entry_to_track(cached))
-                new_index[resolved_str] = cached
+                new_index[index_key] = cached
                 continue
 
         index_changed = True
@@ -726,7 +753,7 @@ def scan_music_directories_incremental(
             (
                 audio_path,
                 owning_root,
-                resolved_str,
+                index_key,
                 dir_entries,
                 folder_cover,
                 mtime_ns,
@@ -735,7 +762,7 @@ def scan_music_directories_incremental(
             )
         )
 
-    if len(seen_resolved) != len(old_keys_in_roots) or seen_resolved != old_keys_in_roots:
+    if len(seen_index_keys) != len(old_keys_in_roots) or seen_index_keys != old_keys_in_roots:
         index_changed = True
 
     if to_discover:

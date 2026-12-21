@@ -182,6 +182,7 @@ class PlaylistEditorDialog(Adw.Dialog):
         toolbar_view.set_content(scroll)
         self.set_child(toolbar_view)
 
+        self.connect("closed", lambda *_a: self._cancel_preview_debounce())
         self._refresh_style_swatches()
         self._refresh_cover_preview()
         self._update_save_sensitivity()
@@ -286,15 +287,22 @@ class PlaylistEditorDialog(Adw.Dialog):
             self._selected_cover_path = path
             self._refresh_cover_preview()
 
+    def _cancel_preview_debounce(self) -> None:
+        if self._preview_debounce_id != 0:
+            GLib.source_remove(self._preview_debounce_id)
+            self._preview_debounce_id = 0
+
     def _on_save_clicked(self, *_args: object) -> None:
         name = self._name_row.get_text().strip()
         if not name:
             return
+        self._cancel_preview_debounce()
         desc = self._desc_row.get_text().strip()
         self._on_save(name, desc, self._selected_style_id, self._selected_cover_path)
         self.close()
 
     def _on_delete_clicked(self, _btn: Gtk.Button) -> None:
+        self._cancel_preview_debounce()
         if self._playlist is not None and self._on_delete is not None:
             pl = self._playlist
             self.close()

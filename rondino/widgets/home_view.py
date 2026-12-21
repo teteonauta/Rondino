@@ -286,6 +286,7 @@ class _FeaturedPosterCard(Gtk.Box):
     def update_text(self, title: str, subtitle: str) -> None:
         self._title_lbl.set_label(title)
         self._sub_lbl.set_label(subtitle)
+        self.search_text = f"{title} {subtitle}".casefold()
 
     def load_playlist_poster(self, playlist: Playlist) -> None:
         self._poster_token += 1
@@ -431,6 +432,7 @@ class _HomeCard(Gtk.Box):
     def update_text(self, title: str, subtitle: str) -> None:
         self._title_lbl.set_label(title)
         self._sub_lbl.set_label(subtitle)
+        self.search_text = f"{title} {subtitle}".casefold()
 
     def load_media_cover(self, item: Album | Track) -> None:
         self._cover_token += 1
@@ -787,6 +789,7 @@ class HomeView(Adw.Bin):
         # update existing cards in-place and defer full shelf reordering until next visit so the
         # page never pulses or jumps under the user's cursor.
         self.connect("map", self._on_mapped)
+        self.connect("unmap", lambda *_a: self.pause_animations())
         library.connect("library-reloaded", lambda *_a: self._schedule_refresh())
         library.connect("favorite-changed", lambda *_a: self._mark_deferred_dirty())
         library.connect("track-updated", lambda *_a: self._mark_deferred_dirty())
