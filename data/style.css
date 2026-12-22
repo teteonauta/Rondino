@@ -272,6 +272,16 @@ toolbarview.rondino-content-surface.album-detail-tinted .dim-label {
     padding: 14px 22px 8px 22px;
 }
 
+/* Seamless inner split panes (Artists & Genres) that flow continuously
+ * beneath the content HeaderBar instead of showing a secondary sidebar box seam. */
+navigation-split-view.rondino-inner-split > .sidebar-pane,
+navigation-split-view.rondino-inner-split > .sidebar-pane:backdrop {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border-right: 1px solid @borders;
+}
+
 /* ==========================================================================
  * Fixed-Card Harmonic Albums & Playlists Grid (HarmonicGrid)
  * ========================================================================== */

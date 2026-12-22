@@ -238,6 +238,7 @@ class GenresView(Adw.BreakpointBin):
             vexpand=True,
             hexpand=True,
         )
+        self._nav_split.add_css_class("rondino-inner-split")
         self.set_child(self._nav_split)
 
         # Collapse the internal two-pane split whenever this view itself has <= 690sp,
