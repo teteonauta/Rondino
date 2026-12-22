@@ -25,10 +25,12 @@ from rondino.player import PlayerController
 from rondino.preferences import PreferencesStore, ZOOM_LEVELS
 from rondino.widgets.albums_view import AlbumsView
 from rondino.widgets.artists_view import ArtistsView
+from rondino.widgets.composers_view import ComposersView
 from rondino.widgets.context_menu import dismiss_active_context_menu
 from rondino.widgets.floating_player import FloatingPlayerBar
 from rondino.widgets.genres_view import GenresView
 from rondino.widgets.home_view import HomeView
+from rondino.widgets.library_maintenance_dialog import LibraryMaintenanceDialog
 from rondino.widgets.lyrics_view import LyricsPanel
 from rondino.widgets.playlist_dialog import PlaylistEditorDialog
 from rondino.widgets.playlists_view import PlaylistDetailView, PlaylistsOverview
@@ -45,6 +47,7 @@ VIEW_TITLES: dict[str, str] = {
     "albums": "Álbuns",
     "songs": "Músicas",
     "genres": "Gêneros",
+    "composers": "Compositores",
     "all-playlists": "Todas as Playlists",
 }
 
@@ -71,6 +74,7 @@ class RondinoWindow(Adw.ApplicationWindow):
                 "album-detail",
                 "songs",
                 "genres",
+                "composers",
                 "all-playlists",
                 "playlist",
             )
@@ -105,6 +109,11 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._player = PlayerController()
         self._player.apply_audio_preferences(self._prefs)
         self._player.connect("track-played", lambda _p, trk: self._library.record_play(trk))
+        self._player.connect("track-skipped", lambda _p, trk: self._library.record_skip(trk))
+        self._player.connect(
+            "track-position-saved",
+            lambda _p, trk, pos: self._library.save_track_position(trk, pos),
+        )
         self._player.connect("track-changed", self._on_player_track_changed_for_tint)
         self._player.connect("state-changed", self._on_player_state_changed)
         self._player.connect(
@@ -120,6 +129,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._songs_sort = self._prefs.songs_sort
         self._playlist_sort = self._prefs.playlist_sort
         self._genres_sort = self._prefs.genres_sort
+        self._composers_sort = self._prefs.composers_sort
 
         alb_sort_act = Gio.SimpleAction.new_stateful(
             "albums-sort",
@@ -160,6 +170,14 @@ class RondinoWindow(Adw.ApplicationWindow):
         )
         genres_sort_act.connect("activate", self._on_genres_sort_activated)
         self.add_action(genres_sort_act)
+
+        composers_sort_act = Gio.SimpleAction.new_stateful(
+            "composers-sort",
+            GLib.VariantType.new("s"),
+            GLib.Variant.new_string(self._composers_sort),
+        )
+        composers_sort_act.connect("activate", self._on_composers_sort_activated)
+        self.add_action(composers_sort_act)
 
         # Smooth desktop-friendly sidebar: Adw.OverlaySplitView with pin_sidebar=False
         # automatically hides when collapsed (<820sp) and ALWAYS restores when widened!
@@ -291,6 +309,9 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._sidebar.connect("edit-playlist-requested", self._on_sidebar_edit_playlist)
         self._sidebar.connect("delete-playlist-requested", self._on_sidebar_delete_playlist)
         self._sidebar.connect("library-order-changed", self._on_library_order_changed)
+        self._sidebar.connect("create-folder-requested", self._on_sidebar_create_folder)
+        self._sidebar.connect("rename-folder-requested", self._on_sidebar_rename_folder)
+        self._sidebar.connect("delete-folder-requested", self._on_sidebar_delete_folder)
 
         sidebar_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
         sidebar_body.append(self._search_bar)
@@ -315,8 +336,10 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         actions_section = Gio.Menu()
         actions_section.append("Atualizar Biblioteca", "win.rescan-library")
+        actions_section.append("Manutenção da Biblioteca…", "win.library-maintenance")
         actions_section.append("Nova Playlist", "win.new-playlist")
         actions_section.append("Nova Playlist Inteligente", "win.new-smart-playlist")
+        actions_section.append("Nova Pasta de Playlists…", "win.new-folder")
         self._primary_menu.append_section(None, actions_section)
 
         app_section = Gio.Menu()
@@ -329,6 +352,10 @@ class RondinoWindow(Adw.ApplicationWindow):
         rescan_action.connect("activate", lambda *_a: self._on_rescan_library())
         self.add_action(rescan_action)
 
+        maint_action = Gio.SimpleAction.new("library-maintenance", None)
+        maint_action.connect("activate", lambda *_a: self._open_maintenance_dialog())
+        self.add_action(maint_action)
+
         new_pl_action = Gio.SimpleAction.new("new-playlist", None)
         new_pl_action.connect("activate", lambda *_a: self._on_create_playlist_requested())
         self.add_action(new_pl_action)
@@ -336,6 +363,10 @@ class RondinoWindow(Adw.ApplicationWindow):
         new_smart_action = Gio.SimpleAction.new("new-smart-playlist", None)
         new_smart_action.connect("activate", lambda *_a: self._on_create_smart_playlist_requested())
         self.add_action(new_smart_action)
+
+        new_folder_action = Gio.SimpleAction.new("new-folder", None)
+        new_folder_action.connect("activate", lambda *_a: self._open_create_folder_dialog())
+        self.add_action(new_folder_action)
 
         prefs_action = Gio.SimpleAction.new("preferences", None)
         prefs_action.connect("activate", lambda *_a: self._open_preferences_dialog())
@@ -566,6 +597,12 @@ class RondinoWindow(Adw.ApplicationWindow):
             zoom_level=self._view_zooms["genres"],
             sort_mode=self._genres_sort,
         )
+        self._composers_view = ComposersView(
+            library=self._library,
+            player=self._player,
+            zoom_level=self._view_zooms["composers"],
+            sort_mode=self._composers_sort,
+        )
         self._all_playlists_view = PlaylistsOverview(
             library=self._library,
             player=self._player,
@@ -618,6 +655,14 @@ class RondinoWindow(Adw.ApplicationWindow):
             lambda _v, trk: self._on_create_playlist_requested(initial_track=trk),
         )
 
+        self._composers_view.connect("navigate-album", lambda _v, aid: self.navigate_to_album(aid))
+        self._composers_view.connect("navigate-artist", lambda _v, artist: self.navigate_to_artist(artist))
+        self._composers_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
+        self._composers_view.connect(
+            "create-playlist-with-track",
+            lambda _v, trk: self._on_create_playlist_requested(initial_track=trk),
+        )
+
         for alb_view in (self._albums_view, self._recent_view):
             alb_view.connect("navigate-artist", lambda _v, artist: self.navigate_to_artist(artist))
             alb_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
@@ -637,6 +682,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         stack.add_named(self._albums_view, "albums")
         stack.add_named(self._songs_view, "songs")
         stack.add_named(self._genres_view, "genres")
+        stack.add_named(self._composers_view, "composers")
         stack.add_named(self._all_playlists_view, "all-playlists")
         stack.add_named(self._playlist_detail_view, "playlist")
 
@@ -650,6 +696,15 @@ class RondinoWindow(Adw.ApplicationWindow):
             on_folders_changed=self._on_music_folders_changed,
             on_show_track_covers_changed=self._on_show_track_covers_changed,
             player=self._player,
+            on_open_maintenance=self._open_maintenance_dialog,
+        )
+        dialog.present(self)
+
+    def _open_maintenance_dialog(self) -> None:
+        dialog = LibraryMaintenanceDialog(
+            parent=self,
+            library=self._library,
+            on_toast=self.show_toast,
         )
         dialog.present(self)
 
@@ -1003,6 +1058,8 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             self._songs_view.set_zoom_level(level)
         elif key == "genres":
             self._genres_view.set_zoom_level(level)
+        elif key == "composers":
+            self._composers_view.set_zoom_level(level)
         elif key == "all-playlists":
             self._all_playlists_view.set_zoom_level(level)
         elif key == "playlist":
@@ -1064,6 +1121,11 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             self._sort_menu_section.append("Nome (Z–A)", "win.genres-sort::name-desc")
             self._sort_menu_section.append("Mais Álbuns", "win.genres-sort::albums-desc")
             self._sort_menu_section.append("Mais Faixas", "win.genres-sort::tracks-desc")
+        elif view_id == "composers":
+            self._sort_menu_section.append("Nome (A–Z)", "win.composers-sort::name-asc")
+            self._sort_menu_section.append("Nome (Z–A)", "win.composers-sort::name-desc")
+            self._sort_menu_section.append("Mais Álbuns", "win.composers-sort::albums-desc")
+            self._sort_menu_section.append("Mais Faixas", "win.composers-sort::tracks-desc")
 
     def _on_albums_sort_activated(
         self, action: Gio.SimpleAction, parameter: GLib.Variant
@@ -1109,6 +1171,15 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         self._genres_sort = mode
         self._prefs.genres_sort = mode
         self._genres_view.set_sort_mode(mode)
+
+    def _on_composers_sort_activated(
+        self, action: Gio.SimpleAction, parameter: GLib.Variant
+    ) -> None:
+        mode = parameter.get_string()
+        action.set_state(parameter)
+        self._composers_sort = mode
+        self._prefs.composers_sort = mode
+        self._composers_view.set_sort_mode(mode)
 
     # ------------------------------------------------------------------
     # Navigation & Search
@@ -1298,6 +1369,8 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             self._songs_view.set_search_query(query)
         elif view_id == "genres":
             self._genres_view.set_search_query(query)
+        elif view_id == "composers":
+            self._composers_view.set_search_query(query)
         elif view_id == "all-playlists":
             self._all_playlists_view.set_search_query(query)
         elif view_id == "playlist":
@@ -1463,6 +1536,91 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         pl = self._library.get_playlist(playlist_id)
         if pl is not None:
             self.confirm_delete_playlist(pl)
+
+    def _on_sidebar_create_folder(
+        self, _sidebar: RondinoSidebar, initial_playlist_id: str
+    ) -> None:
+        self._open_create_folder_dialog(initial_playlist_id=initial_playlist_id)
+
+    def _open_create_folder_dialog(self, initial_playlist_id: str = "") -> None:
+        alert = Adw.AlertDialog(
+            heading="Nova Pasta de Playlists",
+            body="Agrupe suas playlists por tema na barra lateral.",
+        )
+        entry = Gtk.Entry(placeholder_text="Ex.: Treino, Trabalho, Relaxar…")
+        entry.set_activates_default(True)
+        alert.set_extra_child(entry)
+        alert.add_response("cancel", "Cancelar")
+        alert.add_response("create", "Criar")
+        alert.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
+        alert.set_default_response("create")
+        alert.set_close_response("cancel")
+
+        def _on_resp(_dlg: Adw.AlertDialog, resp: str) -> None:
+            if resp == "create":
+                name = entry.get_text().strip()
+                if name:
+                    folder = self._library.create_folder(name)
+                    if initial_playlist_id:
+                        pl = self._library.get_playlist(initial_playlist_id)
+                        if pl is not None:
+                            self._library.move_playlist_to_folder(pl, folder.folder_id)
+                    self.show_toast(f'Pasta "{folder.name}" criada')
+
+        alert.connect("response", _on_resp)
+        alert.present(self)
+        entry.grab_focus()
+
+    def _on_sidebar_rename_folder(self, _sidebar: RondinoSidebar, folder_id: str) -> None:
+        folder = self._library.get_folder(folder_id)
+        if folder is None:
+            return
+        alert = Adw.AlertDialog(
+            heading="Renomear Pasta",
+            body=f'Digite o novo nome para "{folder.name}".',
+        )
+        entry = Gtk.Entry(text=folder.name)
+        entry.set_activates_default(True)
+        alert.set_extra_child(entry)
+        alert.add_response("cancel", "Cancelar")
+        alert.add_response("save", "Salvar")
+        alert.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        alert.set_default_response("save")
+        alert.set_close_response("cancel")
+
+        def _on_resp(_dlg: Adw.AlertDialog, resp: str) -> None:
+            if resp == "save":
+                new_name = entry.get_text().strip()
+                if new_name:
+                    self._library.rename_folder(folder, new_name)
+                    self.show_toast(f'Pasta renomeada para "{new_name}"')
+
+        alert.connect("response", _on_resp)
+        alert.present(self)
+        entry.grab_focus()
+
+    def _on_sidebar_delete_folder(self, _sidebar: RondinoSidebar, folder_id: str) -> None:
+        folder = self._library.get_folder(folder_id)
+        if folder is None:
+            return
+        alert = Adw.AlertDialog(
+            heading=f'Excluir pasta "{folder.name}"?',
+            body="As playlists dentro desta pasta serão mantidas fora dela, sem perder nenhuma música.",
+        )
+        alert.add_response("cancel", "Cancelar")
+        alert.add_response("delete", "Excluir Pasta")
+        alert.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        alert.set_default_response("cancel")
+        alert.set_close_response("cancel")
+
+        def _on_resp(_dlg: Adw.AlertDialog, resp: str) -> None:
+            if resp == "delete":
+                name = folder.name
+                if self._library.delete_folder(folder):
+                    self.show_toast(f'Pasta "{name}" excluída')
+
+        alert.connect("response", _on_resp)
+        alert.present(self)
 
     # ------------------------------------------------------------------
     # Keyboard Shortcuts & Lifecycle

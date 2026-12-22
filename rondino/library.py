@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 import json
 import logging
 import os
@@ -12,12 +13,13 @@ from typing import Callable
 
 import gi
 
+gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("GObject", "2.0")
-from gi.repository import GLib, GObject
+from gi.repository import Gio, GLib, GObject
 
 from rondino.content_rating import normalize_content_rating
-from rondino.models import Album, Playlist, Track
+from rondino.models import Album, Playlist, PlaylistFolder, Track, natural_sort_key
 from rondino.scanner import (
     ScanResult,
     cache_cover_file,
@@ -27,6 +29,7 @@ from rondino.scanner import (
     scan_music_directories_incremental,
 )
 from rondino.smart_playlists import SmartPlaylistSpec, evaluate_smart_playlist
+from rondino.tag_writer import uri_to_local_path, write_track_tags_to_file
 
 logger = logging.getLogger(__name__)
 _UNSET = object()
@@ -64,6 +67,7 @@ class LibraryManager(GObject.Object):
         "playlist-added": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "playlist-updated": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "playlist-removed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "folders-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "library-reloaded": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "play-history-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
@@ -86,10 +90,13 @@ class LibraryManager(GObject.Object):
         self.albums: list[Album] = []
         self.tracks: list[Track] = []
         self.playlists: list[Playlist] = []
+        self.folders: list[PlaylistFolder] = []
         self._albums_by_id: dict[str, Album] = {}
         self._tracks_by_uri: dict[str, Track] = {}
         self._playlists_by_id: dict[str, Playlist] = {}
+        self._folders_by_id: dict[str, PlaylistFolder] = {}
         self._playlist_counter: int = 1
+        self._folder_counter: int = 1
         self._scan_generation: int = 0
         self._initial_scan_completed: bool = False
 
@@ -213,6 +220,9 @@ class LibraryManager(GObject.Object):
         default: dict[str, object] = {
             "tracks": {},
             "play_counts": {},
+            "skip_counts": {},
+            "ratings": {},
+            "playback_options": {},
             "last_played": {},
             "recent_history": [],
             "cover_history": {},
@@ -229,6 +239,15 @@ class LibraryManager(GObject.Object):
                     else {},
                     "play_counts": dict(raw.get("play_counts", {}))
                     if isinstance(raw.get("play_counts"), dict)
+                    else {},
+                    "skip_counts": dict(raw.get("skip_counts", {}))
+                    if isinstance(raw.get("skip_counts"), dict)
+                    else {},
+                    "ratings": dict(raw.get("ratings", {}))
+                    if isinstance(raw.get("ratings"), dict)
+                    else {},
+                    "playback_options": dict(raw.get("playback_options", {}))
+                    if isinstance(raw.get("playback_options"), dict)
                     else {},
                     "last_played": dict(raw.get("last_played", {}))
                     if isinstance(raw.get("last_played"), dict)
@@ -271,6 +290,9 @@ class LibraryManager(GObject.Object):
     def _apply_saved_metadata(self, tracks: list[Track]) -> None:
         overrides = self._meta_store["tracks"]
         play_counts = self._meta_store["play_counts"]
+        skip_counts = self._meta_store.setdefault("skip_counts", {})
+        ratings = self._meta_store.setdefault("ratings", {})
+        playback_opts = self._meta_store.setdefault("playback_options", {})
         last_played = self._meta_store.setdefault("last_played", {})
         file_exists_cache: dict[str, bool] = {}
 
@@ -288,9 +310,31 @@ class LibraryManager(GObject.Object):
             saved_pc = play_counts.get(track.uri)
             if _is_strict_int(saved_pc) and saved_pc >= 0:
                 track.play_count = saved_pc
+            saved_sc = skip_counts.get(track.uri)
+            if _is_strict_int(saved_sc) and saved_sc >= 0:
+                track.skip_count = saved_sc
+            saved_rt = ratings.get(track.uri)
+            if _is_strict_int(saved_rt):
+                track.rating = max(0, min(5, saved_rt))
             saved_lp = last_played.get(track.uri)
             if _is_strict_int(saved_lp) and saved_lp > 0:
                 track.last_played_at = saved_lp
+
+            popt = playback_opts.get(track.uri)
+            if isinstance(popt, dict):
+                st = popt.get("start_time")
+                if isinstance(st, (int, float)) and not isinstance(st, bool):
+                    track.start_time = max(0.0, float(st))
+                et = popt.get("end_time")
+                if isinstance(et, (int, float)) and not isinstance(et, bool):
+                    track.end_time = max(0.0, float(et))
+                if isinstance(popt.get("remember_position"), bool):
+                    track.remember_position = popt["remember_position"]
+                sp = popt.get("saved_position")
+                if isinstance(sp, (int, float)) and not isinstance(sp, bool):
+                    track.saved_position = max(0.0, float(sp))
+                if isinstance(popt.get("skip_when_shuffling"), bool):
+                    track.skip_when_shuffling = popt["skip_when_shuffling"]
 
             ov = overrides.get(track.uri)
             if isinstance(ov, dict):
@@ -678,6 +722,31 @@ class LibraryManager(GObject.Object):
                 fav_tracks.append(track)
 
         if initial or not self.playlists:
+            # Load saved Playlist Folders
+            self.folders = []
+            self._folders_by_id = {}
+            max_folder_num = 0
+            for fitem in saved.get("folders", []):
+                if not isinstance(fitem, dict):
+                    continue
+                fid = str(fitem.get("folder_id") or "").strip()
+                fname = str(fitem.get("name") or "").strip()
+                if not fid or not fname or fid in self._folders_by_id:
+                    continue
+                if fid.startswith("folder-"):
+                    try:
+                        max_folder_num = max(max_folder_num, int(fid.rsplit("-", 1)[1]))
+                    except ValueError:
+                        pass
+                folder = PlaylistFolder(
+                    folder_id=fid,
+                    name=fname,
+                    expanded=bool(fitem.get("expanded", True)),
+                )
+                self.folders.append(folder)
+                self._folders_by_id[fid] = folder
+            self._folder_counter = max_folder_num + 1
+
             favorites_pl = Playlist(
                 playlist_id="pl-favoritas",
                 name="Favoritas",
@@ -706,12 +775,15 @@ class LibraryManager(GObject.Object):
                     for u in item.get("track_uris", [])
                     if isinstance(u, str) and u in tracks_by_uri
                 ]
+                raw_fid = str(item.get("folder_id") or "").strip()
+                valid_fid = raw_fid if raw_fid in self._folders_by_id else ""
                 pl = Playlist(
                     playlist_id=pid,
                     name=name,
                     description=str(item.get("description") or ""),
                     cover_id=str(item.get("cover_id") or pid),
                     cover_path=str(item.get("cover_path") or ""),
+                    folder_id=valid_fid,
                     is_favorites=False,
                     tracks=pl_tracks,
                 )
@@ -730,12 +802,15 @@ class LibraryManager(GObject.Object):
                         pass
                 spec = SmartPlaylistSpec.from_dict(item.get("smart_spec", {}))
                 pl_tracks = evaluate_smart_playlist(spec, self.tracks, seed_key=pid)
+                raw_fid = str(item.get("folder_id") or "").strip()
+                valid_fid = raw_fid if raw_fid in self._folders_by_id else ""
                 pl = Playlist(
                     playlist_id=pid,
                     name=name,
                     description=str(item.get("description") or ""),
                     cover_id=str(item.get("cover_id") or pid),
                     cover_path=str(item.get("cover_path") or ""),
+                    folder_id=valid_fid,
                     is_favorites=False,
                     is_smart=True,
                     smart_spec=spec,
@@ -800,6 +875,14 @@ class LibraryManager(GObject.Object):
         )
         payload: dict[str, object] = {
             "favorites": favorites,
+            "folders": [
+                {
+                    "folder_id": f.folder_id,
+                    "name": f.name,
+                    "expanded": bool(f.expanded),
+                }
+                for f in self.folders
+            ],
             "playlists": [
                 {
                     "playlist_id": pl.playlist_id,
@@ -807,6 +890,7 @@ class LibraryManager(GObject.Object):
                     "description": pl.description,
                     "cover_id": pl.cover_id,
                     "cover_path": pl.cover_path,
+                    "folder_id": pl.folder_id,
                     "track_uris": (
                         [t.uri for t in pl.tracks if t.uri]
                         if (self._initial_scan_completed or pl.tracks)
@@ -823,6 +907,7 @@ class LibraryManager(GObject.Object):
                     "description": pl.description,
                     "cover_id": pl.cover_id,
                     "cover_path": pl.cover_path,
+                    "folder_id": pl.folder_id,
                     "smart_spec": pl.smart_spec.to_dict(),
                 }
                 for pl in self.playlists
@@ -880,9 +965,17 @@ class LibraryManager(GObject.Object):
         disc_number: int = 1,
         is_compilation: bool = False,
         content_rating: object = _UNSET,
+        rating: object = _UNSET,
+        start_time: object = _UNSET,
+        end_time: object = _UNSET,
+        remember_position: object = _UNSET,
+        skip_when_shuffling: object = _UNSET,
+        reset_saved_position: bool = False,
         apply_cover_to_album: bool = True,
+        write_to_file: bool = False,
+        on_tags_written: Callable[[bool, str], None] | None = None,
     ) -> None:
-        """Update track metadata, artwork (with history), lyrics, and regroup albums if needed."""
+        """Update track metadata, artwork, lyrics, rating, playback options, and optionally real file tags."""
         track = self._resolve_live_track(track)
         old_group_sig = (
             track.album,
@@ -907,6 +1000,31 @@ class LibraryManager(GObject.Object):
         track.is_compilation = bool(is_compilation)
         if content_rating is not _UNSET:
             track.content_rating = normalize_content_rating(content_rating)
+        if rating is not _UNSET and isinstance(rating, int) and not isinstance(rating, bool):
+            clamped_r = max(0, min(5, rating))
+            track.rating = clamped_r
+            if track.uri:
+                self._meta_store.setdefault("ratings", {})[track.uri] = clamped_r
+
+        if (
+            start_time is not _UNSET
+            or end_time is not _UNSET
+            or remember_position is not _UNSET
+            or skip_when_shuffling is not _UNSET
+            or reset_saved_position
+        ):
+            if start_time is not _UNSET and isinstance(start_time, (int, float)):
+                track.start_time = max(0.0, float(start_time))
+            if end_time is not _UNSET and isinstance(end_time, (int, float)):
+                track.end_time = max(0.0, float(end_time))
+            if remember_position is not _UNSET:
+                track.remember_position = bool(remember_position)
+            if skip_when_shuffling is not _UNSET:
+                track.skip_when_shuffling = bool(skip_when_shuffling)
+            if reset_saved_position or not track.remember_position:
+                track.saved_position = 0.0
+            self._persist_playback_options(track)
+
         track.synced_lyrics = list(synced_lyrics)
         track.plain_lyrics = plain_lyrics
 
@@ -938,6 +1056,7 @@ class LibraryManager(GObject.Object):
         # Save override for this track
         self._persist_track_override(track, cover_removed=(not bool(cached_cover)))
 
+        updated_siblings: list[Track] = []
         if apply_cover_to_album and target_album is not None:
             target_album.cover_path = track.cover_path
             target_album.cover_id = track.cover_id
@@ -947,6 +1066,7 @@ class LibraryManager(GObject.Object):
                 sibling.cover_path = track.cover_path
                 sibling.cover_id = track.cover_id
                 self._persist_track_override(sibling, cover_removed=(not bool(cached_cover)))
+                updated_siblings.append(sibling)
 
         self._save_metadata_store()
 
@@ -955,6 +1075,88 @@ class LibraryManager(GObject.Object):
 
         self.reevaluate_smart_playlists()
         self.emit("track-updated", track)
+
+        if write_to_file and track.uri:
+            targets = [track, *updated_siblings]
+
+            def _write_worker() -> None:
+                ok_main, msg_main = write_track_tags_to_file(targets[0])
+                for sib in targets[1:]:
+                    write_track_tags_to_file(sib)
+                if on_tags_written is not None:
+                    GLib.idle_add(lambda: (on_tags_written(ok_main, msg_main), False)[1])
+
+            threading.Thread(
+                target=_write_worker,
+                name="rondino-tag-writer",
+                daemon=True,
+            ).start()
+
+    def _persist_playback_options(self, track: Track) -> None:
+        if not track.uri:
+            return
+        opts_map = self._meta_store.setdefault("playback_options", {})
+        if (
+            track.start_time <= 0.0
+            and track.end_time <= 0.0
+            and not track.remember_position
+            and track.saved_position <= 0.0
+            and not track.skip_when_shuffling
+        ):
+            opts_map.pop(track.uri, None)
+        else:
+            opts_map[track.uri] = {
+                "start_time": round(track.start_time, 2),
+                "end_time": round(track.end_time, 2),
+                "remember_position": bool(track.remember_position),
+                "saved_position": round(track.saved_position, 2),
+                "skip_when_shuffling": bool(track.skip_when_shuffling),
+            }
+
+    def set_track_rating(self, track: Track, rating: int) -> int:
+        """Set a track's 0..5 star rating, persist it, and update Smart Playlists."""
+        live = self._resolve_live_track(track)
+        clamped = max(0, min(5, int(rating)))
+        live.rating = clamped
+        if live is not track:
+            track.rating = clamped
+        if live.uri:
+            ratings = self._meta_store.setdefault("ratings", {})
+            if clamped > 0:
+                ratings[live.uri] = clamped
+            else:
+                ratings.pop(live.uri, None)
+            self._save_metadata_store()
+        self.reevaluate_smart_playlists()
+        self.emit("track-updated", live)
+        return clamped
+
+    def record_skip(self, track: Track) -> int:
+        """Increment and persist a track's skip count and refresh Smart Playlists."""
+        live = self._resolve_live_track(track)
+        new_count = max(0, live.skip_count) + 1
+        live.skip_count = new_count
+        if live is not track:
+            track.skip_count = new_count
+        if live.uri:
+            self._meta_store.setdefault("skip_counts", {})[live.uri] = new_count
+            self._schedule_metadata_save()
+        self.reevaluate_smart_playlists()
+        return new_count
+
+    def save_track_position(self, track: Track, position: float) -> None:
+        """Persist playback position for tracks with 'remember_position' enabled."""
+        live = self._resolve_live_track(track)
+        if not live.remember_position:
+            return
+        pos = max(0.0, float(position))
+        if live.duration > 0 and pos >= live.duration - 2.0:
+            pos = 0.0
+        live.saved_position = pos
+        if live is not track:
+            track.saved_position = pos
+        self._persist_playback_options(live)
+        self._schedule_metadata_save()
 
     def _persist_track_override(self, track: Track, cover_removed: bool) -> None:
         if not track.uri:
@@ -1191,3 +1393,242 @@ class LibraryManager(GObject.Object):
             self.emit("playlist-updated", playlist)
             return True
         return False
+
+    def reorder_playlist_track(
+        self, playlist: Playlist, from_index: int, to_index: int
+    ) -> bool:
+        """Reorder a track inside a manual playlist and persist the new order."""
+        if playlist.is_favorites or playlist.is_smart:
+            return False
+        n = len(playlist.tracks)
+        if not (0 <= from_index < n) or not (0 <= to_index < n) or from_index == to_index:
+            return False
+        moved = playlist.tracks.pop(from_index)
+        playlist.tracks.insert(to_index, moved)
+        self._save_playlists_state()
+        self.emit("playlist-updated", playlist)
+        return True
+
+    # ------------------------------------------------------------------
+    # Playlist Folders CRUD
+    # ------------------------------------------------------------------
+
+    def get_folder(self, folder_id: str) -> PlaylistFolder | None:
+        return self._folders_by_id.get(folder_id)
+
+    def create_folder(self, name: str) -> PlaylistFolder:
+        clean_name = name.strip() or f"Nova Pasta {self._folder_counter}"
+        folder_id = f"folder-{self._folder_counter}"
+        self._folder_counter += 1
+        folder = PlaylistFolder(folder_id=folder_id, name=clean_name, expanded=True)
+        self.folders.append(folder)
+        self._folders_by_id[folder_id] = folder
+        self._save_playlists_state()
+        self.emit("folders-changed")
+        return folder
+
+    def rename_folder(self, folder: PlaylistFolder, new_name: str) -> None:
+        clean = new_name.strip()
+        if not clean or clean == folder.name:
+            return
+        folder.name = clean
+        self._save_playlists_state()
+        self.emit("folders-changed")
+
+    def set_folder_expanded(self, folder: PlaylistFolder, expanded: bool) -> None:
+        flag = bool(expanded)
+        if folder.expanded == flag:
+            return
+        folder.expanded = flag
+        self._save_playlists_state()
+
+    def delete_folder(self, folder: PlaylistFolder) -> bool:
+        """Delete a playlist folder while keeping all its playlists safe at root level."""
+        fid = folder.folder_id
+        if fid not in self._folders_by_id:
+            return False
+        del self._folders_by_id[fid]
+        self.folders = [f for f in self.folders if f.folder_id != fid]
+        for pl in self.playlists:
+            if pl.folder_id == fid:
+                pl.folder_id = ""
+        self._save_playlists_state()
+        self.emit("folders-changed")
+        return True
+
+    def move_playlist_to_folder(self, playlist: Playlist, folder_id: str) -> None:
+        """Assign a playlist to a folder (or '' to move back to root)."""
+        if playlist.is_favorites:
+            return
+        target = folder_id if (folder_id and folder_id in self._folders_by_id) else ""
+        if playlist.folder_id == target:
+            return
+        playlist.folder_id = target
+        self._save_playlists_state()
+        self.emit("folders-changed")
+
+    # ------------------------------------------------------------------
+    # Library Maintenance: Duplicates & Missing Files
+    # ------------------------------------------------------------------
+
+    def find_duplicate_tracks(self) -> list[list[Track]]:
+        """Group potential duplicate tracks sharing the same normalized title and artist."""
+        groups: dict[tuple[str, str], list[Track]] = defaultdict(list)
+        for trk in self.tracks:
+            title_norm = natural_sort_key(trk.title)[1]
+            artist_norm = natural_sort_key(trk.artist)[1]
+            if not title_norm:
+                continue
+            groups[(title_norm, artist_norm)].append(trk)
+
+        dups = [
+            sorted(items, key=lambda t: (t.uri, t.duration))
+            for items in groups.values()
+            if len(items) >= 2
+        ]
+        dups.sort(key=lambda grp: natural_sort_key(grp[0].title))
+        return dups
+
+    def find_missing_entries(self) -> list[dict[str, object]]:
+        """Find tracks/URIs referenced in the library, playlists, or metadata whose file is missing."""
+        missing_sources: dict[str, set[str]] = defaultdict(set)
+        uri_labels: dict[str, str] = {}
+
+        def _check_uri(uri: str, source: str, label: str = "") -> None:
+            if not uri or not uri.startswith("file://"):
+                return
+            p = uri_to_local_path(uri)
+            if p is None or not p.is_file():
+                missing_sources[uri].add(source)
+                if label and uri not in uri_labels:
+                    uri_labels[uri] = label
+
+        for trk in self.tracks:
+            _check_uri(trk.uri, "Biblioteca", f"{trk.title} — {trk.artist}")
+
+        saved = self._read_playlists_state()
+        for uri in saved.get("favorites", []):
+            if isinstance(uri, str):
+                _check_uri(uri, "Favoritas")
+        for item in saved.get("playlists", []):
+            if isinstance(item, dict):
+                pl_name = str(item.get("name") or "Playlist")
+                for uri in item.get("track_uris", []):
+                    if isinstance(uri, str):
+                        _check_uri(uri, f'Playlist "{pl_name}"')
+
+        meta_sections = (
+            ("tracks", "Metadados"),
+            ("play_counts", "Histórico"),
+            ("ratings", "Avaliações"),
+            ("skip_counts", "Pulos"),
+            ("playback_options", "Opções"),
+        )
+        for key, label in meta_sections:
+            mapping = self._meta_store.get(key)
+            if isinstance(mapping, dict):
+                for uri, val in mapping.items():
+                    if isinstance(uri, str):
+                        trk_label = ""
+                        if key == "tracks" and isinstance(val, dict):
+                            t = str(val.get("title") or "").strip()
+                            a = str(val.get("artist") or "").strip()
+                            if t:
+                                trk_label = f"{t} — {a}" if a else t
+                        _check_uri(uri, label, trk_label)
+
+        results: list[dict[str, object]] = []
+        for uri, sources in sorted(missing_sources.items()):
+            p = uri_to_local_path(uri)
+            path_str = str(p) if p is not None else uri
+            fallback_name = p.name if p is not None else uri
+            results.append(
+                {
+                    "uri": uri,
+                    "path": path_str,
+                    "label": uri_labels.get(uri) or fallback_name,
+                    "sources": sorted(sources),
+                }
+            )
+        return results
+
+    def clean_missing_entries(self, uris: list[str] | None = None) -> int:
+        """Remove missing/orphan file URIs from library, playlists, and metadata cleanly."""
+        target_uris = (
+            set(uris)
+            if uris is not None
+            else {str(item["uri"]) for item in self.find_missing_entries()}
+        )
+        if not target_uris:
+            return 0
+
+        removed_live = False
+        kept_tracks = [t for t in self.tracks if t.uri not in target_uris]
+        if len(kept_tracks) != len(self.tracks):
+            self.tracks = kept_tracks
+            self.albums = group_tracks_into_albums(self.tracks)
+            self._rebuild_lookups()
+            removed_live = True
+
+        for pl in self.playlists:
+            if not pl.is_smart:
+                pl.tracks = [t for t in pl.tracks if t.uri not in target_uris]
+
+        # Clean saved playlists.json directly too (handles URIs not currently in memory)
+        saved = self._read_playlists_state()
+        if saved:
+            saved["favorites"] = [
+                u for u in saved.get("favorites", []) if u not in target_uris
+            ]
+            for item in saved.get("playlists", []):
+                if isinstance(item, dict) and isinstance(item.get("track_uris"), list):
+                    item["track_uris"] = [
+                        u for u in item["track_uris"] if u not in target_uris
+                    ]
+            _atomic_write_json(self._state_path, saved)
+        else:
+            self._save_playlists_state()
+
+        for section in (
+            "tracks",
+            "play_counts",
+            "skip_counts",
+            "ratings",
+            "playback_options",
+            "last_played",
+            "cover_history",
+        ):
+            mapping = self._meta_store.get(section)
+            if isinstance(mapping, dict):
+                for uri in target_uris:
+                    mapping.pop(uri, None)
+
+        history = self._meta_store.get("recent_history")
+        if isinstance(history, list):
+            self._meta_store["recent_history"] = [
+                e
+                for e in history
+                if isinstance(e, dict)
+                and not (e.get("kind") == "track" and e.get("id") in target_uris)
+            ]
+
+        self._save_metadata_store()
+        self.reevaluate_smart_playlists()
+        if removed_live:
+            self.emit("library-reloaded")
+        return len(target_uris)
+
+    def trash_track_file(self, track: Track) -> tuple[bool, str]:
+        """Safely move a track's audio file to the system Trash and remove it from the library."""
+        if not track.uri:
+            return False, "Faixa sem arquivo local associado"
+        try:
+            gfile = Gio.File.new_for_uri(track.uri)
+            if gfile.query_exists(None):
+                gfile.trash(None)
+        except Exception as exc:
+            logger.warning("Falha ao mover %s para a lixeira: %s", track.uri, exc)
+            return False, f"Não foi possível mover para a lixeira: {exc}"
+
+        self.clean_missing_entries([track.uri])
+        return True, f'"{track.title}" movida para a Lixeira'

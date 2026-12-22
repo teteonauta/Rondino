@@ -9,12 +9,13 @@ from __future__ import annotations
 import gi
 
 gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("GObject", "2.0")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
 from rondino.library import LibraryManager
@@ -199,13 +200,19 @@ class QueuePanel(Adw.Bin):
     def _setup_row(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
         box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=10,
+            spacing=8,
             margin_top=5,
             margin_bottom=5,
-            margin_start=8,
+            margin_start=6,
             margin_end=6,
             valign=Gtk.Align.CENTER,
         )
+
+        drag_icon = Gtk.Image.new_from_icon_name("list-drag-handle-symbolic")
+        drag_icon.set_pixel_size(14)
+        drag_icon.add_css_class("dim-label")
+        drag_icon.set_tooltip_text("Arraste para reordenar na fila")
+        box.append(drag_icon)
 
         cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
         cover_frame.add_css_class("track-row-cover")
@@ -261,10 +268,45 @@ class QueuePanel(Adw.Bin):
         rm_btn.connect("clicked", self._on_remove_btn_clicked, box)
         box.append(rm_btn)
 
+        # Drag & drop reordering for Up Next queue items
+        drag_src = Gtk.DragSource.new()
+        drag_src.set_actions(Gdk.DragAction.MOVE)
+        drag_src.connect("prepare", self._on_queue_drag_prepare, box)
+        box.add_controller(drag_src)
+
+        drop_tgt = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop_tgt.connect("enter", lambda _t, _x, _y, b=box: (b.add_css_class("drop-highlight"), Gdk.DragAction.MOVE)[1])
+        drop_tgt.connect("leave", lambda _t, b=box: b.remove_css_class("drop-highlight"))
+        drop_tgt.connect("drop", self._on_queue_drop, box)
+        box.add_controller(drop_tgt)
+
         box._RondinoParts = (img, t_lbl, badge, a_lbl)  # type: ignore[attr-defined]
         box._RondinoQueueIdx = -1  # type: ignore[attr-defined]
         box._RondinoCoverToken = 0  # type: ignore[attr-defined]
         list_item.set_child(box)
+
+    def _on_queue_drag_prepare(
+        self, _src: Gtk.DragSource, _x: float, _y: float, box: Gtk.Box
+    ) -> Gdk.ContentProvider | None:
+        idx = getattr(box, "_RondinoQueueIdx", -1)
+        if isinstance(idx, int) and idx > self._player.current_index:
+            return Gdk.ContentProvider.new_for_value(f"rondino-queue:{idx}")
+        return None
+
+    def _on_queue_drop(
+        self, _target: Gtk.DropTarget, value: str, _x: float, _y: float, box: Gtk.Box
+    ) -> bool:
+        box.remove_css_class("drop-highlight")
+        if not isinstance(value, str) or not value.startswith("rondino-queue:"):
+            return False
+        try:
+            src_idx = int(value.split(":", 1)[1])
+        except ValueError:
+            return False
+        dst_idx = getattr(box, "_RondinoQueueIdx", -1)
+        if isinstance(dst_idx, int) and dst_idx > self._player.current_index:
+            return self._player.move_queue_item(src_idx, dst_idx)
+        return False
 
     def _bind_row(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
         entry: _QueueItem = list_item.get_item()

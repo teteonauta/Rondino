@@ -233,6 +233,8 @@ class PlayerController(GObject.Object):
     __gsignals__ = {
         "track-changed": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "track-played": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "track-skipped": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "track-position-saved": (GObject.SignalFlags.RUN_FIRST, None, (object, float)),
         "state-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
         "progress-changed": (GObject.SignalFlags.RUN_FIRST, None, (float, float)),
         "volume-changed": (GObject.SignalFlags.RUN_FIRST, None, (float,)),
@@ -649,7 +651,11 @@ class PlayerController(GObject.Object):
         chosen = self._original_queue[index]
 
         if self._shuffle:
-            others = [t for i, t in enumerate(self._original_queue) if i != index]
+            others = [
+                t
+                for i, t in enumerate(self._original_queue)
+                if i != index and not t.skip_when_shuffling
+            ]
             random.shuffle(others)
             self._queue = [chosen, *others]
             start_idx = 0
@@ -667,7 +673,14 @@ class PlayerController(GObject.Object):
         if not self._shuffle:
             self._shuffle = True
             self.emit("shuffle-changed", True)
-        start_idx = random.randrange(len(tracks))
+        eligible_indices = [
+            i for i, t in enumerate(tracks) if not t.skip_when_shuffling
+        ]
+        start_idx = (
+            random.choice(eligible_indices)
+            if eligible_indices
+            else random.randrange(len(tracks))
+        )
         self.set_queue(tracks, start_index=start_idx, autoplay=True)
 
     def play_track(self, track: Track, context_tracks: list[Track] | None = None) -> None:
@@ -726,6 +739,21 @@ class PlayerController(GObject.Object):
             self._original_queue.remove(removed)
         self.emit("queue-changed")
 
+    def move_queue_item(self, from_index: int, to_index: int) -> bool:
+        """Reorder an upcoming track in the Up Next queue (indices must be > current_index)."""
+        if self._current_index < 0:
+            return False
+        n = len(self._queue)
+        if not (self._current_index < from_index < n) or not (self._current_index < to_index < n):
+            return False
+        if from_index == to_index:
+            return False
+        self._clear_gapless_pending()
+        moved = self._queue.pop(from_index)
+        self._queue.insert(to_index, moved)
+        self.emit("queue-changed")
+        return True
+
     def clear_upcoming(self) -> None:
         """Remove all tracks after the currently playing track."""
         if self._current_index < 0:
@@ -753,11 +781,18 @@ class PlayerController(GObject.Object):
         if self._queue:
             if enabled:
                 if current is not None:
-                    others = [t for i, t in enumerate(self._queue) if i != self._current_index]
+                    others = [
+                        t
+                        for i, t in enumerate(self._queue)
+                        if i != self._current_index and not t.skip_when_shuffling
+                    ]
                     random.shuffle(others)
                     self._queue = [current, *others]
                     self._current_index = 0
                 else:
+                    filtered = [t for t in self._queue if not t.skip_when_shuffling]
+                    if filtered:
+                        self._queue = filtered
                     random.shuffle(self._queue)
             else:
                 self._queue = list(self._original_queue)
@@ -789,18 +824,53 @@ class PlayerController(GObject.Object):
     # Transport controls & Scrubbing
     # ------------------------------------------------------------------
 
+    def _effective_end_time(self, track: Track | None = None) -> float:
+        t = track if track is not None else self.current_track
+        dur = self._duration if self._duration > 0 else float(max(1, t.duration if t else 1))
+        if t is not None and t.end_time > 0.0:
+            min_end = max(1.0, t.start_time + 1.0)
+            if min_end <= t.end_time < dur:
+                return float(t.end_time)
+        return dur
+
+    def _initial_start_position(self, track: Track) -> float:
+        dur = float(max(1, track.duration))
+        eff_end = self._effective_end_time(track)
+        start = min(max(0.0, track.start_time), max(0.0, eff_end - 1.0))
+        if track.remember_position and track.saved_position > 1.0:
+            if track.saved_position < max(1.0, eff_end - 2.0):
+                return max(start, min(track.saved_position, dur - 1.0))
+        return start
+
+    def _emit_save_position(self, override_position: float | None = None) -> None:
+        track = self.current_track
+        if track is None or not track.remember_position:
+            return
+        pos = self._position if override_position is None else max(0.0, float(override_position))
+        track.saved_position = pos
+        self.emit("track-position-saved", track, pos)
+
     def _peek_next_index_for_auto_advance(self) -> int | None:
         if not self._queue or self._current_index < 0:
             return None
         if self._repeat_mode == "one":
             return self._current_index
-        if self._current_index + 1 < len(self._queue):
-            return self._current_index + 1
+        n = len(self._queue)
+        cand = self._current_index + 1
+        while cand < n:
+            if not (self._shuffle and self._queue[cand].skip_when_shuffling):
+                return cand
+            cand += 1
         if self._repeat_mode == "all":
-            return 0
+            cand = 0
+            while cand <= self._current_index:
+                if not (self._shuffle and self._queue[cand].skip_when_shuffling):
+                    return cand
+                cand += 1
         return None
 
     def _load_track(self, index: int, autoplay: bool = True) -> None:
+        self._emit_save_position()
         self._cancel_sleep_fade()
         self._cancel_crossfade()
         self._clear_gapless_pending()
@@ -811,8 +881,9 @@ class PlayerController(GObject.Object):
             self.stop()
             return
 
-        self._position = 0.0
         self._duration = float(max(1, track.duration))
+        initial_pos = self._initial_start_position(track)
+        self._position = initial_pos
         self._played_elapsed = 0.0
         self._play_counted = False
         self._mock_mode = not bool(track.uri)
@@ -832,6 +903,20 @@ class PlayerController(GObject.Object):
                 self._active_deck.set_state(Gst.State.PAUSED)
             self._set_playing_state(False)
 
+        if initial_pos > 0.1 and not self._mock_mode:
+            expected_uri = track.uri
+            target_pos = initial_pos
+            self._seek_guard_until = time.monotonic() + 0.35
+
+            def _seek_initial() -> bool:
+                cur = self.current_track
+                if cur is not None and cur.uri == expected_uri:
+                    self._active_deck.seek(target_pos)
+                    self._seek_guard_until = time.monotonic() + 0.30
+                return False
+
+            GLib.timeout_add(80, _seek_initial)
+
     def play(self) -> None:
         self._cancel_sleep_fade()
         if self.current_track is None:
@@ -848,6 +933,7 @@ class PlayerController(GObject.Object):
         self._ensure_tick_timer()
 
     def pause(self) -> None:
+        self._emit_save_position()
         self._cancel_crossfade()
         if not self._is_playing:
             return
@@ -863,6 +949,7 @@ class PlayerController(GObject.Object):
             self.play()
 
     def stop(self) -> None:
+        self._emit_save_position()
         self._cancel_sleep_fade()
         self._cancel_crossfade()
         self._clear_gapless_pending()
@@ -878,6 +965,9 @@ class PlayerController(GObject.Object):
     def next_track(self) -> None:
         if not self._queue:
             return
+        cur = self.current_track
+        if cur is not None and not self._play_counted and self._played_elapsed >= 2.0:
+            self.emit("track-skipped", cur)
         if self._current_index + 1 < len(self._queue):
             self._load_track(self._current_index + 1, autoplay=True)
         else:
@@ -887,43 +977,43 @@ class PlayerController(GObject.Object):
     def previous_track(self) -> None:
         if not self._queue:
             return
-        if self._position > 3.0 and self.current_track is not None:
-            self.seek(0.0)
+        start_anchor = self.current_track.start_time if self.current_track else 0.0
+        if self._position > start_anchor + 3.0 and self.current_track is not None:
+            self.seek(start_anchor)
             return
         prev_idx = (self._current_index - 1) % len(self._queue)
         self._load_track(prev_idx, autoplay=True)
         self.emit("queue-changed")
 
     def _on_track_finished(self) -> None:
-        """Handle natural end-of-track respecting Sleep Timer and Repeat mode."""
+        """Handle natural end-of-track respecting Sleep Timer, Remember Position, and Repeat mode."""
         if not self._queue:
             return
         self._mark_current_track_played()
+        self._emit_save_position(override_position=0.0)
 
         if self._sleep_end_of_track:
             self._sleep_end_of_track = False
             self.emit("sleep-timer-changed", 0, False)
             self.pause()
-            self.seek(0.0)
+            self.seek(self.current_track.start_time if self.current_track else 0.0)
             self.emit("sleep-timer-triggered")
             return
 
         if self._repeat_mode == "one":
             self._played_elapsed = 0.0
             self._play_counted = False
-            self.seek(0.0)
+            self.seek(self.current_track.start_time if self.current_track else 0.0)
             if not self._mock_mode:
                 self._active_deck.set_state(Gst.State.PLAYING)
             return
-        if self._current_index + 1 < len(self._queue):
-            self._load_track(self._current_index + 1, autoplay=True)
-            self.emit("queue-changed")
-        elif self._repeat_mode == "all":
-            self._load_track(0, autoplay=True)
+        next_idx = self._peek_next_index_for_auto_advance()
+        if next_idx is not None:
+            self._load_track(next_idx, autoplay=True)
             self.emit("queue-changed")
         else:
             self.pause()
-            self.seek(0.0)
+            self.seek(self.current_track.start_time if self.current_track else 0.0)
 
     def _mark_current_track_played(self) -> None:
         track = self.current_track
@@ -978,6 +1068,7 @@ class PlayerController(GObject.Object):
         self.emit("volume-changed", clamped)
 
     def shutdown(self) -> None:
+        self._emit_save_position()
         self.cancel_sleep_timer()
         self._cancel_crossfade()
         self._clear_gapless_pending()
@@ -1108,7 +1199,8 @@ class PlayerController(GObject.Object):
 
         if self._mock_mode:
             self._position += delta
-            if self._position >= self._duration:
+            eff_end = self._effective_end_time()
+            if self._position >= eff_end:
                 self._on_track_finished()
                 return True
             self.emit("progress-changed", self._position, self._duration)
@@ -1125,6 +1217,12 @@ class PlayerController(GObject.Object):
             self._position = pos_ns / Gst.SECOND
             self.emit("progress-changed", self._position, self._duration)
 
+            cur_track = self.current_track
+            eff_end = self._effective_end_time(cur_track)
+            if cur_track is not None and cur_track.end_time > 0.0 and self._position >= eff_end - 0.15:
+                self._on_track_finished()
+                return True
+
             # Trigger dual-deck crossfade when entering the final window
             if (
                 self._crossfade_enabled
@@ -1132,9 +1230,9 @@ class PlayerController(GObject.Object):
                 and not self._crossfade_active
                 and not self._sleep_end_of_track
                 and self._sleep_fade_timer_id == 0
-                and self._duration > max(4.0, self._crossfade_seconds + 2.0)
+                and eff_end > max(4.0, self._crossfade_seconds + 2.0)
             ):
-                remaining = self._duration - self._position
+                remaining = eff_end - self._position
                 if 0.15 < remaining <= float(self._crossfade_seconds):
                     next_idx = self._peek_next_index_for_auto_advance()
                     if next_idx is not None and self._queue[next_idx].uri:
@@ -1147,6 +1245,7 @@ class PlayerController(GObject.Object):
 
     def _on_deck_about_to_finish(self, deck: _AudioDeck) -> None:
         """Queue next URI directly inside GStreamer streaming thread for sample-accurate gapless."""
+        cur = self.current_track
         if (
             deck is not self._active_deck
             or not self._gapless_enabled
@@ -1154,6 +1253,7 @@ class PlayerController(GObject.Object):
             or self._sleep_end_of_track
             or self._scrubbing
             or self._mock_mode
+            or (cur is not None and cur.end_time > 0.0)
         ):
             return
 
@@ -1164,7 +1264,9 @@ class PlayerController(GObject.Object):
             if next_idx is None:
                 return
             next_track = self._queue[next_idx]
-            if not next_track.uri:
+            if not next_track.uri or next_track.start_time > 0.0 or (
+                next_track.remember_position and next_track.saved_position > 1.0
+            ):
                 return
             self._gapless_pending_index = next_idx
             self._gapless_pending_deck = deck

@@ -12,8 +12,9 @@ from gi.repository import Adw, Gdk, Gio, Gtk
 
 from rondino.artwork import get_playlist_cover_texture, load_square_image_texture
 from rondino.library import LibraryManager
-from rondino.models import Track
+from rondino.models import Track, format_duration
 from rondino.scanner import cache_cover_file, parse_lrc_text
+from rondino.smart_playlists import parse_duration_value
 from rondino.widgets.context_menu import popup_context_menu
 
 
@@ -51,16 +52,21 @@ class TrackInfoDialog(Adw.Dialog):
         track: Track,
         library: LibraryManager,
         on_saved=None,
+        write_tags_default: bool = True,
     ) -> None:
         super().__init__(
             title="Informações da Faixa",
-            content_width=490,
-            content_height=640,
+            content_width=580,
+            content_height=660,
         )
         self._parent = parent
         self._track = track
         self._library = library
         self._on_saved = on_saved
+        self._write_tags_default = bool(write_tags_default)
+        self._rating_value: int = max(0, min(5, int(track.rating)))
+        self._star_buttons: list[Gtk.Button] = []
+        self._reset_saved_pos: bool = False
 
         self._cover_path: str = track.cover_path
         self._history_paths: list[str] = list(library.get_cover_history(track))
@@ -112,6 +118,14 @@ class TrackInfoDialog(Adw.Dialog):
             "lyrics",
             "Letra",
             "rondino-lyrics-symbolic",
+        )
+
+        # Page 3: Opções de reprodução (estilo iTunes)
+        self._view_stack.add_titled_with_icon(
+            self._build_options_page(),
+            "options",
+            "Opções",
+            "emblem-system-symbolic",
         )
 
         toolbar.set_content(self._view_stack)
@@ -257,6 +271,33 @@ class TrackInfoDialog(Adw.Dialog):
         self._content_rating_row.set_selected(rating_idx)
         meta_group.add(self._content_rating_row)
 
+        # Star rating selector (0..5 stars)
+        rating_row = Adw.ActionRow(
+            title="Avaliação",
+            subtitle="Clique nas estrelas para avaliar (clique na mesma para limpar)",
+        )
+        stars_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=2,
+            valign=Gtk.Align.CENTER,
+        )
+        self._star_buttons = []
+        for idx in range(1, 6):
+            sbtn = Gtk.Button(
+                icon_name="non-starred-symbolic",
+                tooltip_text=f"{idx} {'estrela' if idx == 1 else 'estrelas'}",
+                valign=Gtk.Align.CENTER,
+            )
+            sbtn.add_css_class("flat")
+            sbtn.add_css_class("circular")
+            sbtn.add_css_class("rating-star-btn")
+            sbtn.connect("clicked", self._on_star_clicked, idx)
+            stars_box.append(sbtn)
+            self._star_buttons.append(sbtn)
+        self._sync_star_buttons()
+        rating_row.add_suffix(stars_box)
+        meta_group.add(rating_row)
+
         dur_row = Adw.ActionRow(title="Duração", subtitle=self._track.duration_str)
         dur_row.add_css_class("property")
         meta_group.add(dur_row)
@@ -268,9 +309,16 @@ class TrackInfoDialog(Adw.Dialog):
         plays_row.add_css_class("property")
         meta_group.add(plays_row)
 
+        skips_row = Adw.ActionRow(
+            title="Pulos (Skip Count)",
+            subtitle=_format_play_count(self._track.skip_count),
+        )
+        skips_row.add_css_class("property")
+        meta_group.add(skips_row)
+
         body.append(meta_group)
 
-        # Toggle to apply new cover to the whole album
+        # Cover & real file tag write options
         cover_opt_group = Adw.PreferencesGroup()
         self._apply_album_cover_row = Adw.SwitchRow(
             title="Aplicar capa a todo o álbum",
@@ -278,6 +326,14 @@ class TrackInfoDialog(Adw.Dialog):
             active=True,
         )
         cover_opt_group.add(self._apply_album_cover_row)
+
+        self._write_tags_row = Adw.SwitchRow(
+            title="Gravar alterações no arquivo de áudio",
+            subtitle="Atualiza as tags reais no disco (sem perda de qualidade)",
+            active=self._write_tags_default and bool(self._track.uri),
+            sensitive=bool(self._track.uri),
+        )
+        cover_opt_group.add(self._write_tags_row)
         body.append(cover_opt_group)
 
         clamp.set_child(body)
@@ -338,6 +394,119 @@ class TrackInfoDialog(Adw.Dialog):
         box.append(clear_btn)
 
         return box
+
+    def _build_options_page(self) -> Gtk.Widget:
+        """Build iTunes-style per-track playback options tab."""
+        scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            vexpand=True,
+        )
+        clamp = Adw.Clamp(
+            maximum_size=440,
+            margin_top=16,
+            margin_bottom=20,
+            margin_start=16,
+            margin_end=16,
+        )
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+
+        trim_group = Adw.PreferencesGroup(
+            title="Trecho de Reprodução",
+            description=(
+                "Defina um horário de início e/ou fim (formato M:SS) para pular "
+                "introduções longas ou silêncios finais."
+            ),
+        )
+
+        self._start_enable_row = Adw.SwitchRow(
+            title="Definir horário de início",
+            active=self._track.start_time > 0.0,
+        )
+        self._start_entry_row = Adw.EntryRow(
+            title="Iniciar em (M:SS)",
+            text=format_duration(self._track.start_time) if self._track.start_time > 0 else "0:00",
+            sensitive=self._track.start_time > 0.0,
+        )
+        self._start_enable_row.connect(
+            "notify::active",
+            lambda r, _p: self._start_entry_row.set_sensitive(bool(r.get_active())),
+        )
+        trim_group.add(self._start_enable_row)
+        trim_group.add(self._start_entry_row)
+
+        self._end_enable_row = Adw.SwitchRow(
+            title="Definir horário de fim",
+            active=self._track.end_time > 0.0,
+        )
+        default_end = (
+            format_duration(self._track.end_time)
+            if self._track.end_time > 0
+            else self._track.duration_str
+        )
+        self._end_entry_row = Adw.EntryRow(
+            title="Terminar em (M:SS)",
+            text=default_end,
+            sensitive=self._track.end_time > 0.0,
+        )
+        self._end_enable_row.connect(
+            "notify::active",
+            lambda r, _p: self._end_entry_row.set_sensitive(bool(r.get_active())),
+        )
+        trim_group.add(self._end_enable_row)
+        trim_group.add(self._end_entry_row)
+        body.append(trim_group)
+
+        behavior_group = Adw.PreferencesGroup(title="Comportamento na Reprodução")
+
+        self._remember_pos_row = Adw.SwitchRow(
+            title="Lembrar posição de reprodução",
+            subtitle="Retoma de onde você parou (ótimo para podcasts, shows e audiolivros)",
+            active=bool(self._track.remember_position),
+        )
+        behavior_group.add(self._remember_pos_row)
+
+        if self._track.saved_position > 1.0:
+            self._saved_pos_row = Adw.ActionRow(
+                title="Posição salva atualmente",
+                subtitle=format_duration(self._track.saved_position),
+            )
+            reset_pos_btn = Gtk.Button(label="Zerar", valign=Gtk.Align.CENTER)
+            reset_pos_btn.add_css_class("flat")
+            reset_pos_btn.connect("clicked", self._on_reset_saved_pos_clicked)
+            self._saved_pos_row.add_suffix(reset_pos_btn)
+            behavior_group.add(self._saved_pos_row)
+
+        self._skip_shuffle_row = Adw.SwitchRow(
+            title="Pular ao reproduzir no aleatório",
+            subtitle="Ignora esta faixa automaticamente quando o modo Aleatório estiver ativo",
+            active=bool(self._track.skip_when_shuffling),
+        )
+        behavior_group.add(self._skip_shuffle_row)
+        body.append(behavior_group)
+
+        clamp.set_child(body)
+        scroll.set_child(clamp)
+        return scroll
+
+    def _on_star_clicked(self, _btn: Gtk.Button, star_num: int) -> None:
+        self._rating_value = 0 if self._rating_value == star_num else star_num
+        self._sync_star_buttons()
+
+    def _sync_star_buttons(self) -> None:
+        for idx, btn in enumerate(self._star_buttons, start=1):
+            filled = idx <= self._rating_value
+            btn.set_icon_name("starred-symbolic" if filled else "non-starred-symbolic")
+            if filled:
+                btn.add_css_class("is-starred")
+            else:
+                btn.remove_css_class("is-starred")
+
+    def _on_reset_saved_pos_clicked(self, btn: Gtk.Button) -> None:
+        self._reset_saved_pos = True
+        btn.set_sensitive(False)
+        if hasattr(self, "_saved_pos_row"):
+            self._saved_pos_row.set_subtitle("Será zerada ao salvar")
 
     # ------------------------------------------------------------------
     # Cover preview & Cover History strip
@@ -493,6 +662,26 @@ class TrackInfoDialog(Adw.Dialog):
         raw_lyrics = self._lyrics_buffer.get_text(start_it, end_it, False)
         synced, plain = parse_lyrics_from_editor(raw_lyrics)
 
+        start_time = 0.0
+        if self._start_enable_row.get_active():
+            parsed_start = parse_duration_value(self._start_entry_row.get_text())
+            if parsed_start is not None:
+                start_time = float(max(0, parsed_start))
+
+        end_time = 0.0
+        if self._end_enable_row.get_active():
+            parsed_end = parse_duration_value(self._end_entry_row.get_text())
+            if parsed_end is not None and parsed_end > start_time:
+                end_time = float(parsed_end)
+
+        remember_pos = bool(self._remember_pos_row.get_active())
+        skip_shuf = bool(self._skip_shuffle_row.get_active())
+        write_to_file = bool(self._write_tags_row.get_active())
+
+        def _on_tags_written(ok: bool, msg: str) -> None:
+            if not ok and hasattr(self._parent, "show_toast"):
+                self._parent.show_toast(f"Aviso ao gravar tags: {msg}")  # type: ignore[attr-defined]
+
         self._library.update_track_metadata(
             track=self._track,
             title=title,
@@ -506,10 +695,18 @@ class TrackInfoDialog(Adw.Dialog):
             disc_number=disc_num,
             is_compilation=is_comp,
             content_rating=content_rating,
+            rating=self._rating_value,
+            start_time=start_time,
+            end_time=end_time,
+            remember_position=remember_pos,
+            skip_when_shuffling=skip_shuf,
+            reset_saved_position=self._reset_saved_pos,
             cover_path=self._cover_path,
             synced_lyrics=synced,
             plain_lyrics=plain,
             apply_cover_to_album=self._apply_album_cover_row.get_active(),
+            write_to_file=write_to_file,
+            on_tags_written=_on_tags_written,
         )
         if self._on_saved is not None:
             self._on_saved(self._track)

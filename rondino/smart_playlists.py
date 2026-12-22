@@ -24,7 +24,9 @@ SMART_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("genre", "Gênero", "text"),
     ("composer", "Compositor", "text"),
     ("year", "Ano", "number"),
+    ("rating", "Avaliação (0–5 estrelas)", "number"),
     ("play_count", "Reproduções", "number"),
+    ("skip_count", "Pulos (Skip Count)", "number"),
     ("duration", "Duração (segundos)", "duration"),
     ("added_order", "Data de Adição", "date"),
     ("is_favorite", "Favorita", "bool"),
@@ -72,8 +74,10 @@ OPERATORS_BY_TYPE: dict[str, tuple[tuple[str, str], ...]] = {
 
 SMART_SORT_MODES: tuple[tuple[str, str], ...] = (
     ("recent", "Adicionadas Recentemente"),
+    ("highest-rated", "Melhor Avaliadas"),
     ("most-played", "Mais Tocadas"),
     ("least-played", "Menos Tocadas"),
+    ("most-skipped", "Mais Puladas"),
     ("title-asc", "Título (A–Z)"),
     ("title-desc", "Título (Z–A)"),
     ("artist", "Artista"),
@@ -365,10 +369,14 @@ def _sort_tracks(tracks: list[Track], sort_by: str, seed_key: str = "") -> list[
         return out
     if sort_by == "recent":
         return sorted(tracks, key=lambda t: (-t.added_order, natural_sort_key(t.title)))
+    if sort_by == "highest-rated":
+        return sorted(tracks, key=lambda t: (-t.rating, -t.play_count, natural_sort_key(t.title)))
     if sort_by == "most-played":
         return sorted(tracks, key=lambda t: (-t.play_count, natural_sort_key(t.title)))
     if sort_by == "least-played":
         return sorted(tracks, key=lambda t: (t.play_count, natural_sort_key(t.title)))
+    if sort_by == "most-skipped":
+        return sorted(tracks, key=lambda t: (-t.skip_count, natural_sort_key(t.title)))
     if sort_by == "title-desc":
         return sorted(tracks, key=lambda t: natural_sort_key(t.title), reverse=True)
     if sort_by == "artist":

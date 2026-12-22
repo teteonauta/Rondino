@@ -171,8 +171,15 @@ class _RuleRowWidget(Gtk.ListBoxRow):
 
         if ftype == "number":
             is_year = field_id == "year"
-            lo, hi = (0, 2100) if is_year else (0, 999999)
-            default_a = date.today().year if is_year else 1
+            is_rating = field_id == "rating"
+            if is_year:
+                lo, hi, default_a = 0, 2100, date.today().year
+            elif is_rating:
+                lo, hi, default_a = 0, 5, 4
+            elif field_id == "skip_count":
+                lo, hi, default_a = 0, 999999, 0
+            else:
+                lo, hi, default_a = 0, 999999, 1
             num_a = parse_int_value(val_a)
             spin_a = Gtk.SpinButton(
                 adjustment=Gtk.Adjustment(
@@ -180,7 +187,7 @@ class _RuleRowWidget(Gtk.ListBoxRow):
                     lower=float(lo),
                     upper=float(hi),
                     step_increment=1.0,
-                    page_increment=10.0,
+                    page_increment=1.0 if is_rating else 10.0,
                 ),
                 numeric=True,
                 hexpand=True,
@@ -195,14 +202,19 @@ class _RuleRowWidget(Gtk.ListBoxRow):
                 self._value_box.append(and_lbl)
 
                 num_b = parse_int_value(val_b)
-                default_b = date.today().year if is_year else max(default_a + 5, 10)
+                if is_year:
+                    default_b = date.today().year
+                elif is_rating:
+                    default_b = 5
+                else:
+                    default_b = max(default_a + 5, 10)
                 spin_b = Gtk.SpinButton(
                     adjustment=Gtk.Adjustment(
                         value=float(num_b if num_b is not None else default_b),
                         lower=float(lo),
                         upper=float(hi),
                         step_increment=1.0,
-                        page_increment=10.0,
+                        page_increment=1.0 if is_rating else 10.0,
                     ),
                     numeric=True,
                     hexpand=True,

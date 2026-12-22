@@ -451,7 +451,71 @@ class SongsTable(Adw.BreakpointBin):
         box._RondinoPosHandler = 0  # type: ignore[attr-defined]
         box._RondinoCoverToken = 0  # type: ignore[attr-defined]
         self._attach_row_context_gesture(box, item)
+        self._attach_playlist_drag_reorder(box, item)
         item.set_child(box)
+
+    def _can_reorder_playlist(self) -> bool:
+        pl = self._context_playlist
+        return (
+            pl is not None
+            and not pl.is_favorites
+            and not pl.is_smart
+            and self._sort_mode is None
+            and not self._query
+        )
+
+    def _attach_playlist_drag_reorder(self, widget: Gtk.Widget, item: Gtk.ListItem) -> None:
+        drag_src = Gtk.DragSource.new()
+        drag_src.set_actions(Gdk.DragAction.MOVE)
+        drag_src.connect("prepare", self._on_pl_drag_prepare, item)
+        widget.add_controller(drag_src)
+
+        drop_tgt = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop_tgt.connect("enter", self._on_pl_drag_enter, widget)
+        drop_tgt.connect("leave", lambda _t, w=widget: w.remove_css_class("drop-highlight"))
+        drop_tgt.connect("drop", self._on_pl_drop, widget, item)
+        widget.add_controller(drop_tgt)
+
+    def _on_pl_drag_prepare(
+        self, _src: Gtk.DragSource, _x: float, _y: float, item: Gtk.ListItem
+    ) -> Gdk.ContentProvider | None:
+        if not self._can_reorder_playlist():
+            return None
+        pos = item.get_position()
+        if pos == Gtk.INVALID_LIST_POSITION:
+            return None
+        return Gdk.ContentProvider.new_for_value(f"rondino-pl-track:{pos}")
+
+    def _on_pl_drag_enter(
+        self, _target: Gtk.DropTarget, _x: float, _y: float, widget: Gtk.Widget
+    ) -> Gdk.DragAction:
+        if not self._can_reorder_playlist():
+            return Gdk.DragAction.NONE
+        widget.add_css_class("drop-highlight")
+        return Gdk.DragAction.MOVE
+
+    def _on_pl_drop(
+        self,
+        _target: Gtk.DropTarget,
+        value: str,
+        _x: float,
+        _y: float,
+        widget: Gtk.Widget,
+        item: Gtk.ListItem,
+    ) -> bool:
+        widget.remove_css_class("drop-highlight")
+        if not self._can_reorder_playlist():
+            return False
+        if not isinstance(value, str) or not value.startswith("rondino-pl-track:"):
+            return False
+        try:
+            src_pos = int(value.split(":", 1)[1])
+        except ValueError:
+            return False
+        dst_pos = item.get_position()
+        if dst_pos == Gtk.INVALID_LIST_POSITION or self._context_playlist is None:
+            return False
+        return self._library.reorder_playlist_track(self._context_playlist, src_pos, int(dst_pos))
 
     def _apply_cell_cover_async(
         self,

@@ -73,6 +73,10 @@ class TrackContextMenuController:
         add_pl_act.connect("activate", self._on_add_to_playlist)
         self._action_group.add_action(add_pl_act)
 
+        rate_act = Gio.SimpleAction.new("set-rating", GLib.VariantType.new("i"))
+        rate_act.connect("activate", self._on_set_rating)
+        self._action_group.add_action(rate_act)
+
     def _emit_toast(self, message: str) -> None:
         if self._on_toast is not None:
             self._on_toast(message)
@@ -93,6 +97,21 @@ class TrackContextMenuController:
         lib_sec = Gio.Menu()
         fav_label = "Remover dos Favoritos" if track.is_favorite else "Adicionar aos Favoritos"
         lib_sec.append(fav_label, f"{p}.toggle-favorite")
+
+        rating_sub = Gio.Menu()
+        for stars in range(5, 0, -1):
+            label = "★" * stars + "☆" * (5 - stars)
+            if track.rating == stars:
+                label = f"{label}  ✓"
+            r_item = Gio.MenuItem.new(label, f"{p}.set-rating")
+            r_item.set_action_and_target_value(
+                f"{p}.set-rating", GLib.Variant.new_int32(stars)
+            )
+            rating_sub.append_item(r_item)
+        clear_r = Gio.MenuItem.new("Sem avaliação", f"{p}.set-rating")
+        clear_r.set_action_and_target_value(f"{p}.set-rating", GLib.Variant.new_int32(0))
+        rating_sub.append_item(clear_r)
+        lib_sec.append_submenu("Avaliação", rating_sub)
 
         pl_submenu = Gio.Menu()
         new_sec = Gio.Menu()
@@ -181,15 +200,28 @@ class TrackContextMenuController:
         if self._track is not None and self._track.artist and self._on_navigate_artist is not None:
             self._on_navigate_artist(self._track.artist)
 
+    def _on_set_rating(self, _act: Gio.SimpleAction, param: GLib.Variant) -> None:
+        if self._track is None:
+            return
+        stars = int(param.get_int32())
+        self._library.set_track_rating(self._track, stars)
+        if stars > 0:
+            self._emit_toast(f'"{self._track.title}" avaliada com {"★" * stars}')
+        else:
+            self._emit_toast(f'Avaliação removida de "{self._track.title}"')
+
     def _on_show_info(self, *_a: object) -> None:
         if self._track is None:
             return
         root = self._owner.get_root()
         if isinstance(root, Gtk.Window):
+            prefs = getattr(root, "_prefs", None)
+            write_default = bool(getattr(prefs, "write_tags_to_files", True)) if prefs is not None else True
             dlg = TrackInfoDialog(
                 parent=root,
                 track=self._track,
                 library=self._library,
                 on_saved=lambda t: self._emit_toast(f'"{t.title}" atualizada'),
+                write_tags_default=write_default,
             )
             dlg.present(root)

@@ -24,7 +24,7 @@ from rondino.scanner import get_music_directory
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LIBRARY_ORDER: list[str] = ["recent", "artists", "albums", "songs", "genres"]
+DEFAULT_LIBRARY_ORDER: list[str] = ["recent", "artists", "albums", "songs", "genres", "composers"]
 ZOOM_LEVELS: tuple[str, ...] = ("small", "medium", "large")
 ZOOM_LABELS: dict[str, str] = {
     "small": "Pequeno",
@@ -51,6 +51,7 @@ PLAYLIST_SORT_MODES: tuple[str, ...] = (
     "recent",
 )
 GENRES_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "tracks-desc")
+COMPOSERS_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "tracks-desc")
 STARTUP_VIEW_OPTIONS: tuple[tuple[str, str], ...] = (
     ("home", "Início"),
     ("recent", "Adicionadas Recentemente"),
@@ -58,6 +59,7 @@ STARTUP_VIEW_OPTIONS: tuple[tuple[str, str], ...] = (
     ("songs", "Músicas"),
     ("artists", "Artistas"),
     ("genres", "Gêneros"),
+    ("composers", "Compositores"),
     ("all-playlists", "Todas as Playlists"),
 )
 STARTUP_VIEW_IDS: tuple[str, ...] = tuple(vid for vid, _lbl in STARTUP_VIEW_OPTIONS)
@@ -78,8 +80,10 @@ class PreferencesStore:
             "songs_sort": "title-asc",
             "playlist_sort": "playlist-order",
             "genres_sort": "name-asc",
+            "composers_sort": "name-asc",
             "music_folders": [str(get_music_directory())],
             "show_track_covers": True,
+            "write_tags_to_files": True,
             "startup_view": "recent",
             "background_playback": False,
             "gapless_playback": True,
@@ -138,6 +142,9 @@ class PreferencesStore:
                 genres_sort = raw.get("genres_sort")
                 if genres_sort in GENRES_SORT_MODES:
                     self._data["genres_sort"] = genres_sort
+                composers_sort = raw.get("composers_sort")
+                if composers_sort in COMPOSERS_SORT_MODES:
+                    self._data["composers_sort"] = composers_sort
                 if "music_folders" in raw and isinstance(raw["music_folders"], list):
                     folders: list[str] = []
                     seen: set[str] = set()
@@ -150,6 +157,8 @@ class PreferencesStore:
                     self._data["music_folders"] = folders
                 if isinstance(raw.get("show_track_covers"), bool):
                     self._data["show_track_covers"] = raw["show_track_covers"]
+                if isinstance(raw.get("write_tags_to_files"), bool):
+                    self._data["write_tags_to_files"] = raw["write_tags_to_files"]
                 startup = raw.get("startup_view")
                 if startup in STARTUP_VIEW_IDS:
                     self._data["startup_view"] = startup
@@ -283,6 +292,27 @@ class PreferencesStore:
     def genres_sort(self, mode: str) -> None:
         if mode in GENRES_SORT_MODES:
             self._data["genres_sort"] = mode
+            self._save()
+
+    @property
+    def composers_sort(self) -> str:
+        return str(self._data.get("composers_sort", "name-asc"))
+
+    @composers_sort.setter
+    def composers_sort(self, mode: str) -> None:
+        if mode in COMPOSERS_SORT_MODES:
+            self._data["composers_sort"] = mode
+            self._save()
+
+    @property
+    def write_tags_to_files(self) -> bool:
+        return bool(self._data.get("write_tags_to_files", True))
+
+    @write_tags_to_files.setter
+    def write_tags_to_files(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("write_tags_to_files") != flag:
+            self._data["write_tags_to_files"] = flag
             self._save()
 
     @property

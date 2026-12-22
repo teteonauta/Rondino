@@ -869,3 +869,44 @@ scale.crossfade-scale slider {
     min-height: 14px;
     margin: -5px;
 }
+
+/* ==========================================================================
+ * Library Organization: Playlist Folders, Star Ratings & Drag Reordering
+ * ========================================================================== */
+
+list.navigation-sidebar row.sidebar-folder-child {
+    padding-left: 24px;
+}
+
+button.sidebar-section-action {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 2px;
+    opacity: 0.65;
+}
+
+button.sidebar-section-action:hover {
+    opacity: 1.0;
+}
+
+button.rating-star-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 3px;
+    opacity: 0.55;
+    transition: opacity 110ms ease, color 110ms ease;
+}
+
+button.rating-star-btn:hover {
+    opacity: 0.92;
+}
+
+button.rating-star-btn.is-starred {
+    opacity: 1.0;
+    color: #f5a623;
+}
+
+.drop-highlight {
+    box-shadow: inset 0 2px 0 0 @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.10);
+}

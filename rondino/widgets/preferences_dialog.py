@@ -58,6 +58,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         on_folders_changed,
         on_show_track_covers_changed=None,
         player: PlayerController | None = None,
+        on_open_maintenance=None,
     ) -> None:
         super().__init__(
             title="Configurações",
@@ -69,6 +70,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._player = player
         self._on_folders_changed = on_folders_changed
         self._on_show_track_covers_changed = on_show_track_covers_changed
+        self._on_open_maintenance = on_open_maintenance
         self._rows: list[Gtk.Widget] = []
         self._syncing_eq_ui: bool = False
         self._syncing_sleep_ui: bool = False
@@ -152,6 +154,31 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._show_covers_row.connect("notify::active", self._on_show_covers_toggled)
         appearance_group.add(self._show_covers_row)
         page.add(appearance_group)
+
+        # --- Tags & Library Maintenance group ---
+        tags_group = Adw.PreferencesGroup(title="Metadados e Manutenção")
+        self._write_tags_row = Adw.SwitchRow(
+            title="Gravar edições nos arquivos de áudio",
+            subtitle="Salva título, capa, letra e tags diretamente no .mp3/.flac/.m4a ao editar",
+            active=self._prefs.write_tags_to_files,
+        )
+        self._write_tags_row.connect(
+            "notify::active",
+            lambda r, _p: setattr(self._prefs, "write_tags_to_files", bool(r.get_active())),
+        )
+        tags_group.add(self._write_tags_row)
+
+        if self._on_open_maintenance is not None:
+            maint_row = Adw.ActionRow(
+                title="Manutenção da Biblioteca",
+                subtitle="Encontrar músicas duplicadas e limpar arquivos faltando",
+                activatable=True,
+            )
+            maint_row.add_prefix(Gtk.Image.new_from_icon_name("edit-find-replace-symbolic"))
+            maint_row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            maint_row.connect("activated", self._on_maintenance_clicked)
+            tags_group.add(maint_row)
+        page.add(tags_group)
 
         # --- Background playback group ---
         bg_group = Adw.PreferencesGroup(title="Segundo Plano")
@@ -616,6 +643,12 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _on_background_playback_toggled(self, row: Adw.SwitchRow, _pspec: object) -> None:
         self._prefs.background_playback = bool(row.get_active())
+
+    def _on_maintenance_clicked(self, _row: Adw.ActionRow) -> None:
+        cb = self._on_open_maintenance
+        self.close()
+        if cb is not None:
+            cb()
 
     def _rebuild_folder_rows(self) -> None:
         for row in self._rows:

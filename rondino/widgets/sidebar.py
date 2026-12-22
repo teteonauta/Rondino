@@ -1,4 +1,4 @@
-"""Navigation sidebar with reorderable 'Biblioteca' section and playlist context menus."""
+"""Navigation sidebar with reorderable 'Biblioteca', Playlist Folders, and context menus."""
 
 from __future__ import annotations
 
@@ -7,13 +7,14 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
 gi.require_version("GObject", "2.0")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gdk, Gio, GObject, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from rondino.library import LibraryManager
-from rondino.models import Playlist
+from rondino.models import Playlist, PlaylistFolder
 from rondino.preferences import DEFAULT_LIBRARY_ORDER
 from rondino.widgets.context_menu import popup_context_menu
 
@@ -23,6 +24,7 @@ LIBRARY_ITEMS_META: dict[str, tuple[str, str]] = {
     "albums": ("Álbuns", "media-optical-symbolic"),
     "songs": ("Músicas", "audio-x-generic-symbolic"),
     "genres": ("Gêneros", "rondino-genre-symbolic"),
+    "composers": ("Compositores", "document-edit-symbolic"),
 }
 
 
@@ -37,12 +39,20 @@ class _SidebarRow(Gtk.ListBoxRow):
         payload: str = "",
         count_text: str = "",
         is_library_item: bool = False,
+        is_folder_child: bool = False,
+        draggable_playlist_id: str = "",
+        drop_folder_target: str | None = None,
         on_drop_reorder=None,
+        on_drop_playlist_to_folder=None,
     ) -> None:
         super().__init__()
         self.view_id = view_id
         self.payload = payload
         self.is_library_item = is_library_item
+        self.is_folder_child = is_folder_child
+
+        if is_folder_child:
+            self.add_css_class("sidebar-folder-child")
 
         box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
@@ -70,7 +80,6 @@ class _SidebarRow(Gtk.ListBoxRow):
         box.append(self._count_label)
 
         if is_library_item:
-            # Direct Drag & Drop support for Biblioteca items
             drag_source = Gtk.DragSource.new()
             drag_source.set_actions(Gdk.DragAction.MOVE)
             drag_source.connect(
@@ -82,8 +91,31 @@ class _SidebarRow(Gtk.ListBoxRow):
             drop_target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
             drop_target.connect("enter", self._on_drag_enter)
             drop_target.connect("leave", self._on_drag_leave)
-            drop_target.connect("drop", self._on_drop, on_drop_reorder)
+            drop_target.connect("drop", self._on_drop_lib, on_drop_reorder)
             self.add_controller(drop_target)
+
+        if draggable_playlist_id:
+            pl_drag = Gtk.DragSource.new()
+            pl_drag.set_actions(Gdk.DragAction.MOVE)
+            pl_drag.connect(
+                "prepare",
+                lambda _src, _x, _y, pid=draggable_playlist_id: Gdk.ContentProvider.new_for_value(
+                    f"rondino-pl-folder:{pid}"
+                ),
+            )
+            self.add_controller(pl_drag)
+
+        if drop_folder_target is not None and on_drop_playlist_to_folder is not None:
+            f_drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+            f_drop.connect("enter", self._on_drag_enter)
+            f_drop.connect("leave", self._on_drag_leave)
+            f_drop.connect(
+                "drop",
+                self._on_drop_pl_to_folder,
+                drop_folder_target,
+                on_drop_playlist_to_folder,
+            )
+            self.add_controller(f_drop)
 
         self.set_child(box)
 
@@ -94,13 +126,29 @@ class _SidebarRow(Gtk.ListBoxRow):
     def _on_drag_leave(self, _target: Gtk.DropTarget) -> None:
         self.remove_css_class("drop-highlight")
 
-    def _on_drop(self, _target: Gtk.DropTarget, value: str, _x: float, _y: float, callback) -> bool:
+    def _on_drop_lib(self, _target: Gtk.DropTarget, value: str, _x: float, _y: float, callback) -> bool:
         self.remove_css_class("drop-highlight")
         if isinstance(value, str) and value.startswith("rondino-lib:") and callback is not None:
             source_id = value.split(":", 1)[1]
             if source_id != self.view_id:
                 callback(source_id, self.view_id)
                 return True
+        return False
+
+    def _on_drop_pl_to_folder(
+        self,
+        _target: Gtk.DropTarget,
+        value: str,
+        _x: float,
+        _y: float,
+        target_folder_id: str,
+        callback,
+    ) -> bool:
+        self.remove_css_class("drop-highlight")
+        if isinstance(value, str) and value.startswith("rondino-pl-folder:"):
+            pid = value.split(":", 1)[1]
+            callback(pid, target_folder_id)
+            return True
         return False
 
     def set_title(self, text: str) -> None:
@@ -111,8 +159,82 @@ class _SidebarRow(Gtk.ListBoxRow):
         self._count_label.set_visible(count > 0)
 
 
+class _FolderRow(Gtk.ListBoxRow):
+    """Expandable/collapsible Playlist Folder row supporting drag-and-drop."""
+
+    def __init__(
+        self,
+        folder: PlaylistFolder,
+        playlist_count: int,
+        on_toggle,
+        on_drop_playlist,
+    ) -> None:
+        super().__init__(selectable=False, activatable=True)
+        self.folder = folder
+        self.folder_id = folder.folder_id
+
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            margin_top=2,
+            margin_bottom=2,
+        )
+
+        self._chevron = Gtk.Image.new_from_icon_name(
+            "pan-down-symbolic" if folder.expanded else "pan-end-symbolic"
+        )
+        self._chevron.set_pixel_size(12)
+        self._chevron.add_css_class("dim-label")
+        box.append(self._chevron)
+
+        icon = Gtk.Image.new_from_icon_name("folder-symbolic")
+        icon.set_pixel_size(16)
+        box.append(icon)
+
+        self._title_lbl = Gtk.Label(
+            label=folder.name,
+            xalign=0.0,
+            hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END,
+        )
+        box.append(self._title_lbl)
+
+        self._count_lbl = Gtk.Label(
+            label=str(playlist_count) if playlist_count > 0 else "",
+            xalign=1.0,
+        )
+        self._count_lbl.add_css_class("caption")
+        self._count_lbl.add_css_class("dim-label")
+        self._count_lbl.add_css_class("numeric")
+        self._count_lbl.set_visible(playlist_count > 0)
+        box.append(self._count_lbl)
+
+        click = Gtk.GestureClick.new()
+        click.set_button(Gdk.BUTTON_PRIMARY)
+        click.connect("released", lambda _g, _n, _x, _y: on_toggle(self.folder))
+        self.add_controller(click)
+
+        drop_tgt = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop_tgt.connect("enter", lambda _t, _x, _y: (self.add_css_class("drop-highlight"), Gdk.DragAction.MOVE)[1])
+        drop_tgt.connect("leave", lambda _t: self.remove_css_class("drop-highlight"))
+        drop_tgt.connect("drop", self._on_drop, on_drop_playlist)
+        self.add_controller(drop_tgt)
+
+        self.set_child(box)
+
+    def _on_drop(
+        self, _target: Gtk.DropTarget, value: str, _x: float, _y: float, callback
+    ) -> bool:
+        self.remove_css_class("drop-highlight")
+        if isinstance(value, str) and value.startswith("rondino-pl-folder:"):
+            pid = value.split(":", 1)[1]
+            callback(pid, self.folder_id)
+            return True
+        return False
+
+
 class RondinoSidebar(Adw.Bin):
-    """Sidebar split into reorderable 'Biblioteca' and 'Playlists' sections."""
+    """Sidebar split into reorderable 'Biblioteca' and 'Playlists' (with Folders)."""
 
     __gsignals__ = {
         "navigation-selected": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
@@ -120,6 +242,9 @@ class RondinoSidebar(Adw.Bin):
         "edit-playlist-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "delete-playlist-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "library-order-changed": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "create-folder-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "rename-folder-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "delete-folder-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
     def __init__(
@@ -135,10 +260,13 @@ class RondinoSidebar(Adw.Bin):
             else list(DEFAULT_LIBRARY_ORDER)
         )
         self._rows_by_key: dict[tuple[str, str], _SidebarRow] = {}
+        self._playlist_section_rows: list[Gtk.ListBoxRow] = []
         self._context_playlist_id: str = ""
         self._context_library_id: str = ""
+        self._context_folder_id: str = ""
+        self._rebuilding_playlists: bool = False
 
-        # Actions for right-click menus (playlists + library reordering)
+        # Actions for right-click menus (playlists, folders, library reordering)
         self._pl_actions = Gio.SimpleActionGroup()
         play_act = Gio.SimpleAction.new("play", None)
         play_act.connect("activate", lambda *_a: self._emit_pl_context("play-playlist-requested"))
@@ -151,6 +279,38 @@ class RondinoSidebar(Adw.Bin):
         del_act = Gio.SimpleAction.new("delete", None)
         del_act.connect("activate", lambda *_a: self._emit_pl_context("delete-playlist-requested"))
         self._pl_actions.add_action(del_act)
+
+        move_folder_act = Gio.SimpleAction.new("move-to-folder", GLib.VariantType.new("s"))
+        move_folder_act.connect("activate", self._on_ctx_move_playlist_to_folder)
+        self._pl_actions.add_action(move_folder_act)
+
+        new_folder_for_pl = Gio.SimpleAction.new("new-folder-for-playlist", None)
+        new_folder_for_pl.connect(
+            "activate",
+            lambda *_a: self.emit("create-folder-requested", self._context_playlist_id),
+        )
+        self._pl_actions.add_action(new_folder_for_pl)
+
+        self._folder_actions = Gio.SimpleActionGroup()
+        ren_f_act = Gio.SimpleAction.new("rename", None)
+        ren_f_act.connect(
+            "activate",
+            lambda *_a: self._context_folder_id
+            and self.emit("rename-folder-requested", self._context_folder_id),
+        )
+        self._folder_actions.add_action(ren_f_act)
+
+        del_f_act = Gio.SimpleAction.new("delete", None)
+        del_f_act.connect(
+            "activate",
+            lambda *_a: self._context_folder_id
+            and self.emit("delete-folder-requested", self._context_folder_id),
+        )
+        self._folder_actions.add_action(del_f_act)
+
+        new_f_act = Gio.SimpleAction.new("create", None)
+        new_f_act.connect("activate", lambda *_a: self.emit("create-folder-requested", ""))
+        self._folder_actions.add_action(new_f_act)
 
         self._lib_actions = Gio.SimpleActionGroup()
         up_act = Gio.SimpleAction.new("move-up", None)
@@ -186,7 +346,7 @@ class RondinoSidebar(Adw.Bin):
         right_click.connect("pressed", self._on_right_click)
         self._listbox.add_controller(right_click)
 
-        # --- Top primary tab: Início (Apple Music macOS–style) ---
+        # --- Top primary tab: Início ---
         self._add_nav_row("home", "Início", "go-home-symbolic")
 
         # --- Section: Biblioteca (reorderable via drag-and-drop) ---
@@ -194,27 +354,46 @@ class RondinoSidebar(Adw.Bin):
         for view_id in self._library_order:
             self._insert_library_row(view_id)
 
-        # --- Section: Playlists ---
-        self._pl_header_row = self._add_section_header("Playlists")
-        self._add_nav_row("all-playlists", "Todas as Playlists", "view-list-symbolic")
+        # --- Section: Playlists (with Folders) ---
+        self._pl_header_row = self._add_section_header("Playlists", with_add_folder=True)
+        self._add_nav_row(
+            "all-playlists",
+            "Todas as Playlists",
+            "view-list-symbolic",
+            drop_folder_target="",
+        )
 
-        for playlist in library.playlists:
-            self._append_playlist_row(playlist)
+        self._rebuild_playlist_rows()
 
         library.connect("playlist-added", self._on_playlist_added)
         library.connect("playlist-updated", self._on_playlist_updated)
         library.connect("playlist-removed", self._on_playlist_removed)
+        library.connect("folders-changed", lambda *_a: self._rebuild_playlist_rows())
 
-    def _add_section_header(self, title: str) -> Gtk.ListBoxRow:
+    def _add_section_header(self, title: str, with_add_folder: bool = False) -> Gtk.ListBoxRow:
         row = Gtk.ListBoxRow(selectable=False, activatable=False)
         row.add_css_class("sidebar-section-row")
 
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         label = Gtk.Label(label=title, xalign=0.0, hexpand=True, valign=Gtk.Align.CENTER)
         label.add_css_class("caption-heading")
         label.add_css_class("dim-label")
         label.add_css_class("sidebar-section-label")
-        row.set_child(label)
+        box.append(label)
 
+        if with_add_folder:
+            add_btn = Gtk.Button(
+                icon_name="folder-new-symbolic",
+                tooltip_text="Nova Pasta de Playlists",
+                valign=Gtk.Align.CENTER,
+            )
+            add_btn.add_css_class("flat")
+            add_btn.add_css_class("circular")
+            add_btn.add_css_class("sidebar-section-action")
+            add_btn.connect("clicked", lambda _b: self.emit("create-folder-requested", ""))
+            box.append(add_btn)
+
+        row.set_child(box)
         self._listbox.append(row)
         return row
 
@@ -241,6 +420,9 @@ class RondinoSidebar(Adw.Bin):
         icon_name: str,
         payload: str = "",
         count_text: str = "",
+        is_folder_child: bool = False,
+        draggable_playlist_id: str = "",
+        drop_folder_target: str | None = None,
     ) -> _SidebarRow:
         row = _SidebarRow(
             view_id=view_id,
@@ -248,12 +430,16 @@ class RondinoSidebar(Adw.Bin):
             icon_name=icon_name,
             payload=payload,
             count_text=count_text,
+            is_folder_child=is_folder_child,
+            draggable_playlist_id=draggable_playlist_id,
+            drop_folder_target=drop_folder_target,
+            on_drop_playlist_to_folder=self._on_drop_playlist_to_folder,
         )
         self._rows_by_key[(view_id, payload)] = row
         self._listbox.append(row)
         return row
 
-    def _append_playlist_row(self, playlist: Playlist) -> _SidebarRow:
+    def _create_playlist_row(self, playlist: Playlist, *, is_folder_child: bool = False) -> _SidebarRow:
         if playlist.is_favorites:
             icon_name = "starred-symbolic"
         elif playlist.is_smart:
@@ -267,9 +453,91 @@ class RondinoSidebar(Adw.Bin):
             icon_name=icon_name,
             payload=playlist.playlist_id,
             count_text=count_text,
+            is_folder_child=is_folder_child,
+            draggable_playlist_id="" if playlist.is_favorites else playlist.playlist_id,
+            drop_folder_target=None if is_folder_child else "",
         )
 
+    def _rebuild_playlist_rows(self, select_playlist_id: str = "") -> None:
+        """Render Favorites, expandable Playlist Folders with nested children, and root playlists."""
+        selected = self._listbox.get_selected_row()
+        selected_key = (
+            (selected.view_id, selected.payload) if isinstance(selected, _SidebarRow) else None
+        )
+        if select_playlist_id:
+            selected_key = ("playlist", select_playlist_id)
+
+        self._rebuilding_playlists = True
+        try:
+            for row in self._playlist_section_rows:
+                if isinstance(row, _SidebarRow):
+                    self._rows_by_key.pop((row.view_id, row.payload), None)
+                self._listbox.remove(row)
+            self._playlist_section_rows.clear()
+
+            # 1. Favoritas always pinned first
+            fav = self._library.favorites_playlist
+            if fav is not None:
+                self._playlist_section_rows.append(self._create_playlist_row(fav))
+
+            # 2. Playlist Folders and their member playlists
+            by_folder: dict[str, list[Playlist]] = {}
+            root_playlists: list[Playlist] = []
+            for pl in self._library.playlists:
+                if pl.is_favorites:
+                    continue
+                if pl.folder_id and self._library.get_folder(pl.folder_id) is not None:
+                    by_folder.setdefault(pl.folder_id, []).append(pl)
+                else:
+                    root_playlists.append(pl)
+
+            for folder in self._library.folders:
+                members = by_folder.get(folder.folder_id, [])
+                frow = _FolderRow(
+                    folder=folder,
+                    playlist_count=len(members),
+                    on_toggle=self._on_toggle_folder,
+                    on_drop_playlist=self._on_drop_playlist_to_folder,
+                )
+                self._listbox.append(frow)
+                self._playlist_section_rows.append(frow)
+
+                if folder.expanded:
+                    for pl in members:
+                        prow = self._create_playlist_row(pl, is_folder_child=True)
+                        self._playlist_section_rows.append(prow)
+
+            # 3. Root (ungrouped) playlists
+            for pl in root_playlists:
+                prow = self._create_playlist_row(pl, is_folder_child=False)
+                self._playlist_section_rows.append(prow)
+
+            if selected_key is not None and selected_key in self._rows_by_key:
+                self._listbox.select_row(self._rows_by_key[selected_key])
+        finally:
+            self._rebuilding_playlists = False
+
+    def _on_toggle_folder(self, folder: PlaylistFolder) -> None:
+        self._library.set_folder_expanded(folder, not folder.expanded)
+        self._rebuild_playlist_rows()
+
+    def _on_drop_playlist_to_folder(self, playlist_id: str, target_folder_id: str) -> None:
+        pl = self._library.get_playlist(playlist_id)
+        if pl is not None and not pl.is_favorites:
+            if target_folder_id:
+                folder = self._library.get_folder(target_folder_id)
+                if folder is not None and not folder.expanded:
+                    self._library.set_folder_expanded(folder, True)
+            self._library.move_playlist_to_folder(pl, target_folder_id)
+
     def select_item(self, view_id: str, payload: str = "") -> None:
+        if view_id == "playlist" and payload:
+            pl = self._library.get_playlist(payload)
+            if pl is not None and pl.folder_id:
+                folder = self._library.get_folder(pl.folder_id)
+                if folder is not None and not folder.expanded:
+                    self._library.set_folder_expanded(folder, True)
+                    self._rebuild_playlist_rows()
         row = self._rows_by_key.get((view_id, payload))
         if row is not None:
             self._listbox.select_row(row)
@@ -310,7 +578,6 @@ class RondinoSidebar(Adw.Bin):
             (selected.view_id, selected.payload) if isinstance(selected, _SidebarRow) else None
         )
 
-        # Remove current library rows and re-insert right after the 'Biblioteca' header
         for view_id in self._library_order:
             row = self._rows_by_key.pop((view_id, ""), None)
             if row is not None:
@@ -331,8 +598,10 @@ class RondinoSidebar(Adw.Bin):
     # ------------------------------------------------------------------
 
     def _on_playlist_added(self, _lib: LibraryManager, playlist: Playlist) -> None:
-        row = self._append_playlist_row(playlist)
-        self._listbox.select_row(row)
+        self._rebuild_playlist_rows(select_playlist_id=playlist.playlist_id)
+        row = self._rows_by_key.get(("playlist", playlist.playlist_id))
+        if row is not None:
+            self.emit("navigation-selected", "playlist", playlist.playlist_id)
 
     def _on_playlist_updated(self, _lib: LibraryManager, playlist: Playlist) -> None:
         row = self._rows_by_key.get(("playlist", playlist.playlist_id))
@@ -341,21 +610,49 @@ class RondinoSidebar(Adw.Bin):
             row.set_count(len(playlist.tracks))
 
     def _on_playlist_removed(self, _lib: LibraryManager, playlist_id: str) -> None:
-        row = self._rows_by_key.pop(("playlist", playlist_id), None)
-        if row is not None:
-            was_selected = self._listbox.get_selected_row() is row
-            self._listbox.remove(row)
-            if was_selected:
-                self.select_item("all-playlists")
+        selected = self._listbox.get_selected_row()
+        was_selected = (
+            isinstance(selected, _SidebarRow)
+            and selected.view_id == "playlist"
+            and selected.payload == playlist_id
+        )
+        self._rebuild_playlist_rows()
+        if was_selected:
+            self.select_item("all-playlists")
 
     # ------------------------------------------------------------------
-    # Right-click context menus (Playlists & Biblioteca)
+    # Right-click context menus (Playlists, Folders & Biblioteca)
     # ------------------------------------------------------------------
+
+    def _on_ctx_move_playlist_to_folder(
+        self, _act: Gio.SimpleAction, param: GLib.Variant
+    ) -> None:
+        if not self._context_playlist_id:
+            return
+        self._on_drop_playlist_to_folder(self._context_playlist_id, param.get_string())
 
     def _on_right_click(
         self, _gesture: Gtk.GestureClick, _n_press: int, x: float, y: float
     ) -> None:
         row = self._listbox.get_row_at_y(int(y))
+        if isinstance(row, _FolderRow):
+            self._context_folder_id = row.folder_id
+            menu = Gio.Menu()
+            sec = Gio.Menu()
+            sec.append("Renomear Pasta…", "sidebar-folder.rename")
+            menu.append_section(None, sec)
+            danger = Gio.Menu()
+            danger.append("Excluir Pasta", "sidebar-folder.delete")
+            menu.append_section(None, danger)
+            self._popup_at(menu, x, y)
+            return
+
+        if row is self._pl_header_row:
+            menu = Gio.Menu()
+            menu.append("Nova Pasta de Playlists…", "sidebar-folder.create")
+            self._popup_at(menu, x, y)
+            return
+
         if not isinstance(row, _SidebarRow):
             return
 
@@ -393,6 +690,33 @@ class RondinoSidebar(Adw.Bin):
                 menu.append_section(None, main_section)
 
             if not playlist.is_favorites:
+                folder_sub = Gio.Menu()
+                new_f_sec = Gio.Menu()
+                new_f_sec.append("Nova Pasta…", "sidebar-pl.new-folder-for-playlist")
+                folder_sub.append_section(None, new_f_sec)
+
+                targets_sec = Gio.Menu()
+                if playlist.folder_id:
+                    root_item = Gio.MenuItem.new("Sem pasta (Raiz)", "sidebar-pl.move-to-folder")
+                    root_item.set_action_and_target_value(
+                        "sidebar-pl.move-to-folder", GLib.Variant.new_string("")
+                    )
+                    targets_sec.append_item(root_item)
+                for folder in self._library.folders:
+                    if folder.folder_id == playlist.folder_id:
+                        continue
+                    f_item = Gio.MenuItem.new(folder.name, "sidebar-pl.move-to-folder")
+                    f_item.set_action_and_target_value(
+                        "sidebar-pl.move-to-folder", GLib.Variant.new_string(folder.folder_id)
+                    )
+                    targets_sec.append_item(f_item)
+                if targets_sec.get_n_items() > 0:
+                    folder_sub.append_section(None, targets_sec)
+
+                org_sec = Gio.Menu()
+                org_sec.append_submenu("Mover para Pasta", folder_sub)
+                menu.append_section(None, org_sec)
+
                 danger_section = Gio.Menu()
                 danger_section.append("Excluir Playlist", "sidebar-pl.delete")
                 menu.append_section(None, danger_section)
@@ -408,6 +732,7 @@ class RondinoSidebar(Adw.Bin):
             menu_model=menu,
             action_groups={
                 "sidebar-pl": self._pl_actions,
+                "sidebar-folder": self._folder_actions,
                 "sidebar-lib": self._lib_actions,
             },
         )
@@ -417,5 +742,7 @@ class RondinoSidebar(Adw.Bin):
             self.emit(signal_name, self._context_playlist_id)
 
     def _on_row_selected(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
+        if self._rebuilding_playlists:
+            return
         if isinstance(row, _SidebarRow):
             self.emit("navigation-selected", row.view_id, row.payload)

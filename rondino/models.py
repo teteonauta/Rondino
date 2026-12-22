@@ -76,7 +76,14 @@ class Track(GObject.Object):
     added_order = GObject.Property(type=int, default=0)
     is_favorite = GObject.Property(type=bool, default=False)
     play_count = GObject.Property(type=int, default=0)
+    skip_count = GObject.Property(type=int, default=0)
+    rating = GObject.Property(type=int, default=0)  # 0..5 stars
     last_played_at = GObject.Property(type=int, default=0)
+    start_time = GObject.Property(type=float, default=0.0)  # seconds (0 = beginning)
+    end_time = GObject.Property(type=float, default=0.0)  # seconds (0 = full duration)
+    remember_position = GObject.Property(type=bool, default=False)
+    saved_position = GObject.Property(type=float, default=0.0)
+    skip_when_shuffling = GObject.Property(type=bool, default=False)
     content_rating = GObject.Property(type=object, default=None)  # "explicit" | "clean" | None
 
     def __init__(
@@ -100,7 +107,14 @@ class Track(GObject.Object):
         added_order: int = 0,
         is_favorite: bool = False,
         play_count: int = 0,
+        skip_count: int = 0,
+        rating: int = 0,
         last_played_at: int = 0,
+        start_time: float = 0.0,
+        end_time: float = 0.0,
+        remember_position: bool = False,
+        saved_position: float = 0.0,
+        skip_when_shuffling: bool = False,
         content_rating: str | None = None,
         synced_lyrics: list[tuple[float, str]] | None = None,
         plain_lyrics: str = "",
@@ -126,7 +140,14 @@ class Track(GObject.Object):
             added_order=added_order,
             is_favorite=is_favorite,
             play_count=max(0, play_count),
+            skip_count=max(0, skip_count),
+            rating=max(0, min(5, int(rating))),
             last_played_at=max(0, last_played_at),
+            start_time=max(0.0, float(start_time)),
+            end_time=max(0.0, float(end_time)),
+            remember_position=bool(remember_position),
+            saved_position=max(0.0, float(saved_position)),
+            skip_when_shuffling=bool(skip_when_shuffling),
             content_rating=normalized_rating,
         )
         self.synced_lyrics: list[tuple[float, str]] = list(synced_lyrics) if synced_lyrics else []
@@ -219,6 +240,26 @@ class Album(GObject.Object):
         ]
 
 
+class PlaylistFolder(GObject.Object):
+    """Represents a user-created folder for grouping playlists in the sidebar."""
+
+    folder_id = GObject.Property(type=str, default="")
+    name = GObject.Property(type=str, default="")
+    expanded = GObject.Property(type=bool, default=True)
+
+    def __init__(
+        self,
+        folder_id: str,
+        name: str,
+        expanded: bool = True,
+    ) -> None:
+        super().__init__(
+            folder_id=folder_id,
+            name=name,
+            expanded=bool(expanded),
+        )
+
+
 class Playlist(GObject.Object):
     """Represents a user playlist, Smart Playlist, or the dynamic Favorites playlist."""
 
@@ -227,6 +268,7 @@ class Playlist(GObject.Object):
     description = GObject.Property(type=str, default="")
     cover_id = GObject.Property(type=str, default="")
     cover_path = GObject.Property(type=str, default="")
+    folder_id = GObject.Property(type=str, default="")
     is_favorites = GObject.Property(type=bool, default=False)
     is_smart = GObject.Property(type=bool, default=False)
 
@@ -237,6 +279,7 @@ class Playlist(GObject.Object):
         description: str = "",
         cover_id: str = "",
         cover_path: str = "",
+        folder_id: str = "",
         is_favorites: bool = False,
         is_smart: bool = False,
         smart_spec: object | None = None,
@@ -248,6 +291,7 @@ class Playlist(GObject.Object):
             description=description,
             cover_id=cover_id or playlist_id,
             cover_path=cover_path,
+            folder_id="" if is_favorites else folder_id,
             is_favorites=is_favorites,
             is_smart=is_smart,
         )
