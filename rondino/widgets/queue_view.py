@@ -37,11 +37,16 @@ class QueuePanel(Adw.Bin):
     """Side panel showing Now Playing + virtualized upcoming tracks with jump & remove."""
 
     def __init__(
-        self, player: PlayerController, library: LibraryManager | None = None
+        self,
+        player: PlayerController,
+        library: LibraryManager | None = None,
+        *,
+        show_now_playing: bool = True,
     ) -> None:
         super().__init__(vexpand=True, hexpand=False)
         self.add_css_class("lyrics-panel")
         self._player = player
+        self._show_now_playing = show_now_playing
         self._dirty: bool = True
         self._refresh_idle_id: int = 0
         self._now_cover_token: int = 0
@@ -521,10 +526,10 @@ class QueuePanel(Adw.Bin):
         self._stack.set_visible_child_name("queue")
         self._rebuild_history_list(history)
 
-        has_cur = current is not None
+        has_cur = current is not None and self._show_now_playing
         self._now_heading.set_visible(has_cur)
         self._now_row.set_visible(has_cur)
-        if current is not None:
+        if has_cur and current is not None:
             self._now_title.set_label(current.title)
             self._now_badge.set_rating(current.content_rating)
             self._now_artist.set_label(current.artist)

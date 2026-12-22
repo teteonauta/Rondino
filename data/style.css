@@ -988,7 +988,12 @@ toolbarview.stage-toolbar headerbar {
 }
 
 .stage-title {
+    font-size: 1.52em;
     font-weight: 800;
+}
+
+.fullscreen-stage.stage-large .stage-title {
+    font-size: 1.86em;
 }
 
 button.stage-album-link {
@@ -999,17 +1004,27 @@ button.stage-album-link {
 }
 
 .stage-subtitle {
-    font-size: 0.96em;
+    font-size: 0.98em;
     font-weight: 500;
+}
+
+.fullscreen-stage.stage-large .stage-subtitle {
+    font-size: 1.12em;
 }
 
 button.stage-icon-btn,
 togglebutton.stage-icon-btn {
-    min-width: 34px;
-    min-height: 34px;
+    min-width: 36px;
+    min-height: 36px;
     padding: 0;
     opacity: 0.78;
     transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.fullscreen-stage.stage-large button.stage-icon-btn,
+.fullscreen-stage.stage-large togglebutton.stage-icon-btn {
+    min-width: 42px;
+    min-height: 42px;
 }
 
 button.stage-icon-btn:hover,
@@ -1031,19 +1046,29 @@ button.stage-icon-btn.is-favorite {
 }
 
 button.stage-transport-btn {
-    min-width: 42px;
-    min-height: 42px;
+    min-width: 44px;
+    min-height: 44px;
     padding: 0;
 }
 
-button.stage-play-btn {
+.fullscreen-stage.stage-large button.stage-transport-btn {
     min-width: 52px;
     min-height: 52px;
+}
+
+button.stage-play-btn {
+    min-width: 54px;
+    min-height: 54px;
     padding: 0;
     background-color: @window_fg_color;
     color: @window_bg_color;
     box-shadow: 0 6px 18px alpha(black, 0.22);
     transition: opacity 120ms ease;
+}
+
+.fullscreen-stage.stage-large button.stage-play-btn {
+    min-width: 66px;
+    min-height: 66px;
 }
 
 button.stage-play-btn:hover {
@@ -1058,7 +1083,12 @@ scale.stage-progress-scale {
 scale.stage-progress-scale trough {
     min-height: 4px;
     border-radius: 999px;
-    background-color: alpha(@window_fg_color, 0.18);
+    background-color: alpha(@window_fg_color, 0.20);
+}
+
+.fullscreen-stage.stage-large scale.stage-progress-scale trough,
+.fullscreen-stage.stage-large scale.stage-progress-scale highlight {
+    min-height: 5px;
 }
 
 scale.stage-progress-scale highlight {
@@ -1074,6 +1104,12 @@ scale.stage-progress-scale slider {
     border-radius: 999px;
     background-color: @window_fg_color;
     box-shadow: 0 1px 4px alpha(black, 0.25);
+}
+
+.fullscreen-stage.stage-large scale.stage-progress-scale slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
 }
 
 /* Giant synchronized lyrics on GNOME 'Tocando Agora' view */
@@ -1093,10 +1129,18 @@ scale.stage-progress-scale slider {
 }
 
 .stage-lyrics button.lyrics-line-btn .lyrics-line-label {
-    font-size: 1.92em;
+    font-size: 2.12em;
     font-weight: 800;
     line-height: 1.24;
     color: @window_fg_color;
+}
+
+.fullscreen-stage.stage-large .stage-lyrics button.lyrics-line-btn .lyrics-line-label {
+    font-size: 2.55em;
+}
+
+.fullscreen-stage.stage-compact .stage-lyrics button.lyrics-line-btn .lyrics-line-label {
+    font-size: 1.75em;
 }
 
 .stage-lyrics button.lyrics-line-btn.past {
@@ -1116,20 +1160,32 @@ scale.stage-progress-scale slider {
 }
 
 .stage-lyrics .lyrics-plain-text {
-    font-size: 1.42em;
+    font-size: 1.48em;
     line-height: 1.56;
     color: alpha(@window_fg_color, 0.90);
 }
 
-.stage-queue {
-    border-radius: 14px;
-    padding: 10px 6px 6px 6px;
-    background-color: alpha(@window_fg_color, 0.05);
-    border: 1px solid alpha(@window_fg_color, 0.09);
+.fullscreen-stage.stage-large .stage-lyrics .lyrics-plain-text {
+    font-size: 1.72em;
 }
 
-.stage-queue list.navigation-sidebar,
-.stage-queue listview.navigation-sidebar {
+/* Native Libadwaita Card for Queue ('A Seguir') inside 'Tocando Agora' */
+toolbarview.stage-queue-card {
+    border-radius: 16px;
+    background-color: alpha(@card_bg_color, 0.72);
+    border: 1px solid alpha(@window_fg_color, 0.10);
+    box-shadow: 0 8px 28px alpha(black, 0.16);
+}
+
+toolbarview.stage-queue-card headerbar {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    min-height: 44px;
+}
+
+toolbarview.stage-queue-card list.navigation-sidebar,
+toolbarview.stage-queue-card listview.navigation-sidebar {
     background-color: transparent;
 }
 

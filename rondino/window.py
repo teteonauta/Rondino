@@ -357,10 +357,6 @@ class RondinoWindow(Adw.ApplicationWindow):
         # Dynamic section populated based on active view (Albums / Artists)
         self._primary_menu.append_section("Ordenar por", self._sort_menu_section)
 
-        view_section = Gio.Menu()
-        view_section.append("Tocando Agora", "win.now-playing")
-        self._primary_menu.append_section(None, view_section)
-
         actions_section = Gio.Menu()
         actions_section.append("Nova Playlist", "win.new-playlist")
         actions_section.append("Nova Playlist Inteligente", "win.new-smart-playlist")
@@ -488,6 +484,13 @@ class RondinoWindow(Adw.ApplicationWindow):
         )
         self._rescan_btn.connect("clicked", lambda _b: self._on_rescan_library())
         content_header.pack_end(self._rescan_btn)
+
+        self._now_playing_btn = Gtk.Button(
+            icon_name="audio-headphones-symbolic",
+            tooltip_text="Abrir Tocando Agora",
+        )
+        self._now_playing_btn.connect("clicked", lambda _b: self.open_now_playing(fullscreen=False))
+        content_header.pack_end(self._now_playing_btn)
 
         content_toolbar.add_top_bar(content_header)
 

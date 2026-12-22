@@ -1,7 +1,8 @@
-"""GNOME HIG / Libadwaita 'Tocando Agora' expanded view with smooth color transitions & giant lyrics.
+"""GNOME HIG / Libadwaita 'Tocando Agora' expanded view with living color backdrop, responsive scale & giant lyrics.
 
 Opens inside the main window (with native Adw.HeaderBar and optional OS fullscreen toggle),
-harmonizing with GNOME Dark & Light themes while offering Apple Music–grade lyrics and atmosphere.
+scales up generously when maximized or fullscreen, harmonizes with GNOME Dark & Light themes,
+and offers animated Lyrics + GNOME-native Queue ('A Seguir') side panels.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.lyrics_view import LyricsPanel
 from rondino.widgets.queue_view import QueuePanel
 
-_COLOR_TRANSITION_SECONDS = 0.72
+_COLOR_TRANSITION_SECONDS = 0.78
 
 
 def _ease_out_cubic(t: float) -> float:
@@ -47,37 +48,79 @@ def _lerp_rgb(a: RGB, b: RGB, t: float) -> RGB:
     )
 
 
-def _normalize_palette(palette: list[RGB] | None) -> list[RGB]:
-    if palette and len(palette) >= 2:
-        out = list(palette[:4])
-        while len(out) < 4:
-            out.append(out[-1])
-        return out
-    acc = get_system_accent_rgb()
-    h, s, v = colorsys.rgb_to_hsv(*acc)
+def _enhance_palette_variety(raw: list[RGB]) -> list[RGB]:
+    """Ensure 4 distinct, harmonious colors so even subtle covers animate vividly."""
+    out = list(raw[:4])
+    while len(out) < 4:
+        out.append(out[-1])
+
+    # Check hue/saturation spread; if very uniform/monochrome, introduce graceful analogous shifts
+    hsvs = [colorsys.rgb_to_hsv(*c) for c in out]
+    avg_sat = sum(s for _h, s, _v in hsvs) / 4.0
+    if avg_sat < 0.14:
+        # Subtle luminous silver/cool-warm shift for monochrome covers
+        acc_h, _as, _av = colorsys.rgb_to_hsv(*get_system_accent_rgb())
+        return [
+            colorsys.hsv_to_rgb(acc_h, 0.16, 0.24),
+            colorsys.hsv_to_rgb((acc_h + 0.04) % 1.0, 0.28, 0.56),
+            colorsys.hsv_to_rgb((acc_h - 0.06) % 1.0, 0.24, 0.48),
+            colorsys.hsv_to_rgb((acc_h + 0.12) % 1.0, 0.22, 0.42),
+        ]
+
+    # Slightly separate hues if two orbs are nearly identical so drifting clouds stay visible
+    h0, s0, v0 = hsvs[0]
+    h1, s1, v1 = hsvs[1]
+    h2, s2, v2 = hsvs[2]
+    h3, s3, v3 = hsvs[3]
+    if abs(h1 - h2) < 0.04:
+        h2 = (h2 + 0.09) % 1.0
+    if abs(h3 - h1) < 0.04:
+        h3 = (h3 - 0.08) % 1.0
     return [
-        colorsys.hsv_to_rgb((h - 0.05) % 1.0, s * 0.75, max(0.25, v * 0.6)),
-        acc,
-        colorsys.hsv_to_rgb((h + 0.08) % 1.0, min(0.85, s * 1.05), max(0.30, v * 0.8)),
-        colorsys.hsv_to_rgb((h + 0.15) % 1.0, s * 0.70, max(0.22, v * 0.5)),
+        colorsys.hsv_to_rgb(h0, s0, v0),
+        colorsys.hsv_to_rgb(h1, s1, v1),
+        colorsys.hsv_to_rgb(h2, s2, v2),
+        colorsys.hsv_to_rgb(h3, s3, v3),
     ]
 
 
-def _stage_rgba(rgb: RGB, *, is_dark: bool, sat_mult: float = 1.0, val_cap: float = 0.40) -> Gdk.RGBA:
+def _normalize_palette(palette: list[RGB] | None) -> list[RGB]:
+    if palette and len(palette) >= 2:
+        return _enhance_palette_variety(palette)
+    acc = get_system_accent_rgb()
+    h, s, v = colorsys.rgb_to_hsv(*acc)
+    return [
+        colorsys.hsv_to_rgb((h - 0.06) % 1.0, min(0.85, s * 0.85), max(0.26, v * 0.60)),
+        acc,
+        colorsys.hsv_to_rgb((h + 0.10) % 1.0, min(0.92, s * 1.15), max(0.36, v * 0.85)),
+        colorsys.hsv_to_rgb((h + 0.20) % 1.0, min(0.85, s * 0.90), max(0.30, v * 0.70)),
+    ]
+
+
+def _stage_rgba(
+    rgb: RGB,
+    *,
+    is_dark: bool,
+    sat_mult: float = 1.0,
+    val_cap: float = 0.72,
+    val_floor: float = 0.28,
+) -> Gdk.RGBA:
     h, s, v = colorsys.rgb_to_hsv(*rgb)
     if is_dark:
-        s = min(0.74, max(0.14, s * sat_mult))
-        v = min(val_cap, max(0.12, v * 0.56))
+        if s >= 0.08:
+            s = min(0.94, max(0.46, s * 1.55 * sat_mult))
+        v = min(val_cap, max(val_floor, v * 0.82))
     else:
-        # Soft, airy GNOME Light-mode ambient wash (inspired by Amberol)
-        s = min(0.42, max(0.10, s * 0.65 * sat_mult))
-        v = min(0.96, max(0.84, 0.88 + v * 0.08))
+        # Vivid-yet-airy GNOME Light-mode ambient clouds
+        if s >= 0.08:
+            s = min(0.72, max(0.30, s * 1.15 * sat_mult))
+        v = min(0.96, max(0.80, 0.84 + v * 0.12))
     r, g, b = colorsys.hsv_to_rgb(h, s, v)
     return Gdk.RGBA(red=r, green=g, blue=b, alpha=1.0)
 
 
 class _AnimatedStageBackdrop(Gtk.Widget):
-    """GPU ambient backdrop with smooth track-to-track RGB crossfades and Dark/Light GNOME adaptation."""
+    """GPU-rendered fluid living color mesh with smooth track crossfades and GNOME Dark/Light harmony."""
 
     def __init__(self) -> None:
         super().__init__(hexpand=True, vexpand=True, can_target=False)
@@ -87,7 +130,7 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         self._cur_palette: list[RGB] = list(initial)
         self._transition_t: float = 1.0
         self._has_initialized_palette: bool = False
-        self._phase: float = 0.0
+        self._phase: float = 0.7
         self._playing: bool = False
         self._tick_id: int = 0
         self._last_time_us: int = 0
@@ -125,18 +168,17 @@ class _AnimatedStageBackdrop(Gtk.Widget):
             self._tick_id = 0
         self._last_time_us = 0
 
-    def _needs_tick(self) -> bool:
-        return self.get_mapped() and (self._playing or self._transition_t < 1.0)
-
     def _sync_tick(self) -> None:
-        if self._needs_tick() and self._tick_id == 0:
+        # Animate smoothly whenever the Now Playing view is visible on screen
+        # (livelier flow while playing, gentle calm drift while paused; 0% CPU when hidden/unmapped!)
+        if self.get_mapped() and self._tick_id == 0:
             self._last_time_us = GLib.get_monotonic_time()
             self._tick_id = self.add_tick_callback(self._on_tick)
-        elif not self._needs_tick():
+        elif not self.get_mapped():
             self.pause_animation()
 
     def _on_tick(self, _widget: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
-        if not self._needs_tick():
+        if not self.get_mapped():
             self._tick_id = 0
             return GLib.SOURCE_REMOVE
 
@@ -146,8 +188,8 @@ class _AnimatedStageBackdrop(Gtk.Widget):
             dt = max(0.0, min(0.1, (now_us - self._last_time_us) / 1_000_000.0))
         self._last_time_us = now_us
 
-        if self._playing:
-            self._phase = (self._phase + dt * 0.18) % (math.tau * 100.0)
+        speed = 0.62 if self._playing else 0.20
+        self._phase = (self._phase + dt * speed) % (math.tau * 100.0)
 
         if self._transition_t < 1.0:
             self._transition_t = min(1.0, self._transition_t + dt / _COLOR_TRANSITION_SECONDS)
@@ -158,9 +200,6 @@ class _AnimatedStageBackdrop(Gtk.Widget):
             ]
 
         self.queue_draw()
-        if not self._needs_tick():
-            self._tick_id = 0
-            return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
     def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
@@ -171,39 +210,49 @@ class _AnimatedStageBackdrop(Gtk.Widget):
 
         is_dark = self._style_manager.get_dark()
         rect = Graphene.Rect().init(0.0, 0.0, w, h)
+        p = self._phase
 
-        # Base Adwaita-harmonized canvas
+        # Deep or airy base harmonized with album dominant color
         base = _stage_rgba(
             self._cur_palette[0],
             is_dark=is_dark,
-            sat_mult=0.72,
-            val_cap=0.17,
+            sat_mult=0.85,
+            val_cap=0.14,
+            val_floor=0.07,
         )
         snapshot.append_color(base, rect)
 
-        # 3 soft gently drifting ambient orbs
-        alpha_scale = 0.62 if is_dark else 0.44
+        # 4 distinct, vivid color clouds orbiting across separate quadrants so complementary
+        # colors stay luminous and alive instead of mixing into gray.
+        alpha_boost = 0.88 if is_dark else 0.72
         orbs = (
             (
-                0.22 + 0.12 * math.sin(self._phase * 0.8),
-                0.26 + 0.10 * math.cos(self._phase * 0.6),
-                0.76,
-                _stage_rgba(self._cur_palette[1], is_dark=is_dark, sat_mult=1.08, val_cap=0.40),
-                0.85 * alpha_scale,
+                0.20 + 0.18 * math.sin(p * 0.73),
+                0.22 + 0.18 * math.cos(p * 0.59),
+                0.42 + 0.06 * math.sin(p * 0.41),
+                _stage_rgba(self._cur_palette[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.72, val_floor=0.34),
+                0.88 * alpha_boost,
             ),
             (
-                0.78 + 0.11 * math.cos(self._phase * 0.7 + 1.4),
-                0.30 + 0.12 * math.sin(self._phase * 0.5 + 0.8),
-                0.70,
-                _stage_rgba(self._cur_palette[2], is_dark=is_dark, sat_mult=1.12, val_cap=0.38),
-                0.76 * alpha_scale,
+                0.82 + 0.16 * math.cos(p * 0.67 + 1.2),
+                0.24 + 0.18 * math.sin(p * 0.53 + 0.7),
+                0.40 + 0.06 * math.cos(p * 0.47 + 1.1),
+                _stage_rgba(self._cur_palette[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.68, val_floor=0.32),
+                0.84 * alpha_boost,
             ),
             (
-                0.50 + 0.14 * math.sin(self._phase * 0.5 + 2.6),
-                0.82 + 0.08 * math.cos(self._phase * 0.9 + 1.1),
-                0.78,
-                _stage_rgba(self._cur_palette[3], is_dark=is_dark, sat_mult=1.04, val_cap=0.34),
-                0.70 * alpha_scale,
+                0.76 + 0.18 * math.sin(p * 0.61 + 2.5),
+                0.80 + 0.15 * math.cos(p * 0.83 + 1.6),
+                0.44 + 0.06 * math.sin(p * 0.37 + 2.0),
+                _stage_rgba(self._cur_palette[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.64, val_floor=0.30),
+                0.80 * alpha_boost,
+            ),
+            (
+                0.24 + 0.18 * math.cos(p * 0.89 + 3.8),
+                0.78 + 0.16 * math.sin(p * 0.71 + 2.9),
+                0.38 + 0.06 * math.cos(p * 0.55 + 0.4),
+                _stage_rgba(self._cur_palette[1], is_dark=is_dark, sat_mult=1.20, val_cap=0.70, val_floor=0.32),
+                0.68 * alpha_boost,
             ),
         )
 
@@ -211,29 +260,33 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         for cx_frac, cy_frac, rad_frac, rgba, peak_alpha in orbs:
             center = Graphene.Point().init(w * cx_frac, h * cy_frac)
             radius = diag * rad_frac
-            c_mid = Gdk.RGBA(red=rgba.red, green=rgba.green, blue=rgba.blue, alpha=peak_alpha)
+            c_core = Gdk.RGBA(red=rgba.red, green=rgba.green, blue=rgba.blue, alpha=peak_alpha)
+            c_mid = Gdk.RGBA(red=rgba.red, green=rgba.green, blue=rgba.blue, alpha=peak_alpha * 0.46)
             c_edge = Gdk.RGBA(red=rgba.red, green=rgba.green, blue=rgba.blue, alpha=0.0)
-            stop0 = Gsk.ColorStop()
-            stop0.offset = 0.0
-            stop0.color = c_mid
-            stop1 = Gsk.ColorStop()
-            stop1.offset = 1.0
-            stop1.color = c_edge
+            s0 = Gsk.ColorStop()
+            s0.offset = 0.0
+            s0.color = c_core
+            s1 = Gsk.ColorStop()
+            s1.offset = 0.48
+            s1.color = c_mid
+            s2 = Gsk.ColorStop()
+            s2.offset = 1.0
+            s2.color = c_edge
             snapshot.append_radial_gradient(
-                rect, center, radius, radius, 0.0, 1.0, [stop0, stop1]
+                rect, center, radius, radius, 0.0, 1.0, [s0, s1, s2]
             )
 
-        # Gentle GNOME contrast scrim (dark in dark mode, frosted white in light mode)
+        # Gentle readability scrim so typography always stays crisp without killing color vibrancy
         scrim = (
-            Gdk.RGBA(red=0.06, green=0.06, blue=0.08, alpha=0.28)
+            Gdk.RGBA(red=0.04, green=0.04, blue=0.06, alpha=0.22)
             if is_dark
-            else Gdk.RGBA(red=0.97, green=0.97, blue=0.98, alpha=0.32)
+            else Gdk.RGBA(red=0.98, green=0.98, blue=0.99, alpha=0.22)
         )
         snapshot.append_color(scrim, rect)
 
 
-class NowPlayingFullscreenView(Gtk.Overlay):
-    """GNOME HIG 'Tocando Agora' expanded view (windowed by default, with optional fullscreen)."""
+class NowPlayingFullscreenView(Adw.BreakpointBin):
+    """GNOME HIG 'Tocando Agora' expanded view (windowed by default, with responsive fullscreen scale)."""
 
     __gsignals__ = {
         "exit-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
@@ -242,7 +295,12 @@ class NowPlayingFullscreenView(Gtk.Overlay):
     }
 
     def __init__(self, player: PlayerController, library: LibraryManager) -> None:
-        super().__init__(vexpand=True, hexpand=True)
+        super().__init__(
+            width_request=520,
+            height_request=420,
+            vexpand=True,
+            hexpand=True,
+        )
         self.add_css_class("fullscreen-stage")
         self._player = player
         self._library = library
@@ -254,9 +312,14 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._active_side_panel: str = "lyrics"  # "lyrics" | "queue" | ""
         self._side_opacity_anim: Adw.TimedAnimation | None = None
         self._is_fullscreen: bool = False
+        self._size_tier: int = 2  # 0=compact, 1=standard, 2=large (maximized/fullscreen)
+        self._cover_px: int = 316
+
+        overlay = Gtk.Overlay(vexpand=True, hexpand=True)
+        self.set_child(overlay)
 
         self._backdrop = _AnimatedStageBackdrop()
-        self.set_child(self._backdrop)
+        overlay.set_child(self._backdrop)
 
         # Native Libadwaita ToolbarView + transparent Adw.HeaderBar for real GNOME look & window buttons
         toolbar = Adw.ToolbarView(vexpand=True, hexpand=True)
@@ -287,7 +350,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         self._queue_btn = Gtk.ToggleButton(
             icon_name="view-list-symbolic",
-            tooltip_text="Mostrar / Ocultar Fila (A Seguir)",
+            tooltip_text="Mostrar / Ocultar Fila (Ctrl+U)",
             active=False,
         )
         self._queue_btn.connect("toggled", self._on_queue_toggled)
@@ -295,7 +358,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         self._lyrics_btn = Gtk.ToggleButton(
             icon_name="rondino-lyrics-symbolic",
-            tooltip_text="Mostrar / Ocultar Letras",
+            tooltip_text="Mostrar / Ocultar Letras (Ctrl+L)",
             active=True,
         )
         self._lyrics_btn.connect("toggled", self._on_lyrics_toggled)
@@ -311,30 +374,30 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             hexpand=True,
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
-            margin_top=12,
-            margin_bottom=28,
+            margin_top=14,
+            margin_bottom=30,
             margin_start=32,
             margin_end=32,
         )
 
-        # Left column
-        left_col = Gtk.Box(
+        # Left column (scales smoothly with size tier!)
+        self._left_col = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=14,
+            spacing=16,
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
-            width_request=348,
+            width_request=364,
         )
 
         cover_shadow = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         cover_shadow.add_css_class("stage-cover-shadow")
-        cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN)
-        cover_frame.add_css_class("stage-cover-frame")
-        cover_frame.set_size_request(292, 292)
-        self._cover_img = Gtk.Image(pixel_size=292)
-        cover_frame.append(self._cover_img)
-        cover_shadow.append(cover_frame)
-        left_col.append(cover_shadow)
+        self._cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN)
+        self._cover_frame.add_css_class("stage-cover-frame")
+        self._cover_frame.set_size_request(316, 316)
+        self._cover_img = Gtk.Image(pixel_size=316)
+        self._cover_frame.append(self._cover_img)
+        cover_shadow.append(self._cover_frame)
+        self._left_col.append(cover_shadow)
 
         # Track title + badges + favorite button
         meta_row = Gtk.Box(
@@ -353,7 +416,6 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             single_line_mode=True,
             width_chars=1,
         )
-        self._title_lbl.add_css_class("title-2")
         self._title_lbl.add_css_class("stage-title")
         self._content_badge = ContentRatingBadge()
         title_line.append(self._title_lbl)
@@ -397,7 +459,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         meta_row.append(meta_text)
         meta_row.append(self._fav_btn)
-        left_col.append(meta_row)
+        self._left_col.append(meta_row)
 
         # Progress bar
         scrubber_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
@@ -424,12 +486,12 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         times_row.set_start_widget(self._elapsed_lbl)
         times_row.set_end_widget(self._remaining_lbl)
         scrubber_col.append(times_row)
-        left_col.append(scrubber_col)
+        self._left_col.append(scrubber_col)
 
         # GNOME circular transport controls
         controls = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=12,
+            spacing=14,
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
         )
@@ -487,7 +549,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         controls.append(self._play_btn)
         controls.append(next_btn)
         controls.append(self._repeat_btn)
-        left_col.append(controls)
+        self._left_col.append(controls)
 
         # Volume strip
         vol_row = Gtk.Box(
@@ -506,7 +568,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             orientation=Gtk.Orientation.HORIZONTAL,
             adjustment=self._vol_adj,
             draw_value=False,
-            width_request=196,
+            width_request=210,
         )
         self._vol_scale.add_css_class("stage-progress-scale")
         self._vol_scale.connect("value-changed", self._on_vol_changed)
@@ -516,11 +578,11 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         vol_row.append(vol_lo)
         vol_row.append(self._vol_scale)
         vol_row.append(vol_hi)
-        left_col.append(vol_row)
+        self._left_col.append(vol_row)
 
-        body.append(left_col)
+        body.append(self._left_col)
 
-        # Right column: Smooth animated Revealer hosting both Lyrics & Queue ('A Seguir')
+        # Right column: Smooth animated Revealer hosting both Lyrics & native Libadwaita Queue card
         self._side_revealer = Gtk.Revealer(
             transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT,
             transition_duration=320,
@@ -532,8 +594,8 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             orientation=Gtk.Orientation.VERTICAL,
             vexpand=True,
             hexpand=True,
-            width_request=430,
-            margin_start=44,
+            width_request=450,
+            margin_start=48,
         )
         self._side_wrap.set_opacity(0.0)
 
@@ -548,19 +610,17 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._lyrics_panel.add_css_class("stage-lyrics")
         self._side_stack.add_named(self._lyrics_panel, "lyrics")
 
-        # Queue ('A Seguir') page styled harmoniously for the ambient GNOME stage
-        queue_page = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=4,
-            vexpand=True,
-            hexpand=True,
-        )
-        queue_page.add_css_class("stage-queue")
+        # Pure GNOME / Libadwaita Card for Queue ('A Seguir') — no duplicate Now Playing row
+        queue_card = Adw.ToolbarView(vexpand=True, hexpand=True)
+        queue_card.add_css_class("card")
+        queue_card.add_css_class("stage-queue-card")
 
-        queue_top = Gtk.CenterBox(margin_start=12, margin_end=12, margin_top=4)
-        q_title = Gtk.Label(label="Fila de Reprodução", xalign=0.0)
-        q_title.add_css_class("heading")
-        queue_top.set_start_widget(q_title)
+        queue_header = Adw.HeaderBar(
+            show_start_title_buttons=False,
+            show_end_title_buttons=False,
+        )
+        queue_header.add_css_class("flat")
+        queue_header.set_title_widget(Adw.WindowTitle(title="A Seguir", subtitle=""))
 
         self._stage_clear_queue_btn = Gtk.Button(
             label="Limpar",
@@ -569,20 +629,41 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         )
         self._stage_clear_queue_btn.add_css_class("flat")
         self._stage_clear_queue_btn.connect("clicked", lambda _b: self._player.clear_upcoming())
-        queue_top.set_end_widget(self._stage_clear_queue_btn)
-        queue_page.append(queue_top)
+        queue_header.pack_end(self._stage_clear_queue_btn)
+        queue_card.add_top_bar(queue_header)
 
-        self._queue_panel = QueuePanel(player=player, library=library)
-        queue_page.append(self._queue_panel)
-        self._side_stack.add_named(queue_page, "queue")
+        queue_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True, hexpand=True)
+        queue_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        queue_body.append(queue_sep)
+
+        self._queue_panel = QueuePanel(
+            player=player,
+            library=library,
+            show_now_playing=False,
+        )
+        queue_body.append(self._queue_panel)
+        queue_card.set_content(queue_body)
+
+        self._side_stack.add_named(queue_card, "queue")
 
         self._side_wrap.append(self._side_stack)
         self._side_revealer.set_child(self._side_wrap)
         body.append(self._side_revealer)
 
         toolbar.set_content(body)
-        self.add_overlay(toolbar)
-        self.set_measure_overlay(toolbar, True)
+        overlay.add_overlay(toolbar)
+        overlay.set_measure_overlay(toolbar, True)
+
+        # Responsive breakpoints:
+        #   >= 1320sp (maximized / fullscreen): large cinema scale (tier 2)
+        #   <= 1319sp (standard windowed ~1140px): standard scale (tier 1)
+        #   <= 880sp  (compact window): compact scale (tier 0)
+        for max_w, tier in ((1319, 1), (880, 0)):
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {max_w}sp"))
+            bp.add_setter(self, "stage-tier", tier)
+            self.add_breakpoint(bp)
+
+        self._apply_stage_tier(self._size_tier)
 
         # Reactive player & library signals
         player.connect("track-changed", self._on_track_changed)
@@ -602,6 +683,54 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._on_shuffle_changed(player, player.shuffle)
         self._on_repeat_changed(player, player.repeat_mode)
 
+    @GObject.Property(type=int, default=2)
+    def stage_tier(self) -> int:
+        return self._size_tier
+
+    @stage_tier.setter
+    def stage_tier(self, value: int) -> None:
+        if self._size_tier == value:
+            return
+        self._size_tier = value
+        self._apply_stage_tier(value)
+
+    def _apply_stage_tier(self, tier: int) -> None:
+        effective = 2 if self._is_fullscreen else tier
+        self.remove_css_class("stage-compact")
+        self.remove_css_class("stage-large")
+
+        if effective >= 2:
+            self.add_css_class("stage-large")
+            cover_px = 412
+            self._left_col.set_size_request(444, -1)
+            self._left_col.set_spacing(18)
+            self._side_wrap.set_size_request(560, -1)
+            self._side_wrap.set_margin_start(64)
+            self._vol_scale.set_size_request(264, -1)
+        elif effective == 1:
+            cover_px = 316
+            self._left_col.set_size_request(364, -1)
+            self._left_col.set_spacing(15)
+            self._side_wrap.set_size_request(448, -1)
+            self._side_wrap.set_margin_start(48)
+            self._vol_scale.set_size_request(210, -1)
+        else:
+            self.add_css_class("stage-compact")
+            cover_px = 248
+            self._left_col.set_size_request(296, -1)
+            self._left_col.set_spacing(12)
+            self._side_wrap.set_size_request(344, -1)
+            self._side_wrap.set_margin_start(28)
+            self._vol_scale.set_size_request(176, -1)
+
+        if cover_px != self._cover_px:
+            self._cover_px = cover_px
+            self._cover_frame.set_size_request(cover_px, cover_px)
+            self._cover_img.set_pixel_size(cover_px)
+            cur = self._player.current_track
+            if cur is not None:
+                self._load_cover_async(cur)
+
     def set_fullscreen_active(self, active: bool) -> None:
         self._is_fullscreen = bool(active)
         if active:
@@ -612,6 +741,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             self._fullscreen_btn.set_icon_name("view-fullscreen-symbolic")
             self._fullscreen_btn.set_tooltip_text("Tela Cheia (F11)")
             self._header.set_show_end_title_buttons(True)
+        self._apply_stage_tier(self._size_tier)
 
     def pause_animations(self) -> None:
         self._backdrop.pause_animation()
@@ -653,7 +783,9 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         has_lyrics = bool(track is not None and track.has_lyrics)
         self._lyrics_btn.set_sensitive(has_lyrics)
         self._lyrics_btn.set_tooltip_text(
-            "Mostrar / Ocultar Letras" if has_lyrics else "Letra indisponível para esta faixa"
+            "Mostrar / Ocultar Letras (Ctrl+L)"
+            if has_lyrics
+            else "Letra indisponível para esta faixa"
         )
 
         desired = self._active_side_panel
@@ -689,6 +821,18 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             self._active_side_panel = ""
         self._sync_side_panel(instant=False)
 
+    def _load_cover_async(self, track: Track) -> None:
+        self._cover_token += 1
+        tok = self._cover_token
+
+        def _apply_cover(tex, expected=tok) -> None:
+            if self._cover_token == expected:
+                self._cover_img.set_from_paintable(tex)
+
+        self._cover_img.set_from_paintable(
+            load_item_cover_async(track, size=self._cover_px * 2, on_ready=_apply_cover)
+        )
+
     def _on_track_changed(self, _player: PlayerController, track: Track | None) -> None:
         if track is None:
             self._title_lbl.set_label("Rondino")
@@ -715,17 +859,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._sync_fav(track)
         self._sync_side_panel(instant=False)
         self._sync_clear_queue_btn()
-
-        self._cover_token += 1
-        tok = self._cover_token
-
-        def _apply_cover(tex, expected=tok) -> None:
-            if self._cover_token == expected:
-                self._cover_img.set_from_paintable(tex)
-
-        self._cover_img.set_from_paintable(
-            load_item_cover_async(track, size=584, on_ready=_apply_cover)
-        )
+        self._load_cover_async(track)
 
         self._palette_token += 1
         ptok = self._palette_token
