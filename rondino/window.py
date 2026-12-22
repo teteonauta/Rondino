@@ -362,8 +362,6 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._primary_menu.append_section(None, view_section)
 
         actions_section = Gio.Menu()
-        actions_section.append("Atualizar Biblioteca", "win.rescan-library")
-        actions_section.append("Manutenção da Biblioteca…", "win.library-maintenance")
         actions_section.append("Nova Playlist", "win.new-playlist")
         actions_section.append("Nova Playlist Inteligente", "win.new-smart-playlist")
         actions_section.append("Nova Pasta de Playlists…", "win.new-folder")
@@ -483,6 +481,13 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         self._content_title = Adw.WindowTitle(title="Álbuns")
         content_header.set_title_widget(self._content_title)
+
+        self._rescan_btn = Gtk.Button(
+            icon_name="view-refresh-symbolic",
+            tooltip_text="Atualizar Biblioteca (F5)",
+        )
+        self._rescan_btn.connect("clicked", lambda _b: self._on_rescan_library())
+        content_header.pack_end(self._rescan_btn)
 
         content_toolbar.add_top_bar(content_header)
 
@@ -764,7 +769,12 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._library.set_music_dirs_async([Path(p) for p in folders], on_done=on_done)
 
     def _on_rescan_library(self) -> None:
+        if hasattr(self, "_rescan_btn"):
+            self._rescan_btn.set_sensitive(False)
+
         def _done(count: int) -> None:
+            if hasattr(self, "_rescan_btn"):
+                self._rescan_btn.set_sensitive(True)
             word = "faixa" if count == 1 else "faixas"
             self.show_toast(f"Biblioteca atualizada — {count} {word}")
 
@@ -1673,14 +1683,23 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             return True
 
         if ctrl and keyval in (Gdk.KEY_l, Gdk.KEY_L):
-            t = self._floating_player.lyrics_toggle
-            if t.get_sensitive():
-                t.set_active(not t.get_active())
+            if self._in_now_playing:
+                btn = self._fullscreen_view._lyrics_btn
+                if btn.get_sensitive():
+                    btn.set_active(not btn.get_active())
+            else:
+                t = self._floating_player.lyrics_toggle
+                if t.get_sensitive():
+                    t.set_active(not t.get_active())
             return True
 
         if ctrl and keyval in (Gdk.KEY_u, Gdk.KEY_U):
-            t = self._floating_player.queue_toggle
-            t.set_active(not t.get_active())
+            if self._in_now_playing:
+                btn = self._fullscreen_view._queue_btn
+                btn.set_active(not btn.get_active())
+            else:
+                t = self._floating_player.queue_toggle
+                t.set_active(not t.get_active())
             return True
 
         if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):

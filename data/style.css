@@ -1121,6 +1121,18 @@ scale.stage-progress-scale slider {
     color: alpha(@window_fg_color, 0.90);
 }
 
+.stage-queue {
+    border-radius: 14px;
+    padding: 10px 6px 6px 6px;
+    background-color: alpha(@window_fg_color, 0.05);
+    border: 1px solid alpha(@window_fg_color, 0.09);
+}
+
+.stage-queue list.navigation-sidebar,
+.stage-queue listview.navigation-sidebar {
+    background-color: transparent;
+}
+
 /* ==========================================================================
  * Queue History
  * ========================================================================== */

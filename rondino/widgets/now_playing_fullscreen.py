@@ -29,6 +29,7 @@ from rondino.player import PlayerController
 from rondino.widgets.audio_quality_badge import AudioQualityBadge
 from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.lyrics_view import LyricsPanel
+from rondino.widgets.queue_view import QueuePanel
 
 _COLOR_TRANSITION_SECONDS = 0.72
 
@@ -249,7 +250,9 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._palette_token: int = 0
         self._updating_scale: bool = False
         self._syncing_volume: bool = False
-        self._show_lyrics: bool = True
+        self._syncing_side_toggles: bool = False
+        self._active_side_panel: str = "lyrics"  # "lyrics" | "queue" | ""
+        self._side_opacity_anim: Adw.TimedAnimation | None = None
         self._is_fullscreen: bool = False
 
         self._backdrop = _AnimatedStageBackdrop()
@@ -282,6 +285,14 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._fullscreen_btn.connect("clicked", lambda _b: self.emit("fullscreen-toggled"))
         self._header.pack_end(self._fullscreen_btn)
 
+        self._queue_btn = Gtk.ToggleButton(
+            icon_name="view-list-symbolic",
+            tooltip_text="Mostrar / Ocultar Fila (A Seguir)",
+            active=False,
+        )
+        self._queue_btn.connect("toggled", self._on_queue_toggled)
+        self._header.pack_end(self._queue_btn)
+
         self._lyrics_btn = Gtk.ToggleButton(
             icon_name="rondino-lyrics-symbolic",
             tooltip_text="Mostrar / Ocultar Letras",
@@ -292,10 +303,10 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         toolbar.add_top_bar(self._header)
 
-        # --- Main centered body: Left (Cover + GNOME controls) | Right (Giant Lyrics) ---
+        # --- Main centered body: Left (Cover + GNOME controls) | Right (Animated Revealer: Lyrics / Queue) ---
         body = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=44,
+            spacing=0,
             vexpand=True,
             hexpand=True,
             halign=Gtk.Align.CENTER,
@@ -509,17 +520,65 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         body.append(left_col)
 
-        # Right column: Giant Lyrics panel
-        self._lyrics_container = Gtk.Box(
+        # Right column: Smooth animated Revealer hosting both Lyrics & Queue ('A Seguir')
+        self._side_revealer = Gtk.Revealer(
+            transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT,
+            transition_duration=320,
+            reveal_child=False,
+            vexpand=True,
+            hexpand=False,
+        )
+        self._side_wrap = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             vexpand=True,
             hexpand=True,
-            width_request=420,
+            width_request=430,
+            margin_start=44,
         )
+        self._side_wrap.set_opacity(0.0)
+
+        self._side_stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=220,
+            vexpand=True,
+            hexpand=True,
+        )
+
         self._lyrics_panel = LyricsPanel(player=player, library=library, show_header=False)
         self._lyrics_panel.add_css_class("stage-lyrics")
-        self._lyrics_container.append(self._lyrics_panel)
-        body.append(self._lyrics_container)
+        self._side_stack.add_named(self._lyrics_panel, "lyrics")
+
+        # Queue ('A Seguir') page styled harmoniously for the ambient GNOME stage
+        queue_page = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=4,
+            vexpand=True,
+            hexpand=True,
+        )
+        queue_page.add_css_class("stage-queue")
+
+        queue_top = Gtk.CenterBox(margin_start=12, margin_end=12, margin_top=4)
+        q_title = Gtk.Label(label="Fila de Reprodução", xalign=0.0)
+        q_title.add_css_class("heading")
+        queue_top.set_start_widget(q_title)
+
+        self._stage_clear_queue_btn = Gtk.Button(
+            label="Limpar",
+            sensitive=False,
+            tooltip_text="Limpar próximas faixas da fila",
+        )
+        self._stage_clear_queue_btn.add_css_class("flat")
+        self._stage_clear_queue_btn.connect("clicked", lambda _b: self._player.clear_upcoming())
+        queue_top.set_end_widget(self._stage_clear_queue_btn)
+        queue_page.append(queue_top)
+
+        self._queue_panel = QueuePanel(player=player, library=library)
+        queue_page.append(self._queue_panel)
+        self._side_stack.add_named(queue_page, "queue")
+
+        self._side_wrap.append(self._side_stack)
+        self._side_revealer.set_child(self._side_wrap)
+        body.append(self._side_revealer)
 
         toolbar.set_content(body)
         self.add_overlay(toolbar)
@@ -527,6 +586,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         # Reactive player & library signals
         player.connect("track-changed", self._on_track_changed)
+        player.connect("queue-changed", lambda _p: self._sync_clear_queue_btn())
         player.connect("state-changed", self._on_state_changed)
         player.connect("progress-changed", self._on_progress_changed)
         player.connect("volume-changed", self._on_volume_changed)
@@ -536,6 +596,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         library.connect("track-updated", self._on_track_updated)
 
         self._on_track_changed(player, player.current_track)
+        self._sync_clear_queue_btn()
         self._on_state_changed(player, player.is_playing)
         self._on_progress_changed(player, player.position, player.duration)
         self._on_shuffle_changed(player, player.shuffle)
@@ -555,21 +616,78 @@ class NowPlayingFullscreenView(Gtk.Overlay):
     def pause_animations(self) -> None:
         self._backdrop.pause_animation()
         self._lyrics_panel.pause_animations()
+        if self._side_opacity_anim is not None:
+            self._side_opacity_anim.pause()
+            self._side_opacity_anim = None
+
+    def _sync_clear_queue_btn(self) -> None:
+        self._stage_clear_queue_btn.set_sensitive(bool(self._player.upcoming_tracks))
 
     def _on_album_link_clicked(self, _btn: Gtk.Button) -> None:
         cur = self._player.current_track
         if cur is not None and cur.album_id:
             self.emit("navigate-album", cur.album_id)
 
-    def _sync_lyrics_visibility(self) -> None:
+    def _animate_side_panel(self, reveal: bool, *, instant: bool = False) -> None:
+        self._side_revealer.set_reveal_child(reveal)
+        target_opacity = 1.0 if reveal else 0.0
+        if self._side_opacity_anim is not None:
+            self._side_opacity_anim.pause()
+            self._side_opacity_anim = None
+        if instant or not self.get_mapped():
+            self._side_wrap.set_opacity(target_opacity)
+            return
+        cur_op = self._side_wrap.get_opacity()
+        if abs(cur_op - target_opacity) < 0.01:
+            self._side_wrap.set_opacity(target_opacity)
+            return
+        target = Adw.CallbackAnimationTarget.new(lambda v: self._side_wrap.set_opacity(v))
+        duration = 280 if reveal else 210
+        anim = Adw.TimedAnimation.new(self._side_wrap, cur_op, target_opacity, duration, target)
+        anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+        self._side_opacity_anim = anim
+        anim.play()
+
+    def _sync_side_panel(self, *, instant: bool = False) -> None:
         track = self._player.current_track
         has_lyrics = bool(track is not None and track.has_lyrics)
         self._lyrics_btn.set_sensitive(has_lyrics)
-        self._lyrics_container.set_visible(has_lyrics and self._show_lyrics)
+        self._lyrics_btn.set_tooltip_text(
+            "Mostrar / Ocultar Letras" if has_lyrics else "Letra indisponível para esta faixa"
+        )
+
+        desired = self._active_side_panel
+        if desired == "lyrics" and not has_lyrics:
+            desired = ""
+
+        self._syncing_side_toggles = True
+        self._lyrics_btn.set_active(desired == "lyrics")
+        self._queue_btn.set_active(desired == "queue")
+        self._syncing_side_toggles = False
+
+        if desired in ("lyrics", "queue"):
+            self._side_stack.set_visible_child_name(desired)
+            self._animate_side_panel(True, instant=instant)
+        else:
+            self._animate_side_panel(False, instant=instant)
 
     def _on_lyrics_toggled(self, btn: Gtk.ToggleButton) -> None:
-        self._show_lyrics = bool(btn.get_active())
-        self._sync_lyrics_visibility()
+        if self._syncing_side_toggles:
+            return
+        if btn.get_active():
+            self._active_side_panel = "lyrics"
+        elif self._active_side_panel == "lyrics":
+            self._active_side_panel = ""
+        self._sync_side_panel(instant=False)
+
+    def _on_queue_toggled(self, btn: Gtk.ToggleButton) -> None:
+        if self._syncing_side_toggles:
+            return
+        if btn.get_active():
+            self._active_side_panel = "queue"
+        elif self._active_side_panel == "queue":
+            self._active_side_panel = ""
+        self._sync_side_panel(instant=False)
 
     def _on_track_changed(self, _player: PlayerController, track: Track | None) -> None:
         if track is None:
@@ -581,7 +699,8 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             self._quality_badge.set_item(None)
             self._fav_btn.set_sensitive(False)
             self._backdrop.set_palette(None, animate=True)
-            self._sync_lyrics_visibility()
+            self._sync_side_panel(instant=False)
+            self._sync_clear_queue_btn()
             return
 
         self._title_lbl.set_label(track.title)
@@ -594,7 +713,8 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._quality_badge.set_item(track)
         self._fav_btn.set_sensitive(True)
         self._sync_fav(track)
-        self._sync_lyrics_visibility()
+        self._sync_side_panel(instant=False)
+        self._sync_clear_queue_btn()
 
         self._cover_token += 1
         tok = self._cover_token

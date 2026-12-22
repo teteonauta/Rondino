@@ -355,7 +355,7 @@ class RondinoSidebar(Adw.Bin):
             self._insert_library_row(view_id)
 
         # --- Section: Playlists (with Folders) ---
-        self._pl_header_row = self._add_section_header("Playlists", with_add_folder=True)
+        self._pl_header_row = self._add_section_header("Playlists")
         self._add_nav_row(
             "all-playlists",
             "Todas as Playlists",
