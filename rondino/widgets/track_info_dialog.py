@@ -302,6 +302,14 @@ class TrackInfoDialog(Adw.Dialog):
         dur_row.add_css_class("property")
         meta_group.add(dur_row)
 
+        if self._track.quality_detail_str:
+            qual_row = Adw.ActionRow(
+                title="Qualidade do Áudio",
+                subtitle=self._track.quality_detail_str,
+            )
+            qual_row.add_css_class("property")
+            meta_group.add(qual_row)
+
         plays_row = Adw.ActionRow(
             title="Reproduções",
             subtitle=_format_play_count(self._track.play_count),

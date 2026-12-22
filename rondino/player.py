@@ -281,6 +281,7 @@ class PlayerController(GObject.Object):
         # Playback queue & state
         self._original_queue: list[Track] = []
         self._queue: list[Track] = []
+        self._played_history: list[Track] = []
         self._current_index: int = -1
         self._is_playing: bool = False
         self._shuffle: bool = False
@@ -345,6 +346,25 @@ class PlayerController(GObject.Object):
             (idx, self._queue[idx])
             for idx in range(self._current_index + 1, len(self._queue))
         ]
+
+    @property
+    def played_history(self) -> list[Track]:
+        """Return recently played tracks in this session (most recent first)."""
+        return list(self._played_history)
+
+    def clear_history(self) -> None:
+        if self._played_history:
+            self._played_history.clear()
+            self.emit("queue-changed")
+
+    def _record_session_history(self, track: Track | None) -> None:
+        if track is None:
+            return
+        if self._played_history and self._played_history[0].track_id == track.track_id:
+            return
+        self._played_history.insert(0, track)
+        if len(self._played_history) > 30:
+            self._played_history = self._played_history[:30]
 
     @property
     def is_playing(self) -> bool:
@@ -870,6 +890,7 @@ class PlayerController(GObject.Object):
         return None
 
     def _load_track(self, index: int, autoplay: bool = True) -> None:
+        prev_track = self.current_track
         self._emit_save_position()
         self._cancel_sleep_fade()
         self._cancel_crossfade()
@@ -880,6 +901,8 @@ class PlayerController(GObject.Object):
         if track is None:
             self.stop()
             return
+        if prev_track is not None and prev_track.track_id != track.track_id:
+            self._record_session_history(prev_track)
 
         self._duration = float(max(1, track.duration))
         initial_pos = self._initial_start_position(track)
@@ -1093,6 +1116,7 @@ class PlayerController(GObject.Object):
         self._cancel_crossfade()
         self._clear_gapless_pending()
         self._mark_current_track_played()
+        self._record_session_history(self.current_track)
 
         outgoing = self._active_deck
         incoming = self._standby_deck
@@ -1291,6 +1315,7 @@ class PlayerController(GObject.Object):
             return
 
         self._mark_current_track_played()
+        self._record_session_history(self.current_track)
         self._current_index = next_idx
         track = self._queue[next_idx]
         self._position = 0.0

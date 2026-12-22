@@ -16,6 +16,7 @@ from rondino.artwork import load_item_cover_async
 from rondino.library import LibraryManager
 from rondino.models import Track, format_duration, format_remaining
 from rondino.player import PlayerController
+from rondino.widgets.audio_quality_badge import AudioQualityBadge
 from rondino.widgets.content_badge import ContentRatingBadge
 
 
@@ -42,6 +43,8 @@ class FloatingPlayerBar(Adw.BreakpointBin):
     __gsignals__ = {
         "album-clicked": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "favorite-toggled": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
+        "fullscreen-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "mini-player-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     COVER_SIZE = 40
@@ -155,6 +158,8 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._remaining_lbl.set_visible(True)
             self._shuffle_btn.set_visible(True)
             self._repeat_btn.set_visible(True)
+            self._mini_player_btn.set_visible(True)
+            self._fullscreen_btn.set_visible(True)
         elif value == 1:
             self._bar.add_css_class("compact-bar")
             self._bar.set_spacing(6)
@@ -163,6 +168,8 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._remaining_lbl.set_visible(True)
             self._shuffle_btn.set_visible(True)
             self._repeat_btn.set_visible(True)
+            self._mini_player_btn.set_visible(False)
+            self._fullscreen_btn.set_visible(True)
         else:
             self._bar.add_css_class("compact-bar")
             self._bar.set_spacing(6)
@@ -171,6 +178,8 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._remaining_lbl.set_visible(False)
             self._shuffle_btn.set_visible(False)
             self._repeat_btn.set_visible(False)
+            self._mini_player_btn.set_visible(False)
+            self._fullscreen_btn.set_visible(False)
 
     @property
     def lyrics_toggle(self) -> Gtk.ToggleButton:
@@ -321,19 +330,29 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         title_row.append(self._title_lbl)
         title_row.append(self._rating_badge)
 
+        sub_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=5,
+            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.FILL,
+            hexpand=True,
+        )
         self._subtitle_lbl = Gtk.Label(
             label="Nenhuma música tocando",
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             lines=1,
             width_chars=1,
-            hexpand=True,
+            hexpand=False,
         )
         self._subtitle_lbl.add_css_class("caption")
         self._subtitle_lbl.add_css_class("dim-label")
+        self._quality_badge = AudioQualityBadge(compact=True)
+        sub_row.append(self._subtitle_lbl)
+        sub_row.append(self._quality_badge)
 
         text_col.append(title_row)
-        text_col.append(self._subtitle_lbl)
+        text_col.append(sub_row)
         box.append(text_col)
 
         self._fav_btn = Gtk.Button(
@@ -526,9 +545,29 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._queue_toggle.add_css_class("flat")
         self._queue_toggle.add_css_class("floating-secondary-btn")
 
+        self._mini_player_btn = Gtk.Button(
+            icon_name="window-new-symbolic",
+            tooltip_text="Mini Player (Ctrl+M)",
+            valign=Gtk.Align.CENTER,
+        )
+        self._mini_player_btn.add_css_class("flat")
+        self._mini_player_btn.add_css_class("floating-secondary-btn")
+        self._mini_player_btn.connect("clicked", lambda _b: self.emit("mini-player-requested"))
+
+        self._fullscreen_btn = Gtk.Button(
+            icon_name="view-fullscreen-symbolic",
+            tooltip_text="Tela Cheia — Tocando Agora (F11)",
+            valign=Gtk.Align.CENTER,
+        )
+        self._fullscreen_btn.add_css_class("flat")
+        self._fullscreen_btn.add_css_class("floating-secondary-btn")
+        self._fullscreen_btn.connect("clicked", lambda _b: self.emit("fullscreen-requested"))
+
         box.append(self._volume_btn)
         box.append(self._lyrics_toggle)
         box.append(self._queue_toggle)
+        box.append(self._mini_player_btn)
+        box.append(self._fullscreen_btn)
         return wrapper
 
     def _build_compact_volume_popover(self) -> Gtk.Popover:
@@ -661,6 +700,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._cover_btn.set_sensitive(False)
             self._title_lbl.set_label("Rondino")
             self._rating_badge.set_rating(None)
+            self._quality_badge.set_item(None)
             self._subtitle_lbl.set_label("Nenhuma música tocando")
             self._scale.set_sensitive(False)
             self._last_elapsed_text = "0:00"
@@ -691,6 +731,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._cover_btn.set_sensitive(True)
         self._title_lbl.set_label(track.title)
         self._rating_badge.set_rating(track.content_rating)
+        self._quality_badge.set_item(track)
         self._subtitle_lbl.set_label(track.subtitle)
         self._scale.set_sensitive(True)
 
@@ -740,6 +781,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         )
         self._title_lbl.set_label(current.title)
         self._rating_badge.set_rating(current.content_rating)
+        self._quality_badge.set_item(current)
         self._subtitle_lbl.set_label(current.subtitle)
         if current.has_lyrics:
             self._lyrics_toggle.set_sensitive(True)

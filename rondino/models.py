@@ -85,6 +85,11 @@ class Track(GObject.Object):
     saved_position = GObject.Property(type=float, default=0.0)
     skip_when_shuffling = GObject.Property(type=bool, default=False)
     content_rating = GObject.Property(type=object, default=None)  # "explicit" | "clean" | None
+    audio_codec = GObject.Property(type=str, default="")
+    sample_rate = GObject.Property(type=int, default=0)  # Hz
+    bit_depth = GObject.Property(type=int, default=0)  # bits
+    bitrate = GObject.Property(type=int, default=0)  # bps
+    is_lossless = GObject.Property(type=bool, default=False)
 
     def __init__(
         self,
@@ -116,6 +121,11 @@ class Track(GObject.Object):
         saved_position: float = 0.0,
         skip_when_shuffling: bool = False,
         content_rating: str | None = None,
+        audio_codec: str = "",
+        sample_rate: int = 0,
+        bit_depth: int = 0,
+        bitrate: int = 0,
+        is_lossless: bool = False,
         synced_lyrics: list[tuple[float, str]] | None = None,
         plain_lyrics: str = "",
     ) -> None:
@@ -149,6 +159,11 @@ class Track(GObject.Object):
             saved_position=max(0.0, float(saved_position)),
             skip_when_shuffling=bool(skip_when_shuffling),
             content_rating=normalized_rating,
+            audio_codec=str(audio_codec or ""),
+            sample_rate=max(0, int(sample_rate)),
+            bit_depth=max(0, int(bit_depth)),
+            bitrate=max(0, int(bitrate)),
+            is_lossless=bool(is_lossless),
         )
         self.synced_lyrics: list[tuple[float, str]] = list(synced_lyrics) if synced_lyrics else []
         self.plain_lyrics: str = plain_lyrics
@@ -164,6 +179,40 @@ class Track(GObject.Object):
     @property
     def subtitle(self) -> str:
         return f"{self.artist} — {self.album}"
+
+    @property
+    def quality_tier(self) -> str:
+        """Return 'hi-res', 'lossless', or '' according to Apple Music audio quality tiers."""
+        if not self.is_lossless:
+            return ""
+        if self.bit_depth >= 24 or self.sample_rate > 48000:
+            return "hi-res"
+        return "lossless"
+
+    @property
+    def quality_detail_str(self) -> str:
+        """Return human-readable technical quality string (e.g. 'FLAC • 24-bit / 96 kHz')."""
+        parts: list[str] = []
+        if self.audio_codec:
+            parts.append(self.audio_codec)
+        if self.is_lossless:
+            spec: list[str] = []
+            if self.bit_depth > 0:
+                spec.append(f"{self.bit_depth}-bit")
+            if self.sample_rate > 0:
+                khz = self.sample_rate / 1000.0
+                khz_str = f"{int(khz)}" if abs(khz - round(khz)) < 0.05 else f"{khz:.1f}"
+                spec.append(f"{khz_str} kHz")
+            if spec:
+                parts.append(" / ".join(spec))
+        else:
+            if self.bitrate >= 1000:
+                parts.append(f"{int(round(self.bitrate / 1000.0))} kbps")
+            if self.sample_rate > 0:
+                khz = self.sample_rate / 1000.0
+                khz_str = f"{int(khz)}" if abs(khz - round(khz)) < 0.05 else f"{khz:.1f}"
+                parts.append(f"{khz_str} kHz")
+        return " • ".join(parts)
 
 
 class Album(GObject.Object):
@@ -219,6 +268,25 @@ class Album(GObject.Object):
             if t.content_rating == "clean":
                 has_clean = True
         return "clean" if has_clean else None
+
+    @property
+    def quality_tier(self) -> str:
+        """Return highest lossless tier present in this album ('hi-res', 'lossless', or '')."""
+        has_lossless = False
+        for t in self.tracks:
+            tier = t.quality_tier
+            if tier == "hi-res":
+                return "hi-res"
+            if tier == "lossless":
+                has_lossless = True
+        return "lossless" if has_lossless else ""
+
+    @property
+    def quality_detail_str(self) -> str:
+        best = next((t for t in self.tracks if t.quality_tier == "hi-res"), None)
+        if best is None:
+            best = next((t for t in self.tracks if t.quality_tier == "lossless"), None)
+        return best.quality_detail_str if best is not None else ""
 
     @property
     def disc_numbers(self) -> list[int]:
@@ -312,3 +380,22 @@ class Playlist(GObject.Object):
             if t.content_rating == "clean":
                 has_clean = True
         return "clean" if has_clean else None
+
+    @property
+    def quality_tier(self) -> str:
+        """Return highest lossless tier present in this album ('hi-res', 'lossless', or '')."""
+        has_lossless = False
+        for t in self.tracks:
+            tier = t.quality_tier
+            if tier == "hi-res":
+                return "hi-res"
+            if tier == "lossless":
+                has_lossless = True
+        return "lossless" if has_lossless else ""
+
+    @property
+    def quality_detail_str(self) -> str:
+        best = next((t for t in self.tracks if t.quality_tier == "hi-res"), None)
+        if best is None:
+            best = next((t for t in self.tracks if t.quality_tier == "lossless"), None)
+        return best.quality_detail_str if best is not None else ""

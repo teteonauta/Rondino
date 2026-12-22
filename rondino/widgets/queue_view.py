@@ -71,6 +71,57 @@ class QueuePanel(Adw.Bin):
             hexpand=True,
         )
 
+        # --- Session Playback History (Apple Music–style, above Now Playing) ---
+        self._history_header_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+            visible=False,
+        )
+        self._history_toggle = Gtk.ToggleButton(
+            active=False,
+            hexpand=True,
+            tooltip_text="Mostrar / ocultar músicas tocadas recentemente",
+        )
+        self._history_toggle.add_css_class("flat")
+        hist_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hist_icon = Gtk.Image.new_from_icon_name("document-open-recent-symbolic")
+        hist_icon.set_pixel_size(14)
+        hist_icon.add_css_class("dim-label")
+        self._history_lbl = Gtk.Label(label="Histórico", xalign=0.0, hexpand=True)
+        self._history_lbl.add_css_class("caption-heading")
+        self._history_lbl.add_css_class("dim-label")
+        self._history_chevron = Gtk.Image.new_from_icon_name("pan-end-symbolic")
+        self._history_chevron.set_pixel_size(12)
+        self._history_chevron.add_css_class("dim-label")
+        hist_btn_box.append(hist_icon)
+        hist_btn_box.append(self._history_lbl)
+        hist_btn_box.append(self._history_chevron)
+        self._history_toggle.set_child(hist_btn_box)
+        self._history_toggle.connect("toggled", self._on_history_toggled)
+        self._history_header_box.append(self._history_toggle)
+        queue_box.append(self._history_header_box)
+
+        self._history_revealer = Gtk.Revealer(
+            transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+            transition_duration=160,
+            reveal_child=False,
+        )
+        self._history_list = Gtk.ListBox(
+            selection_mode=Gtk.SelectionMode.NONE,
+            activate_on_single_click=True,
+        )
+        self._history_list.add_css_class("navigation-sidebar")
+        self._history_list.connect("row-activated", self._on_history_row_activated)
+        hist_scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            max_content_height=190,
+            propagate_natural_height=True,
+            child=self._history_list,
+        )
+        self._history_revealer.set_child(hist_scroll)
+        queue_box.append(self._history_revealer)
+
         # --- Now Playing header (static widgets updated in-place) ---
         self._now_heading = Gtk.Label(label="Tocando Agora", xalign=0.0, margin_start=4)
         self._now_heading.add_css_class("caption-heading")
@@ -359,17 +410,116 @@ class QueuePanel(Adw.Bin):
 
         self._refresh_idle_id = GLib.idle_add(_run)
 
+    def _on_history_toggled(self, btn: Gtk.ToggleButton) -> None:
+        opened = bool(btn.get_active())
+        self._history_revealer.set_reveal_child(opened)
+        self._history_chevron.set_from_icon_name(
+            "pan-down-symbolic" if opened else "pan-end-symbolic"
+        )
+
+    def _on_history_row_activated(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
+        trk: Track | None = getattr(row, "track", None)
+        if trk is not None:
+            self._player.play_track(trk)
+
+    def _rebuild_history_list(self, history: list[Track]) -> None:
+        child = self._history_list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._history_list.remove(child)
+            child = nxt
+
+        has_hist = bool(history)
+        self._history_header_box.set_visible(has_hist)
+        if not has_hist:
+            self._history_revealer.set_reveal_child(False)
+            return
+
+        self._history_lbl.set_label(f"Histórico ({len(history)})")
+        for trk in history[:20]:
+            row = Gtk.ListBoxRow()
+            row.track = trk  # type: ignore[attr-defined]
+            box = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=8,
+                margin_top=4,
+                margin_bottom=4,
+                margin_start=6,
+                margin_end=4,
+            )
+            cov_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
+            cov_frame.add_css_class("track-row-cover")
+            cov_frame.set_size_request(30, 30)
+            img = Gtk.Image(pixel_size=30)
+            cov_frame.append(img)
+            img.set_from_paintable(
+                load_item_cover_async(trk, size=60, on_ready=lambda tex, i=img: i.set_from_paintable(tex))
+            )
+            box.append(cov_frame)
+
+            text_col = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                spacing=1,
+                hexpand=True,
+                valign=Gtk.Align.CENTER,
+            )
+            tl = Gtk.Label(
+                label=trk.title,
+                xalign=0.0,
+                ellipsize=Pango.EllipsizeMode.END,
+                single_line_mode=True,
+                width_chars=1,
+            )
+            tl.add_css_class("track-row-title")
+            al = Gtk.Label(
+                label=trk.artist,
+                xalign=0.0,
+                ellipsize=Pango.EllipsizeMode.END,
+                single_line_mode=True,
+                width_chars=1,
+            )
+            al.add_css_class("caption")
+            al.add_css_class("dim-label")
+            text_col.append(tl)
+            text_col.append(al)
+            box.append(text_col)
+
+            play_next_btn = Gtk.Button(
+                icon_name="list-add-symbolic",
+                tooltip_text="Reproduzir a Seguir",
+                valign=Gtk.Align.CENTER,
+            )
+            play_next_btn.add_css_class("flat")
+            play_next_btn.add_css_class("queue-remove-btn")
+            play_next_btn.connect("clicked", lambda _b, t=trk: self._player.play_next([t]))
+            box.append(play_next_btn)
+
+            play_later_btn = Gtk.Button(
+                icon_name="go-bottom-symbolic",
+                tooltip_text="Tocar depois (fim da fila)",
+                valign=Gtk.Align.CENTER,
+            )
+            play_later_btn.add_css_class("flat")
+            play_later_btn.add_css_class("queue-remove-btn")
+            play_later_btn.connect("clicked", lambda _b, t=trk: self._player.play_later([t]))
+            box.append(play_later_btn)
+
+            row.set_child(box)
+            self._history_list.append(row)
+
     def refresh(self) -> None:
         self._dirty = False
         current = self._player.current_track
         upcoming = self._player.upcoming_tracks
+        history = self._player.played_history
 
-        if current is None and not upcoming:
+        if current is None and not upcoming and not history:
             self._store.remove_all()
             self._stack.set_visible_child_name("empty")
             return
 
         self._stack.set_visible_child_name("queue")
+        self._rebuild_history_list(history)
 
         has_cur = current is not None
         self._now_heading.set_visible(has_cur)

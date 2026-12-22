@@ -910,3 +910,227 @@ button.rating-star-btn.is-starred {
     box-shadow: inset 0 2px 0 0 @accent_bg_color;
     background-color: alpha(@accent_bg_color, 0.10);
 }
+
+/* ==========================================================================
+ * Audio Quality Badge (Lossless / Hi-Res Lossless — Apple Music inspired)
+ * ========================================================================== */
+
+.audio-quality-badge {
+    padding: 2px 7px;
+    border-radius: 5px;
+    background-color: alpha(@window_fg_color, 0.09);
+    border: 1px solid alpha(@window_fg_color, 0.14);
+    color: @window_fg_color;
+}
+
+.audio-quality-badge.compact {
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+
+.audio-quality-badge .audio-quality-label {
+    font-size: 0.72em;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.audio-quality-badge.compact .audio-quality-label {
+    font-size: 0.68em;
+}
+
+.audio-quality-badge.hi-res {
+    background-color: alpha(@accent_bg_color, 0.16);
+    border-color: alpha(@accent_bg_color, 0.34);
+    color: @accent_color;
+}
+
+.audio-quality-badge.on-stage {
+    background-color: alpha(#ffffff, 0.14);
+    border-color: alpha(#ffffff, 0.24);
+    color: rgba(255, 255, 255, 0.92);
+}
+
+.audio-quality-badge.on-stage.hi-res {
+    background-color: alpha(#ffffff, 0.22);
+    border-color: alpha(#ffffff, 0.38);
+    color: #ffffff;
+}
+
+/* ==========================================================================
+ * Fullscreen 'Tocando Agora' Stage Mode
+ * ========================================================================== */
+
+.fullscreen-stage {
+    color: #ffffff;
+}
+
+.stage-context-label {
+    font-size: 0.88em;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.74);
+}
+
+.stage-cover-shadow {
+    border-radius: 18px;
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.50);
+}
+
+.stage-cover-frame {
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.stage-title {
+    font-size: 1.55em;
+    font-weight: 800;
+    color: #ffffff;
+}
+
+.stage-subtitle {
+    font-size: 1.02em;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.78);
+}
+
+.stage-time-label {
+    color: rgba(255, 255, 255, 0.68);
+}
+
+button.stage-icon-btn,
+togglebutton.stage-icon-btn {
+    color: rgba(255, 255, 255, 0.84);
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+}
+
+button.stage-icon-btn:hover,
+togglebutton.stage-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+}
+
+togglebutton.stage-icon-btn:checked,
+button.stage-icon-btn.accent-active {
+    background-color: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+}
+
+button.stage-transport-btn {
+    color: #ffffff;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+}
+
+button.stage-transport-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+button.stage-play-btn {
+    min-width: 56px;
+    min-height: 56px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: #ffffff;
+    color: #141418;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.30);
+    transition: transform 110ms ease, background-color 110ms ease;
+}
+
+button.stage-play-btn:hover {
+    background-color: rgba(255, 255, 255, 0.92);
+}
+
+scale.stage-progress-scale {
+    padding: 6px 0;
+    margin: 0;
+}
+
+scale.stage-progress-scale trough {
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+scale.stage-progress-scale highlight {
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: #ffffff;
+}
+
+scale.stage-progress-scale slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
+    border-radius: 999px;
+    background-color: #ffffff;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+/* Giant synchronized lyrics on Fullscreen Stage Mode */
+.stage-lyrics .lyrics-mode-badge {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.90);
+}
+
+.stage-lyrics button.lyrics-line-btn {
+    padding: 10px 14px;
+    border-radius: 14px;
+}
+
+.stage-lyrics button.lyrics-line-btn:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.stage-lyrics button.lyrics-line-btn .lyrics-line-label {
+    font-size: 2.05em;
+    font-weight: 800;
+    line-height: 1.24;
+    color: #ffffff;
+}
+
+.stage-lyrics button.lyrics-line-btn.past {
+    opacity: 0.34;
+}
+
+.stage-lyrics button.lyrics-line-btn.upcoming {
+    opacity: 0.48;
+}
+
+.stage-lyrics button.lyrics-line-btn.active {
+    opacity: 1.0;
+}
+
+.stage-lyrics button.lyrics-line-btn.active .lyrics-line-label {
+    color: #ffffff;
+}
+
+.stage-lyrics .lyrics-plain-text {
+    font-size: 1.48em;
+    line-height: 1.56;
+    color: rgba(255, 255, 255, 0.92);
+}
+
+/* ==========================================================================
+ * Floating Mini Player & Queue History
+ * ========================================================================== */
+
+window.mini-player-window {
+    background-color: @window_bg_color;
+}
+
+window.mini-player-window button.is-favorite {
+    color: @accent_color;
+}
+
+button.stage-icon-btn.is-favorite {
+    color: #f5c242;
+}
+
+button.queue-history-toggle {
+    padding: 4px 8px;
+    border-radius: 8px;
+}

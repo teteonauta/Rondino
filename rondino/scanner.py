@@ -25,8 +25,11 @@ from rondino.models import Album, Track, natural_sort_key
 
 logger = logging.getLogger(__name__)
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 _THREAD_LOCAL = threading.local()
+
+_LOSSLESS_CODECS: frozenset[str] = frozenset({"FLAC", "ALAC", "WAV", "AIFF", "WAVPACK", "APE"})
+_LOSSLESS_EXTENSIONS: frozenset[str] = frozenset({".flac", ".wav", ".aiff", ".aif", ".wv", ".ape"})
 
 AUDIO_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -457,6 +460,11 @@ def _entry_to_track(entry: dict) -> Track:
         is_favorite=False,
         play_count=0,
         content_rating=normalize_content_rating(entry.get("content_rating")),
+        audio_codec=str(entry.get("audio_codec") or ""),
+        sample_rate=int(entry.get("sample_rate") or 0),
+        bit_depth=int(entry.get("bit_depth") or 0),
+        bitrate=int(entry.get("bitrate") or 0),
+        is_lossless=bool(entry.get("is_lossless") or False),
         synced_lyrics=synced,
         plain_lyrics=str(entry.get("plain_lyrics") or ""),
     )
@@ -490,6 +498,11 @@ def _track_to_entry(
         "cover_path": track.cover_path,
         "added_order": track.added_order,
         "content_rating": track.content_rating,
+        "audio_codec": track.audio_codec,
+        "sample_rate": track.sample_rate,
+        "bit_depth": track.bit_depth,
+        "bitrate": track.bitrate,
+        "is_lossless": track.is_lossless,
         "synced_lyrics": [[ts, txt] for ts, txt in track.synced_lyrics],
         "plain_lyrics": track.plain_lyrics,
     }
@@ -535,6 +548,63 @@ def load_cached_library(music_dirs: list[Path]) -> ScanResult | None:
     albums = group_tracks_into_albums(tracks)
     tracks.sort(key=lambda t: natural_sort_key(t.title))
     return ScanResult(music_dirs=roots, albums=albums, tracks=tracks)
+
+
+def _extract_audio_quality(
+    audio_path: Path,
+    info: GstPbutils.DiscovererInfo,
+    tags: Gst.TagList,
+) -> tuple[str, int, int, int, bool]:
+    """Return (codec_label, sample_rate_hz, bit_depth, bitrate_bps, is_lossless)."""
+    streams = info.get_audio_streams()
+    stream = streams[0] if streams else None
+
+    sample_rate = int(stream.get_sample_rate()) if stream is not None else 0
+    bit_depth = int(stream.get_depth()) if stream is not None else 0
+    bitrate = int(stream.get_bitrate()) if stream is not None else 0
+    if bitrate <= 0:
+        ok_br, tag_br = tags.get_uint(Gst.TAG_BITRATE)
+        if ok_br and tag_br > 0:
+            bitrate = int(tag_br)
+
+    caps_str = ""
+    if stream is not None:
+        caps = stream.get_caps()
+        if caps is not None:
+            caps_str = caps.to_string().lower()
+    ok_c, tag_codec = tags.get_string(Gst.TAG_AUDIO_CODEC)
+    codec_hint = (tag_codec or "").lower() if ok_c else ""
+    ext = audio_path.suffix.lower()
+
+    if "flac" in caps_str or "flac" in codec_hint or ext == ".flac":
+        codec = "FLAC"
+    elif "alac" in caps_str or "apple lossless" in codec_hint or "alac" in codec_hint:
+        codec = "ALAC"
+    elif "wavpack" in caps_str or ext == ".wv":
+        codec = "WAVPACK"
+    elif "ape" in caps_str or "monkey" in codec_hint or ext == ".ape":
+        codec = "APE"
+    elif "x-raw" in caps_str or "pcm" in codec_hint or ext in (".wav", ".aiff", ".aif"):
+        codec = "AIFF" if ext in (".aiff", ".aif") else "WAV"
+    elif "opus" in caps_str or "opus" in codec_hint or ext == ".opus":
+        codec = "Opus"
+    elif "vorbis" in caps_str or "vorbis" in codec_hint or ext in (".ogg", ".oga"):
+        codec = "Vorbis"
+    elif "mpeg" in caps_str and ("layer=(int)3" in caps_str or "mp3" in codec_hint or ext == ".mp3"):
+        codec = "MP3"
+    elif "aac" in caps_str or "aac" in codec_hint or ext in (".m4a", ".m4b", ".aac", ".mp4"):
+        codec = "AAC"
+    elif "wma" in caps_str or ext == ".wma":
+        codec = "WMA"
+    else:
+        codec = ext.lstrip(".").upper()
+
+    is_lossless = codec.upper() in _LOSSLESS_CODECS or (
+        ext in _LOSSLESS_EXTENSIONS and codec.upper() not in ("MP3", "AAC", "OPUS", "VORBIS")
+    )
+    if is_lossless and bit_depth <= 0:
+        bit_depth = 16
+    return codec, sample_rate, bit_depth, bitrate, is_lossless
 
 
 def _discover_single_file(
@@ -600,6 +670,9 @@ def _discover_single_file(
 
     is_compilation = _extract_is_compilation(tags, album_artist)
     content_rating = extract_content_rating(tags)
+    audio_codec, sample_rate, bit_depth, bitrate, is_lossless = _extract_audio_quality(
+        audio_path, info, tags
+    )
 
     year = 0
     ok_dt, dt = tags.get_date_time(Gst.TAG_DATE_TIME)
@@ -652,6 +725,11 @@ def _discover_single_file(
         is_favorite=False,
         play_count=0,
         content_rating=content_rating,
+        audio_codec=audio_codec,
+        sample_rate=sample_rate,
+        bit_depth=bit_depth,
+        bitrate=bitrate,
+        is_lossless=is_lossless,
         synced_lyrics=synced_lyrics,
         plain_lyrics=plain_lyrics,
     )

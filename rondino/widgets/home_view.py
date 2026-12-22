@@ -25,6 +25,7 @@ from rondino.models import Album, Playlist, Track, natural_sort_key
 from rondino.player import PlayerController
 from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
+from rondino.widgets.track_menu import TrackContextMenuController
 
 _POSTER_WIDTH = 224
 _POSTER_HEIGHT = 292
@@ -673,6 +674,10 @@ class HomeView(Adw.Bin):
         "navigate-view": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "open-preferences": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "toast-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "create-playlist-with-track": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "create-playlist-with-tracks": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "edit-playlist": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "delete-playlist": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
     }
 
     def __init__(self, library: LibraryManager, player: PlayerController) -> None:
@@ -688,30 +693,65 @@ class HomeView(Adw.Bin):
         self._playlist_cards: dict[str, list[tuple[bool, _FeaturedPosterCard | _HomeCard]]] = defaultdict(list)
         self._ctx_album: Album | None = None
         self._ctx_playlist: Playlist | None = None
+        self._ctx_genre: tuple[str, list[Track]] | None = None
+
+        # Full track context menu for track cards on Home
+        self._track_menu = TrackContextMenuController(
+            owner=self,
+            library=self._library,
+            player=self._player,
+            action_prefix="home-trk",
+            show_album_nav=True,
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+            on_create_playlist_with_track=lambda t: self.emit("create-playlist-with-track", t),
+            on_navigate_album=lambda aid: self.emit("navigate-album", aid),
+            on_navigate_artist=lambda art: self.emit("navigate-artist", art),
+        )
 
         # Context menu actions (matching AlbumsView & PlaylistsOverview)
         self._album_actions = Gio.SimpleActionGroup()
         for name, cb in (
             ("play", self._on_ctx_album_play),
+            ("shuffle", self._on_ctx_album_shuffle),
             ("play-next", self._on_ctx_album_play_next),
             ("play-later", self._on_ctx_album_play_later),
+            ("toggle-favorites", self._on_ctx_album_toggle_favorites),
+            ("new-playlist", self._on_ctx_album_new_playlist),
             ("open", self._on_ctx_album_open),
             ("go-artist", self._on_ctx_album_artist),
         ):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self._album_actions.add_action(act)
+        alb_to_pl = Gio.SimpleAction.new("to-playlist", GLib.VariantType.new("s"))
+        alb_to_pl.connect("activate", self._on_ctx_album_to_playlist)
+        self._album_actions.add_action(alb_to_pl)
 
         self._pl_actions = Gio.SimpleActionGroup()
         for name, cb in (
             ("play", self._on_ctx_pl_play),
+            ("shuffle", self._on_ctx_pl_shuffle),
             ("play-next", self._on_ctx_pl_play_next),
             ("play-later", self._on_ctx_pl_play_later),
             ("open", self._on_ctx_pl_open),
+            ("edit", self._on_ctx_pl_edit),
+            ("delete", self._on_ctx_pl_delete),
         ):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self._pl_actions.add_action(act)
+
+        self._genre_actions = Gio.SimpleActionGroup()
+        for name, cb in (
+            ("play", self._on_ctx_genre_play),
+            ("shuffle", self._on_ctx_genre_shuffle),
+            ("play-next", self._on_ctx_genre_play_next),
+            ("play-later", self._on_ctx_genre_play_later),
+            ("open", self._on_ctx_genre_open),
+        ):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", cb)
+            self._genre_actions.add_action(act)
 
         # Single vertical ScrolledWindow so the greeting scrolls naturally with the shelves
         # (just like Apple Music on macOS) and never feels cramped above the first row!
@@ -1329,6 +1369,7 @@ class HomeView(Adw.Bin):
                 cover_size=_SHELF_COVER_SIZE,
                 on_open=lambda g=gname: self.emit("navigate-genre", g),
                 on_play=lambda ts=trks: self._play_tracks(ts),
+                on_right_click=lambda w, x, y, g=gname, ts=trks: self._on_genre_right_click(w, g, ts, x, y),
                 search_text=gname,
             )
             card.load_genre_cover(gname)
@@ -1409,6 +1450,7 @@ class HomeView(Adw.Bin):
                 self.emit("navigate-album", aid) if aid else self._play_track(t)
             ),
             on_play=lambda t=track: self._play_track(t),
+            on_right_click=lambda w, x, y, t=track: self._track_menu.popup(w, x, y, t),
             content_rating=track.content_rating,
             search_text=f"{track.title} {track.artist} {track.album} {track.genre}",
         )
@@ -1443,9 +1485,34 @@ class HomeView(Adw.Bin):
         menu = Gio.Menu()
         play_sec = Gio.Menu()
         play_sec.append("Reproduzir Álbum", "home-alb.play")
+        play_sec.append("Ordem Aleatória", "home-alb.shuffle")
         play_sec.append("Reproduzir a Seguir", "home-alb.play-next")
-        play_sec.append("Reproduzir por Último", "home-alb.play-later")
+        play_sec.append("Tocar depois (fim da fila)", "home-alb.play-later")
         menu.append_section(None, play_sec)
+
+        if album.tracks:
+            lib_sec = Gio.Menu()
+            all_fav = all(t.is_favorite for t in album.tracks)
+            lib_sec.append(
+                "Remover dos Favoritos" if all_fav else "Adicionar aos Favoritos",
+                "home-alb.toggle-favorites",
+            )
+            pl_sub = Gio.Menu()
+            new_sec = Gio.Menu()
+            new_sec.append("Nova Playlist…", "home-alb.new-playlist")
+            pl_sub.append_section(None, new_sec)
+            user_pls = self._library.get_user_playlists()
+            if user_pls:
+                ex_sec = Gio.Menu()
+                for pl in user_pls:
+                    item = Gio.MenuItem.new(pl.name, None)
+                    item.set_action_and_target_value(
+                        "home-alb.to-playlist", GLib.Variant.new_string(pl.playlist_id)
+                    )
+                    ex_sec.append_item(item)
+                pl_sub.append_section(None, ex_sec)
+            lib_sec.append_submenu("Adicionar à Playlist", pl_sub)
+            menu.append_section(None, lib_sec)
 
         nav_sec = Gio.Menu()
         nav_sec.append("Abrir Álbum", "home-alb.open")
@@ -1468,13 +1535,23 @@ class HomeView(Adw.Bin):
         if playlist.tracks:
             play_sec = Gio.Menu()
             play_sec.append("Reproduzir Playlist", "home-pl.play")
+            play_sec.append("Ordem Aleatória", "home-pl.shuffle")
             play_sec.append("Reproduzir a Seguir", "home-pl.play-next")
-            play_sec.append("Reproduzir por Último", "home-pl.play-later")
+            play_sec.append("Tocar depois (fim da fila)", "home-pl.play-later")
             menu.append_section(None, play_sec)
 
         nav_sec = Gio.Menu()
         nav_sec.append("Abrir Playlist", "home-pl.open")
         menu.append_section(None, nav_sec)
+
+        if not playlist.is_favorites:
+            edit_sec = Gio.Menu()
+            edit_sec.append(
+                "Editar Regras…" if playlist.is_smart else "Editar Playlist…",
+                "home-pl.edit",
+            )
+            edit_sec.append("Excluir Playlist…", "home-pl.delete")
+            menu.append_section(None, edit_sec)
 
         popup_context_menu(
             anchor_widget=widget,
@@ -1484,9 +1561,37 @@ class HomeView(Adw.Bin):
             action_groups={"home-pl": self._pl_actions},
         )
 
+    def _on_genre_right_click(
+        self, widget: Gtk.Widget, genre_name: str, tracks: list[Track], x: float, y: float
+    ) -> None:
+        self._ctx_genre = (genre_name, list(tracks))
+        menu = Gio.Menu()
+        play_sec = Gio.Menu()
+        play_sec.append(f'Reproduzir "{genre_name}"', "home-genre.play")
+        play_sec.append("Ordem Aleatória", "home-genre.shuffle")
+        play_sec.append("Reproduzir a Seguir", "home-genre.play-next")
+        play_sec.append("Tocar depois (fim da fila)", "home-genre.play-later")
+        menu.append_section(None, play_sec)
+
+        nav_sec = Gio.Menu()
+        nav_sec.append("Explorar Gênero", "home-genre.open")
+        menu.append_section(None, nav_sec)
+
+        popup_context_menu(
+            anchor_widget=widget,
+            x=x,
+            y=y,
+            menu_model=menu,
+            action_groups={"home-genre": self._genre_actions},
+        )
+
     def _on_ctx_album_play(self, *_a: object) -> None:
         if self._ctx_album is not None:
             self._play_album(self._ctx_album)
+
+    def _on_ctx_album_shuffle(self, *_a: object) -> None:
+        if self._ctx_album is not None and self._ctx_album.tracks:
+            self._player.play_shuffled(self._ctx_album.tracks)
 
     def _on_ctx_album_play_next(self, *_a: object) -> None:
         if self._ctx_album is not None and self._ctx_album.tracks:
@@ -1497,6 +1602,37 @@ class HomeView(Adw.Bin):
         if self._ctx_album is not None and self._ctx_album.tracks:
             self._player.play_later(self._ctx_album.tracks)
             self.emit("toast-requested", f'"{self._ctx_album.title}" adicionado ao final da fila')
+
+    def _on_ctx_album_toggle_favorites(self, *_a: object) -> None:
+        alb = self._ctx_album
+        if alb is None or not alb.tracks:
+            return
+        target = not all(t.is_favorite for t in alb.tracks)
+        self._library.set_tracks_favorite(alb.tracks, target)
+        msg = (
+            f'"{alb.title}" adicionado aos Favoritos'
+            if target
+            else f'"{alb.title}" removido dos Favoritos'
+        )
+        self.emit("toast-requested", msg)
+
+    def _on_ctx_album_new_playlist(self, *_a: object) -> None:
+        alb = self._ctx_album
+        if alb is not None and alb.tracks:
+            self.emit("create-playlist-with-tracks", list(alb.tracks))
+
+    def _on_ctx_album_to_playlist(self, _act: Gio.SimpleAction, param: GLib.Variant) -> None:
+        alb = self._ctx_album
+        if alb is None or not alb.tracks:
+            return
+        pl = self._library.get_playlist(param.get_string())
+        if pl is None:
+            return
+        added = self._library.add_tracks_to_playlist(alb.tracks, pl)
+        if added > 0:
+            self.emit("toast-requested", f'"{alb.title}" adicionado a "{pl.name}"')
+        else:
+            self.emit("toast-requested", f'"{alb.title}" já está em "{pl.name}"')
 
     def _on_ctx_album_open(self, *_a: object) -> None:
         if self._ctx_album is not None:
@@ -1509,6 +1645,11 @@ class HomeView(Adw.Bin):
     def _on_ctx_pl_play(self, *_a: object) -> None:
         if self._ctx_playlist is not None:
             self._play_playlist(self._ctx_playlist)
+
+    def _on_ctx_pl_shuffle(self, *_a: object) -> None:
+        if self._ctx_playlist is not None and self._ctx_playlist.tracks:
+            self._player.play_shuffled(self._ctx_playlist.tracks)
+            self._library.record_recent_playback(playlist=self._ctx_playlist)
 
     def _on_ctx_pl_play_next(self, *_a: object) -> None:
         if self._ctx_playlist is not None and self._ctx_playlist.tracks:
@@ -1523,3 +1664,33 @@ class HomeView(Adw.Bin):
     def _on_ctx_pl_open(self, *_a: object) -> None:
         if self._ctx_playlist is not None:
             self.emit("navigate-playlist", self._ctx_playlist)
+
+    def _on_ctx_pl_edit(self, *_a: object) -> None:
+        if self._ctx_playlist is not None and not self._ctx_playlist.is_favorites:
+            self.emit("edit-playlist", self._ctx_playlist)
+
+    def _on_ctx_pl_delete(self, *_a: object) -> None:
+        if self._ctx_playlist is not None and not self._ctx_playlist.is_favorites:
+            self.emit("delete-playlist", self._ctx_playlist)
+
+    def _on_ctx_genre_play(self, *_a: object) -> None:
+        if self._ctx_genre is not None:
+            self._play_tracks(self._ctx_genre[1])
+
+    def _on_ctx_genre_shuffle(self, *_a: object) -> None:
+        if self._ctx_genre is not None and self._ctx_genre[1]:
+            self._player.play_shuffled(self._ctx_genre[1])
+
+    def _on_ctx_genre_play_next(self, *_a: object) -> None:
+        if self._ctx_genre is not None and self._ctx_genre[1]:
+            self._player.play_next(self._ctx_genre[1])
+            self.emit("toast-requested", f'Gênero "{self._ctx_genre[0]}" tocará a seguir')
+
+    def _on_ctx_genre_play_later(self, *_a: object) -> None:
+        if self._ctx_genre is not None and self._ctx_genre[1]:
+            self._player.play_later(self._ctx_genre[1])
+            self.emit("toast-requested", f'Gênero "{self._ctx_genre[0]}" adicionado ao final da fila')
+
+    def _on_ctx_genre_open(self, *_a: object) -> None:
+        if self._ctx_genre is not None:
+            self.emit("navigate-genre", self._ctx_genre[0])

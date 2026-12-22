@@ -16,6 +16,7 @@ from rondino.artwork import load_item_cover_async
 from rondino.library import LibraryManager
 from rondino.models import Album, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
+from rondino.widgets.audio_quality_badge import AudioQualityBadge
 from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
 from rondino.widgets.harmonic_grid import (
@@ -271,6 +272,7 @@ class AlbumsView(Adw.Bin):
         if self._selected_album is not None and self._selected_album.album_id == track.album_id:
             self._set_detail_cover_async(self._selected_album)
             self._detail_rating_badge.set_rating(self._selected_album.content_rating)
+            self._detail_quality_badge.set_item(self._selected_album)
             if self._selected_album.has_multiple_discs:
                 self._render_multi_disc_tracks(self._selected_album)
 
@@ -504,16 +506,25 @@ class AlbumsView(Adw.Bin):
         )
         self._detail_artist.add_css_class("detail-subtitle")
 
+        meta_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.CENTER,
+        )
         self._detail_meta = Gtk.Label(
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             width_chars=1,
         )
         self._detail_meta.add_css_class("detail-meta")
+        self._detail_quality_badge = AudioQualityBadge(compact=False)
+        meta_row.append(self._detail_meta)
+        meta_row.append(self._detail_quality_badge)
 
         text_top.append(detail_title_row)
         text_top.append(self._detail_artist)
-        text_top.append(self._detail_meta)
+        text_top.append(meta_row)
 
         actions_row = Adw.WrapBox(
             child_spacing=8,
@@ -810,6 +821,7 @@ class AlbumsView(Adw.Bin):
         self._set_detail_cover_async(album)
         self._detail_title.set_label(album.title)
         self._detail_rating_badge.set_rating(album.content_rating)
+        self._detail_quality_badge.set_item(album)
         self._detail_artist.set_label(album.artist)
         parts: list[str] = []
         if album.is_compilation:

@@ -184,10 +184,17 @@ class _ProgressiveLyricLabel(Gtk.Widget):
 class LyricsPanel(Adw.Bin):
     """Side panel displaying synced (progressive Apple Music sweep) or plain lyrics."""
 
-    def __init__(self, player: PlayerController, library: LibraryManager | None = None) -> None:
+    def __init__(
+        self,
+        player: PlayerController,
+        library: LibraryManager | None = None,
+        *,
+        show_header: bool = True,
+    ) -> None:
         super().__init__(vexpand=True, hexpand=False)
         self.add_css_class("lyrics-panel")
         self._player = player
+        self._show_header = show_header
         self._current_track: Track | None = None
         # Each entry: (start_ts, end_ts, button, progressive_label)
         self._synced_lines: list[tuple[float, float, Gtk.Button, _ProgressiveLyricLabel]] = []
@@ -460,8 +467,8 @@ class LyricsPanel(Adw.Bin):
         self._title_lbl.set_label(track.title)
         self._rating_badge.set_rating(track.content_rating)
         self._artist_lbl.set_label(track.artist)
-        self._header.set_visible(True)
-        self._header_sep.set_visible(True)
+        self._header.set_visible(self._show_header)
+        self._header_sep.set_visible(self._show_header)
 
         if track.synced_lyrics:
             self._mode_badge.set_label("Sincronizada")

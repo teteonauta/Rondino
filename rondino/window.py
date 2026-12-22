@@ -32,6 +32,8 @@ from rondino.widgets.genres_view import GenresView
 from rondino.widgets.home_view import HomeView
 from rondino.widgets.library_maintenance_dialog import LibraryMaintenanceDialog
 from rondino.widgets.lyrics_view import LyricsPanel
+from rondino.widgets.mini_player import MiniPlayerWindow
+from rondino.widgets.now_playing_fullscreen import NowPlayingFullscreenView
 from rondino.widgets.playlist_dialog import PlaylistEditorDialog
 from rondino.widgets.playlists_view import PlaylistDetailView, PlaylistsOverview
 from rondino.widgets.preferences_dialog import PreferencesDialog
@@ -90,6 +92,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._in_background: bool = False
         self._force_quit: bool = False
         self._is_shutdown: bool = False
+        self._in_fullscreen_stage: bool = False
+        self._mini_player: MiniPlayerWindow | None = None
         self._tint_css_provider = Gtk.CssProvider()
         self._tint_token: int = 0
         self._active_tint_palette: list[RGB] | None = None
@@ -225,7 +229,25 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._floating_player.queue_toggle.connect("toggled", self._on_queue_toggle)
         self._player.connect("queue-changed", lambda _p: self._sync_drawer_clear_btn())
         self._player.connect("track-changed", lambda _p, _t: self._sync_drawer_clear_btn())
-        self._root_overlay = Gtk.Overlay(child=self._right_drawer)
+
+        # Stage stack switching smoothly between the main library UI and Fullscreen 'Tocando Agora'
+        self._fullscreen_view = NowPlayingFullscreenView(
+            player=self._player,
+            library=self._library,
+        )
+        self._fullscreen_view.connect("exit-requested", lambda _v: self.exit_fullscreen_stage())
+
+        self._stage_stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=220,
+            vexpand=True,
+            hexpand=True,
+        )
+        self._stage_stack.add_named(self._right_drawer, "main")
+        self._stage_stack.add_named(self._fullscreen_view, "stage")
+        self._stage_stack.set_visible_child_name("main")
+
+        self._root_overlay = Gtk.Overlay(child=self._stage_stack)
         self.set_content(self._root_overlay)
 
         # Smooth spring-animated sidebar collapse below 820sp (keeps content spacious!)
@@ -334,6 +356,11 @@ class RondinoWindow(Adw.ApplicationWindow):
         # Dynamic section populated based on active view (Albums / Artists)
         self._primary_menu.append_section("Ordenar por", self._sort_menu_section)
 
+        view_section = Gio.Menu()
+        view_section.append("Tela Cheia (Tocando Agora)", "win.fullscreen-stage")
+        view_section.append("Mini Player", "win.mini-player")
+        self._primary_menu.append_section(None, view_section)
+
         actions_section = Gio.Menu()
         actions_section.append("Atualizar Biblioteca", "win.rescan-library")
         actions_section.append("Manutenção da Biblioteca…", "win.library-maintenance")
@@ -347,6 +374,14 @@ class RondinoWindow(Adw.ApplicationWindow):
         app_section.append("Sobre o Rondino", "app.about")
         app_section.append("Sair", "app.quit")
         self._primary_menu.append_section(None, app_section)
+
+        fs_action = Gio.SimpleAction.new("fullscreen-stage", None)
+        fs_action.connect("activate", lambda *_a: self.toggle_fullscreen_stage())
+        self.add_action(fs_action)
+
+        mini_action = Gio.SimpleAction.new("mini-player", None)
+        mini_action.connect("activate", lambda *_a: self.toggle_mini_player())
+        self.add_action(mini_action)
 
         rescan_action = Gio.SimpleAction.new("rescan-library", None)
         rescan_action.connect("activate", lambda *_a: self._on_rescan_library())
@@ -469,6 +504,8 @@ class RondinoWindow(Adw.ApplicationWindow):
                 "Adicionada aos Favoritos" if fav else "Removida dos Favoritos"
             ),
         )
+        self._floating_player.connect("fullscreen-requested", lambda _b: self.toggle_fullscreen_stage())
+        self._floating_player.connect("mini-player-requested", lambda _b: self.toggle_mini_player())
 
         self._bottom_fade_scrim = Gtk.Box(
             hexpand=True,
@@ -639,6 +676,16 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._home_view.connect("navigate-view", lambda _v, vid: self.navigate_to_view(vid))
         self._home_view.connect("open-preferences", lambda _v: self._open_preferences_dialog())
         self._home_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
+        self._home_view.connect(
+            "create-playlist-with-track",
+            lambda _v, trk: self._on_create_playlist_requested(initial_track=trk),
+        )
+        self._home_view.connect(
+            "create-playlist-with-tracks",
+            lambda _v, trks: self._on_create_playlist_requested(initial_tracks=trks),
+        )
+        self._home_view.connect("edit-playlist", lambda _v, pl: self.open_edit_playlist_dialog(pl))
+        self._home_view.connect("delete-playlist", lambda _v, pl: self.confirm_delete_playlist(pl))
 
         self._artists_view.connect("navigate-album", lambda _v, aid: self.navigate_to_album(aid))
         self._artists_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
@@ -1686,6 +1733,18 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             self._player.previous_track()
             return True
 
+        if ctrl and keyval in (Gdk.KEY_m, Gdk.KEY_M):
+            self.toggle_mini_player()
+            return True
+
+        if keyval == Gdk.KEY_F11:
+            self.toggle_fullscreen_stage()
+            return True
+
+        if keyval == Gdk.KEY_Escape and self._in_fullscreen_stage:
+            self.exit_fullscreen_stage()
+            return True
+
         if keyval == Gdk.KEY_Escape and self._right_drawer.get_show_sidebar():
             self._right_drawer.set_show_sidebar(False)
             return True
@@ -1699,14 +1758,62 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
 
         return False
 
+    # ------------------------------------------------------------------
+    # Fullscreen Stage Mode & Floating Mini Player
+    # ------------------------------------------------------------------
+
+    def enter_fullscreen_stage(self) -> None:
+        if self._in_fullscreen_stage:
+            return
+        dismiss_active_context_menu(self)
+        self._floating_player.dismiss_popovers()
+        if hasattr(self, "_menu_btn"):
+            self._menu_btn.popdown()
+        if self._right_drawer.get_show_sidebar():
+            self._right_drawer.set_show_sidebar(False)
+        self._in_fullscreen_stage = True
+        self._stage_stack.set_visible_child_name("stage")
+        self.fullscreen()
+
+    def exit_fullscreen_stage(self) -> None:
+        if not self._in_fullscreen_stage:
+            return
+        self._in_fullscreen_stage = False
+        self._fullscreen_view.pause_animations()
+        self._stage_stack.set_visible_child_name("main")
+        self.unfullscreen()
+
+    def toggle_fullscreen_stage(self) -> None:
+        if self._in_fullscreen_stage:
+            self.exit_fullscreen_stage()
+        else:
+            self.enter_fullscreen_stage()
+
+    def toggle_mini_player(self) -> None:
+        if self._mini_player is None:
+            app = self.get_application()
+            self._mini_player = MiniPlayerWindow(
+                application=app,
+                player=self._player,
+                library=self._library,
+                on_restore_main=self.restore_from_background,
+            )
+        if self._mini_player.get_visible():
+            self._mini_player.set_visible(False)
+        else:
+            self._mini_player.present()
+
     def enter_background_mode(self) -> None:
         """Hide the main window cleanly while keeping playback & MPRIS2 controls active."""
+        if self._in_fullscreen_stage:
+            self.exit_fullscreen_stage()
         dismiss_active_context_menu(self)
         self._floating_player.dismiss_popovers()
         if hasattr(self, "_menu_btn"):
             self._menu_btn.popdown()
         self._lyrics_panel.pause_animations()
         self._home_view.pause_animations()
+        self._fullscreen_view.pause_animations()
         self.set_focus(None)
 
         if not self._in_background:
@@ -1782,6 +1889,11 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             self._search_debounce_id = 0
         self._lyrics_panel.pause_animations()
         self._home_view.pause_animations()
+        self._fullscreen_view.pause_animations()
+        if self._mini_player is not None:
+            self._mini_player.cleanup()
+            self._mini_player.destroy()
+            self._mini_player = None
         display = Gdk.Display.get_default()
         if display is not None:
             try:
