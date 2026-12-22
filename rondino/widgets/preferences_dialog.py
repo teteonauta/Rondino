@@ -177,7 +177,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         page = Adw.PreferencesPage(
             name="audio",
             title="Áudio",
-            icon_name="multimedia-volume-control-symbolic",
+            icon_name="audio-volume-high-symbolic",
         )
 
         # --- Group 1: Transições (Gapless & Crossfade) ---
