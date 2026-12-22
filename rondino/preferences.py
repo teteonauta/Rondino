@@ -13,6 +13,13 @@ import gi
 gi.require_version("GLib", "2.0")
 from gi.repository import GLib
 
+from rondino.audio_effects import (
+    CROSSFADE_MAX_SECONDS,
+    CROSSFADE_MIN_SECONDS,
+    EQ_PRESET_IDS,
+    REPLAYGAIN_MODE_IDS,
+    normalize_eq_bands,
+)
 from rondino.scanner import get_music_directory
 
 logger = logging.getLogger(__name__)
@@ -75,6 +82,14 @@ class PreferencesStore:
             "show_track_covers": True,
             "startup_view": "recent",
             "background_playback": False,
+            "gapless_playback": True,
+            "crossfade_enabled": False,
+            "crossfade_seconds": 4,
+            "sound_check": False,
+            "replaygain_mode": "track",
+            "eq_enabled": False,
+            "eq_preset": "flat",
+            "eq_bands": [0.0] * 10,
         }
         self._load()
 
@@ -140,6 +155,27 @@ class PreferencesStore:
                     self._data["startup_view"] = startup
                 if isinstance(raw.get("background_playback"), bool):
                     self._data["background_playback"] = raw["background_playback"]
+                if isinstance(raw.get("gapless_playback"), bool):
+                    self._data["gapless_playback"] = raw["gapless_playback"]
+                if isinstance(raw.get("crossfade_enabled"), bool):
+                    self._data["crossfade_enabled"] = raw["crossfade_enabled"]
+                cf_sec = raw.get("crossfade_seconds")
+                if isinstance(cf_sec, int) and not isinstance(cf_sec, bool):
+                    self._data["crossfade_seconds"] = max(
+                        CROSSFADE_MIN_SECONDS, min(CROSSFADE_MAX_SECONDS, cf_sec)
+                    )
+                if isinstance(raw.get("sound_check"), bool):
+                    self._data["sound_check"] = raw["sound_check"]
+                rg_mode = raw.get("replaygain_mode")
+                if rg_mode in REPLAYGAIN_MODE_IDS:
+                    self._data["replaygain_mode"] = rg_mode
+                if isinstance(raw.get("eq_enabled"), bool):
+                    self._data["eq_enabled"] = raw["eq_enabled"]
+                eq_preset = raw.get("eq_preset")
+                if eq_preset in EQ_PRESET_IDS:
+                    self._data["eq_preset"] = eq_preset
+                if "eq_bands" in raw:
+                    self._data["eq_bands"] = normalize_eq_bands(raw.get("eq_bands"))
         except Exception as exc:
             logger.warning("Falha ao ler preferências %s: %s", self._path, exc)
 
@@ -322,4 +358,94 @@ class PreferencesStore:
         flag = bool(value)
         if self._data.get("background_playback") != flag:
             self._data["background_playback"] = flag
+            self._save()
+
+    @property
+    def gapless_playback(self) -> bool:
+        return bool(self._data.get("gapless_playback", True))
+
+    @gapless_playback.setter
+    def gapless_playback(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("gapless_playback") != flag:
+            self._data["gapless_playback"] = flag
+            self._save()
+
+    @property
+    def crossfade_enabled(self) -> bool:
+        return bool(self._data.get("crossfade_enabled", False))
+
+    @crossfade_enabled.setter
+    def crossfade_enabled(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("crossfade_enabled") != flag:
+            self._data["crossfade_enabled"] = flag
+            self._save()
+
+    @property
+    def crossfade_seconds(self) -> int:
+        raw = self._data.get("crossfade_seconds", 4)
+        val = int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else 4
+        return max(CROSSFADE_MIN_SECONDS, min(CROSSFADE_MAX_SECONDS, val))
+
+    @crossfade_seconds.setter
+    def crossfade_seconds(self, seconds: int) -> None:
+        clamped = max(CROSSFADE_MIN_SECONDS, min(CROSSFADE_MAX_SECONDS, int(seconds)))
+        if self._data.get("crossfade_seconds") != clamped:
+            self._data["crossfade_seconds"] = clamped
+            self._save()
+
+    @property
+    def sound_check(self) -> bool:
+        return bool(self._data.get("sound_check", False))
+
+    @sound_check.setter
+    def sound_check(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("sound_check") != flag:
+            self._data["sound_check"] = flag
+            self._save()
+
+    @property
+    def replaygain_mode(self) -> str:
+        val = str(self._data.get("replaygain_mode") or "track")
+        return val if val in REPLAYGAIN_MODE_IDS else "track"
+
+    @replaygain_mode.setter
+    def replaygain_mode(self, mode: str) -> None:
+        if mode in REPLAYGAIN_MODE_IDS and self._data.get("replaygain_mode") != mode:
+            self._data["replaygain_mode"] = mode
+            self._save()
+
+    @property
+    def eq_enabled(self) -> bool:
+        return bool(self._data.get("eq_enabled", False))
+
+    @eq_enabled.setter
+    def eq_enabled(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("eq_enabled") != flag:
+            self._data["eq_enabled"] = flag
+            self._save()
+
+    @property
+    def eq_preset(self) -> str:
+        val = str(self._data.get("eq_preset") or "flat")
+        return val if val in EQ_PRESET_IDS else "flat"
+
+    @eq_preset.setter
+    def eq_preset(self, preset_id: str) -> None:
+        if preset_id in EQ_PRESET_IDS and self._data.get("eq_preset") != preset_id:
+            self._data["eq_preset"] = preset_id
+            self._save()
+
+    @property
+    def eq_bands(self) -> list[float]:
+        return normalize_eq_bands(self._data.get("eq_bands"))
+
+    @eq_bands.setter
+    def eq_bands(self, bands: list[float]) -> None:
+        norm = normalize_eq_bands(bands)
+        if self._data.get("eq_bands") != norm:
+            self._data["eq_bands"] = norm
             self._save()

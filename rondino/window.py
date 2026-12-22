@@ -103,9 +103,14 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._style_manager.connect("notify::dark", lambda *_a: self._apply_dynamic_tint_css())
 
         self._player = PlayerController()
+        self._player.apply_audio_preferences(self._prefs)
         self._player.connect("track-played", lambda _p, trk: self._library.record_play(trk))
         self._player.connect("track-changed", self._on_player_track_changed_for_tint)
         self._player.connect("state-changed", self._on_player_state_changed)
+        self._player.connect(
+            "sleep-timer-triggered",
+            lambda _p: self.show_toast("Reprodução pausada pelo temporizador"),
+        )
         self._library.connect("track-updated", self._on_library_track_updated_for_tint)
         self._mpris = MprisService(window=self, player=self._player, library=self._library)
 
@@ -644,6 +649,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             prefs=self._prefs,
             on_folders_changed=self._on_music_folders_changed,
             on_show_track_covers_changed=self._on_show_track_covers_changed,
+            player=self._player,
         )
         dialog.present(self)
 

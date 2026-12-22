@@ -1,9 +1,11 @@
-"""GStreamer-backed audio playback engine with Shuffle, Repeat, and Up Next queue."""
+"""GStreamer dual-deck audio playback engine with Gapless, Crossfade, ReplayGain, EQ, and Sleep Timer."""
 
 from __future__ import annotations
 
 import logging
+import math
 import random
+import threading
 import time
 
 import gi
@@ -13,6 +15,12 @@ gi.require_version("GObject", "2.0")
 gi.require_version("Gst", "1.0")
 from gi.repository import GLib, GObject, Gst
 
+from rondino.audio_effects import (
+    CROSSFADE_MAX_SECONDS,
+    CROSSFADE_MIN_SECONDS,
+    REPLAYGAIN_MODE_IDS,
+    normalize_eq_bands,
+)
 from rondino.models import Track
 
 logger = logging.getLogger(__name__)
@@ -20,12 +28,206 @@ logger = logging.getLogger(__name__)
 REPEAT_MODES: tuple[str, ...] = ("off", "all", "one")
 
 
-class PlayerController(GObject.Object):
-    """Manages audio playback via GStreamer playbin with Apple Music queue semantics.
+class _AudioDeck:
+    """Single GStreamer playbin deck with configurable ReplayGain + 10-band EQ audio-filter."""
 
-    Supports real local URIs via GStreamer and timer-driven simulation for mock
-    tracks, plus Shuffle, Repeat (off/all/one), Play Next, Play Later, and scrub
-    holding (never skips to next track while the user is dragging the slider).
+    def __init__(
+        self,
+        deck_name: str,
+        *,
+        on_eos,
+        on_error,
+        on_stream_start,
+        on_about_to_finish,
+    ) -> None:
+        self.deck_name = deck_name
+        self.playbin = Gst.ElementFactory.make("playbin", f"rondino-{deck_name}")
+        self.bus: Gst.Bus | None = None
+        self.eq: Gst.Element | None = None
+        self.rgvolume: Gst.Element | None = None
+        self.rglimiter: Gst.Element | None = None
+        self.awaiting_initial_stream_start: bool = False
+        self._filter_sound_check: bool | None = None
+        self._filter_album_mode: bool = False
+        self._current_uri: str = ""
+
+        if self.playbin is not None:
+            # Never open a video window when playing MP3/FLAC/M4A files with embedded cover art
+            null_vsink = Gst.ElementFactory.make("fakesink", f"rondino-null-vsink-{deck_name}")
+            if null_vsink is not None:
+                self.playbin.set_property("video-sink", null_vsink)
+            self.playbin.set_property("volume", 0.8)
+            self.playbin.connect("about-to-finish", lambda _pb: on_about_to_finish(self))
+
+            bus = self.playbin.get_bus()
+            if bus is not None:
+                self.bus = bus
+                bus.add_signal_watch()
+                bus.connect("message::eos", lambda _b, _m: on_eos(self))
+                bus.connect("message::error", lambda _b, msg: on_error(self, msg))
+                bus.connect("message::stream-start", lambda _b, _m: on_stream_start(self))
+
+    def build_audio_filter(
+        self,
+        *,
+        sound_check: bool,
+        album_mode: bool,
+        eq_enabled: bool,
+        eq_bands: list[float],
+    ) -> None:
+        """Create and attach the GStreamer audio-filter bin for ReplayGain + 10-band EQ."""
+        if self.playbin is None:
+            return
+
+        fbin = Gst.Bin.new(f"rondino-filter-{self.deck_name}")
+        chain: list[Gst.Element] = []
+
+        conv_in = Gst.ElementFactory.make("audioconvert", None)
+        if conv_in is not None:
+            chain.append(conv_in)
+
+        rgvol: Gst.Element | None = None
+        rglim: Gst.Element | None = None
+        if sound_check:
+            rgvol = Gst.ElementFactory.make("rgvolume", None)
+            if rgvol is not None:
+                rgvol.set_property("album-mode", bool(album_mode))
+                rgvol.set_property("headroom", 6.0)
+                rgvol.set_property("pre-amp", 0.0)
+                rgvol.set_property("fallback-gain", -2.0)
+                chain.append(rgvol)
+            else:
+                logger.warning("Plugin GStreamer 'rgvolume' não encontrado; ReplayGain indisponível.")
+
+            rglim = Gst.ElementFactory.make("rglimiter", None)
+            if rglim is not None:
+                rglim.set_property("enabled", True)
+                chain.append(rglim)
+
+        eq = Gst.ElementFactory.make("equalizer-10bands", None)
+        if eq is not None:
+            gains = eq_bands if eq_enabled else [0.0] * 10
+            for idx in range(10):
+                eq.set_property(f"band{idx}", float(gains[idx]))
+            chain.append(eq)
+        else:
+            logger.warning("Plugin GStreamer 'equalizer-10bands' não encontrado; equalizador indisponível.")
+
+        conv_out = Gst.ElementFactory.make("audioconvert", None)
+        if conv_out is not None and len(chain) > 0:
+            chain.append(conv_out)
+
+        if not chain:
+            self.eq = None
+            self.rgvolume = None
+            self.rglimiter = None
+            self.playbin.set_property("audio-filter", None)
+            self._filter_sound_check = sound_check
+            self._filter_album_mode = album_mode
+            return
+
+        for elem in chain:
+            fbin.add(elem)
+        linked_ok = True
+        for i in range(len(chain) - 1):
+            if not chain[i].link(chain[i + 1]):
+                linked_ok = False
+                logger.warning(
+                    "Falha ao conectar filtro de áudio %s -> %s",
+                    chain[i].get_name(),
+                    chain[i + 1].get_name(),
+                )
+                break
+
+        if not linked_ok:
+            self.eq = None
+            self.rgvolume = None
+            self.rglimiter = None
+            self.playbin.set_property("audio-filter", None)
+            return
+
+        sink_pad = chain[0].get_static_pad("sink")
+        src_pad = chain[-1].get_static_pad("src")
+        if sink_pad is not None and src_pad is not None:
+            fbin.add_pad(Gst.GhostPad.new("sink", sink_pad))
+            fbin.add_pad(Gst.GhostPad.new("src", src_pad))
+            self.playbin.set_property("audio-filter", fbin)
+            self.eq = eq
+            self.rgvolume = rgvol
+            self.rglimiter = rglim
+            self._filter_sound_check = sound_check
+            self._filter_album_mode = album_mode
+
+    def apply_equalizer(self, enabled: bool, bands: list[float]) -> None:
+        if self.eq is None:
+            return
+        gains = bands if enabled else [0.0] * 10
+        for idx in range(10):
+            self.eq.set_property(f"band{idx}", float(gains[idx]))
+
+    def apply_replaygain_mode(self, album_mode: bool) -> None:
+        self._filter_album_mode = bool(album_mode)
+        if self.rgvolume is not None:
+            self.rgvolume.set_property("album-mode", bool(album_mode))
+
+    def set_uri(self, uri: str) -> None:
+        self._current_uri = uri
+        if self.playbin is not None:
+            self.playbin.set_property("uri", uri)
+
+    def set_volume(self, volume: float) -> None:
+        if self.playbin is not None:
+            self.playbin.set_property("volume", max(0.0, min(1.0, float(volume))))
+
+    def set_state(self, state: Gst.State) -> None:
+        if self.playbin is not None:
+            self.playbin.set_state(state)
+
+    def stop(self) -> None:
+        self.awaiting_initial_stream_start = False
+        self._current_uri = ""
+        if self.playbin is not None:
+            self.playbin.set_state(Gst.State.NULL)
+
+    def seek(self, position_seconds: float) -> None:
+        if self.playbin is not None:
+            self.playbin.seek_simple(
+                Gst.Format.TIME,
+                Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                int(max(0.0, position_seconds) * Gst.SECOND),
+            )
+
+    def query_position(self) -> tuple[bool, int]:
+        if self.playbin is None:
+            return False, 0
+        return self.playbin.query_position(Gst.Format.TIME)
+
+    def query_duration(self) -> tuple[bool, int]:
+        if self.playbin is None:
+            return False, 0
+        return self.playbin.query_duration(Gst.Format.TIME)
+
+    def shutdown(self) -> None:
+        self.stop()
+        if self.bus is not None:
+            try:
+                self.bus.remove_signal_watch()
+            except Exception:
+                pass
+            self.bus = None
+
+
+class PlayerController(GObject.Object):
+    """Manages audio playback via dual GStreamer playbin decks with Apple Music semantics.
+
+    Features:
+    - Real local URIs via GStreamer + timer-driven simulation for mock tracks
+    - Gapless playback (`about-to-finish` + `stream-start`)
+    - Smooth equal-power dual-deck Crossfade (1..12 seconds)
+    - Sound Check / ReplayGain (`rgvolume` + `rglimiter`, track or album mode)
+    - Live 10-band Equalizer (`equalizer-10bands`)
+    - Sleep Timer (countdown with smooth fade-out, or end-of-current-track)
+    - Shuffle, Repeat (off/all/one), Play Next, Play Later, and scrub holding
     """
 
     __gsignals__ = {
@@ -38,6 +240,8 @@ class PlayerController(GObject.Object):
         "shuffle-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
         "repeat-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "seeked": (GObject.SignalFlags.RUN_FIRST, None, (float,)),
+        "sleep-timer-changed": (GObject.SignalFlags.RUN_FIRST, None, (int, bool)),
+        "sleep-timer-triggered": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self) -> None:
@@ -45,21 +249,34 @@ class PlayerController(GObject.Object):
         if not Gst.is_initialized():
             Gst.init(None)
 
-        self._bus: Gst.Bus | None = None
-        self._playbin = Gst.ElementFactory.make("playbin", "rondino-playbin")
-        if self._playbin is not None:
-            # Never open a video window when playing MP3/FLAC/M4A files with embedded cover art
-            null_vsink = Gst.ElementFactory.make("fakesink", "rondino-null-videosink")
-            if null_vsink is not None:
-                self._playbin.set_property("video-sink", null_vsink)
-            self._playbin.set_property("volume", 0.8)
-            bus = self._playbin.get_bus()
-            if bus is not None:
-                self._bus = bus
-                bus.add_signal_watch()
-                bus.connect("message::eos", self._on_gst_eos)
-                bus.connect("message::error", self._on_gst_error)
+        # Audio processing settings
+        self._gapless_enabled: bool = True
+        self._crossfade_enabled: bool = False
+        self._crossfade_seconds: int = 4
+        self._sound_check_enabled: bool = False
+        self._replaygain_mode: str = "track"  # "track" | "album"
+        self._eq_enabled: bool = False
+        self._eq_bands: list[float] = [0.0] * 10
 
+        # Dual decks for seamless gapless & equal-power crossfade
+        self._deck_a = _AudioDeck(
+            "deck-a",
+            on_eos=self._on_deck_eos,
+            on_error=self._on_deck_error,
+            on_stream_start=self._on_deck_stream_start,
+            on_about_to_finish=self._on_deck_about_to_finish,
+        )
+        self._deck_b = _AudioDeck(
+            "deck-b",
+            on_eos=self._on_deck_eos,
+            on_error=self._on_deck_error,
+            on_stream_start=self._on_deck_stream_start,
+            on_about_to_finish=self._on_deck_about_to_finish,
+        )
+        self._active_deck: _AudioDeck = self._deck_a
+        self._standby_deck: _AudioDeck = self._deck_b
+
+        # Playback queue & state
         self._original_queue: list[Track] = []
         self._queue: list[Track] = []
         self._current_index: int = -1
@@ -76,6 +293,32 @@ class PlayerController(GObject.Object):
         self._play_counted: bool = False
         self._last_tick: float = 0.0
         self._tick_source_id: int = 0
+
+        # Gapless transition state (shared between streaming thread and main thread)
+        self._gapless_lock = threading.Lock()
+        self._gapless_pending_index: int | None = None
+        self._gapless_pending_deck: _AudioDeck | None = None
+
+        # Crossfade state
+        self._crossfade_active: bool = False
+        self._crossfade_start_time: float = 0.0
+        self._crossfade_duration: float = 0.0
+        self._crossfade_outgoing: _AudioDeck | None = None
+        self._crossfade_timer_id: int = 0
+
+        # Sleep Timer state
+        self._sleep_remaining: int = 0  # seconds
+        self._sleep_preset_minutes: int = 0
+        self._sleep_end_of_track: bool = False
+        self._sleep_timer_id: int = 0
+        self._sleep_fade_timer_id: int = 0
+        self._sleep_fade_start: float = 0.0
+
+        self._rebuild_deck_filters(preserve_playback=False)
+
+    # ------------------------------------------------------------------
+    # Properties
+    # ------------------------------------------------------------------
 
     @property
     def current_track(self) -> Track | None:
@@ -125,12 +368,276 @@ class PlayerController(GObject.Object):
     def volume(self) -> float:
         return self._volume
 
+    @property
+    def gapless_enabled(self) -> bool:
+        return self._gapless_enabled
+
+    @property
+    def crossfade_enabled(self) -> bool:
+        return self._crossfade_enabled
+
+    @property
+    def crossfade_seconds(self) -> int:
+        return self._crossfade_seconds
+
+    @property
+    def sound_check_enabled(self) -> bool:
+        return self._sound_check_enabled
+
+    @property
+    def replaygain_mode(self) -> str:
+        return self._replaygain_mode
+
+    @property
+    def eq_enabled(self) -> bool:
+        return self._eq_enabled
+
+    @property
+    def eq_bands(self) -> list[float]:
+        return list(self._eq_bands)
+
+    @property
+    def sleep_timer_remaining(self) -> int:
+        return self._sleep_remaining
+
+    @property
+    def sleep_timer_preset_minutes(self) -> int:
+        return self._sleep_preset_minutes
+
+    @property
+    def sleep_timer_end_of_track(self) -> bool:
+        return self._sleep_end_of_track
+
+    @property
+    def sleep_timer_active(self) -> bool:
+        return self._sleep_end_of_track or self._sleep_remaining > 0
+
+    # ------------------------------------------------------------------
+    # Audio Settings (Gapless, Crossfade, ReplayGain/Sound Check, EQ)
+    # ------------------------------------------------------------------
+
+    def set_gapless_enabled(self, enabled: bool) -> None:
+        self._gapless_enabled = bool(enabled)
+        if not self._gapless_enabled:
+            self._clear_gapless_pending()
+
+    def set_crossfade(self, enabled: bool, seconds: int | None = None) -> None:
+        self._crossfade_enabled = bool(enabled)
+        if seconds is not None:
+            self._crossfade_seconds = max(
+                CROSSFADE_MIN_SECONDS, min(CROSSFADE_MAX_SECONDS, int(seconds))
+            )
+        if self._crossfade_enabled:
+            self._clear_gapless_pending()
+
+    def set_sound_check(self, enabled: bool, replaygain_mode: str | None = None) -> None:
+        new_enabled = bool(enabled)
+        new_mode = (
+            replaygain_mode
+            if replaygain_mode in REPLAYGAIN_MODE_IDS
+            else self._replaygain_mode
+        )
+        enabled_changed = new_enabled != self._sound_check_enabled
+        mode_changed = new_mode != self._replaygain_mode
+        self._sound_check_enabled = new_enabled
+        self._replaygain_mode = new_mode
+
+        if enabled_changed:
+            self._rebuild_deck_filters(preserve_playback=True)
+        elif mode_changed:
+            album_mode = new_mode == "album"
+            self._deck_a.apply_replaygain_mode(album_mode)
+            self._deck_b.apply_replaygain_mode(album_mode)
+
+    def set_equalizer(self, enabled: bool, bands: list[float] | None = None) -> None:
+        self._eq_enabled = bool(enabled)
+        if bands is not None:
+            self._eq_bands = normalize_eq_bands(bands)
+        self._deck_a.apply_equalizer(self._eq_enabled, self._eq_bands)
+        self._deck_b.apply_equalizer(self._eq_enabled, self._eq_bands)
+
+    def set_eq_band(self, index: int, gain_db: float) -> None:
+        if 0 <= index < 10:
+            clamped = round(max(-12.0, min(12.0, float(gain_db))), 1)
+            self._eq_bands[index] = clamped
+            if self._eq_enabled:
+                if self._deck_a.eq is not None:
+                    self._deck_a.eq.set_property(f"band{index}", clamped)
+                if self._deck_b.eq is not None:
+                    self._deck_b.eq.set_property(f"band{index}", clamped)
+
+    def apply_audio_preferences(self, prefs: object) -> None:
+        """Apply persisted audio settings from PreferencesStore without interrupting startup."""
+        self._gapless_enabled = bool(getattr(prefs, "gapless_playback", True))
+        self._crossfade_enabled = bool(getattr(prefs, "crossfade_enabled", False))
+        cf_sec = getattr(prefs, "crossfade_seconds", 4)
+        self._crossfade_seconds = max(
+            CROSSFADE_MIN_SECONDS, min(CROSSFADE_MAX_SECONDS, int(cf_sec))
+        )
+        self._sound_check_enabled = bool(getattr(prefs, "sound_check", False))
+        rg_mode = str(getattr(prefs, "replaygain_mode", "track"))
+        self._replaygain_mode = rg_mode if rg_mode in REPLAYGAIN_MODE_IDS else "track"
+        self._eq_enabled = bool(getattr(prefs, "eq_enabled", False))
+        self._eq_bands = normalize_eq_bands(getattr(prefs, "eq_bands", None))
+        self._rebuild_deck_filters(preserve_playback=False)
+
+    def _rebuild_deck_filters(self, *, preserve_playback: bool) -> None:
+        """Rebuild ReplayGain + EQ audio-filter bins on both decks cleanly."""
+        album_mode = self._replaygain_mode == "album"
+        self._cancel_crossfade()
+        self._clear_gapless_pending()
+
+        # Standby deck is always idle -> safe to reconfigure directly
+        self._standby_deck.stop()
+        self._standby_deck.build_audio_filter(
+            sound_check=self._sound_check_enabled,
+            album_mode=album_mode,
+            eq_enabled=self._eq_enabled,
+            eq_bands=self._eq_bands,
+        )
+
+        # Active deck: preserve playback position if a real track is currently loaded
+        track = self.current_track
+        should_restore = (
+            preserve_playback
+            and track is not None
+            and not self._mock_mode
+            and bool(track.uri)
+        )
+        saved_pos = self._position
+        was_playing = self._is_playing
+
+        self._active_deck.stop()
+        self._active_deck.build_audio_filter(
+            sound_check=self._sound_check_enabled,
+            album_mode=album_mode,
+            eq_enabled=self._eq_enabled,
+            eq_bands=self._eq_bands,
+        )
+
+        if should_restore and track is not None:
+            self._active_deck.awaiting_initial_stream_start = True
+            self._active_deck.set_uri(track.uri)
+            self._active_deck.set_volume(self._volume)
+            self._active_deck.set_state(
+                Gst.State.PLAYING if was_playing else Gst.State.PAUSED
+            )
+            if saved_pos > 0.2:
+                # Defer seek slightly so playbin reaches PAUSED/PLAYING cleanly
+                target_pos = saved_pos
+                expected_uri = track.uri
+
+                def _apply_seek() -> bool:
+                    cur = self.current_track
+                    if cur is not None and cur.uri == expected_uri:
+                        self._active_deck.seek(target_pos)
+                        self._seek_guard_until = time.monotonic() + 0.35
+                    return False
+
+                GLib.timeout_add(80, _apply_seek)
+
+    # ------------------------------------------------------------------
+    # Sleep Timer (Countdown with gentle fade-out or End of Current Track)
+    # ------------------------------------------------------------------
+
+    def set_sleep_timer(self, minutes: int) -> None:
+        """Start a countdown sleep timer in minutes (0 cancels)."""
+        self._cancel_sleep_fade()
+        if self._sleep_timer_id != 0:
+            GLib.source_remove(self._sleep_timer_id)
+            self._sleep_timer_id = 0
+
+        if minutes <= 0:
+            self._sleep_remaining = 0
+            self._sleep_preset_minutes = 0
+            self._sleep_end_of_track = False
+            self.emit("sleep-timer-changed", 0, False)
+            return
+
+        self._sleep_end_of_track = False
+        self._sleep_preset_minutes = int(minutes)
+        self._sleep_remaining = int(minutes) * 60
+        self._sleep_timer_id = GLib.timeout_add_seconds(1, self._on_sleep_timer_tick)
+        self.emit("sleep-timer-changed", self._sleep_remaining, False)
+
+    def set_sleep_timer_end_of_track(self) -> None:
+        """Pause playback automatically when the currently playing track finishes."""
+        self._cancel_sleep_fade()
+        if self._sleep_timer_id != 0:
+            GLib.source_remove(self._sleep_timer_id)
+            self._sleep_timer_id = 0
+        self._sleep_remaining = 0
+        self._sleep_preset_minutes = 0
+        self._sleep_end_of_track = True
+        self._clear_gapless_pending()
+        self.emit("sleep-timer-changed", 0, True)
+
+    def cancel_sleep_timer(self) -> None:
+        """Cancel any active sleep timer or fade-out."""
+        was_active = self.sleep_timer_active or self._sleep_fade_timer_id != 0
+        self._cancel_sleep_fade()
+        if self._sleep_timer_id != 0:
+            GLib.source_remove(self._sleep_timer_id)
+            self._sleep_timer_id = 0
+        self._sleep_remaining = 0
+        self._sleep_preset_minutes = 0
+        self._sleep_end_of_track = False
+        if was_active:
+            self.emit("sleep-timer-changed", 0, False)
+
+    def _on_sleep_timer_tick(self) -> bool:
+        if self._sleep_remaining <= 1:
+            self._sleep_remaining = 0
+            self._sleep_preset_minutes = 0
+            self._sleep_timer_id = 0
+            self.emit("sleep-timer-changed", 0, False)
+            if self._is_playing:
+                self._start_sleep_fade_out()
+            else:
+                self.emit("sleep-timer-triggered")
+            return False
+
+        self._sleep_remaining -= 1
+        self.emit("sleep-timer-changed", self._sleep_remaining, False)
+        return True
+
+    def _start_sleep_fade_out(self) -> None:
+        """Smoothly fade out over 2 seconds before pausing on Sleep Timer expiration."""
+        self._cancel_sleep_fade()
+        self._cancel_crossfade()
+        self._sleep_fade_start = time.monotonic()
+        fade_dur = 2.0
+
+        def _step() -> bool:
+            if not self._is_playing:
+                self._sleep_fade_timer_id = 0
+                self._active_deck.set_volume(self._volume)
+                return False
+            t = min(1.0, (time.monotonic() - self._sleep_fade_start) / fade_dur)
+            self._active_deck.set_volume(self._volume * (1.0 - t))
+            if t >= 1.0:
+                self._sleep_fade_timer_id = 0
+                self.pause()
+                self._active_deck.set_volume(self._volume)
+                self.emit("sleep-timer-triggered")
+                return False
+            return True
+
+        self._sleep_fade_timer_id = GLib.timeout_add(33, _step)
+
+    def _cancel_sleep_fade(self) -> None:
+        if self._sleep_fade_timer_id != 0:
+            GLib.source_remove(self._sleep_fade_timer_id)
+            self._sleep_fade_timer_id = 0
+            self._active_deck.set_volume(self._volume)
+
     # ------------------------------------------------------------------
     # Queue management (Apple Music semantics)
     # ------------------------------------------------------------------
 
     def set_queue(self, tracks: list[Track], start_index: int = 0, autoplay: bool = True) -> None:
         """Replace the playback queue and optionally start playing `start_index`."""
+        self._clear_gapless_pending()
         self._original_queue = list(tracks)
         if not self._original_queue:
             self._queue = []
@@ -184,6 +691,7 @@ class PlayerController(GObject.Object):
         """Insert tracks immediately after the currently playing track (Play Next)."""
         if not tracks:
             return
+        self._clear_gapless_pending()
         if self.current_track is None:
             self.set_queue(tracks, start_index=0, autoplay=True)
             return
@@ -210,6 +718,7 @@ class PlayerController(GObject.Object):
             return
         if index == self._current_index:
             return
+        self._clear_gapless_pending()
         removed = self._queue.pop(index)
         if index < self._current_index:
             self._current_index -= 1
@@ -221,6 +730,7 @@ class PlayerController(GObject.Object):
         """Remove all tracks after the currently playing track."""
         if self._current_index < 0:
             return
+        self._clear_gapless_pending()
         self._queue = self._queue[: self._current_index + 1]
         self._original_queue = list(self._queue)
         self.emit("queue-changed")
@@ -237,6 +747,7 @@ class PlayerController(GObject.Object):
     def set_shuffle(self, enabled: bool) -> None:
         if self._shuffle == enabled:
             return
+        self._clear_gapless_pending()
         self._shuffle = enabled
         current = self.current_track
         if self._queue:
@@ -264,6 +775,7 @@ class PlayerController(GObject.Object):
     def set_repeat_mode(self, mode: str) -> None:
         if mode not in REPEAT_MODES or mode == self._repeat_mode:
             return
+        self._clear_gapless_pending()
         self._repeat_mode = mode
         self.emit("repeat-changed", mode)
 
@@ -277,7 +789,21 @@ class PlayerController(GObject.Object):
     # Transport controls & Scrubbing
     # ------------------------------------------------------------------
 
+    def _peek_next_index_for_auto_advance(self) -> int | None:
+        if not self._queue or self._current_index < 0:
+            return None
+        if self._repeat_mode == "one":
+            return self._current_index
+        if self._current_index + 1 < len(self._queue):
+            return self._current_index + 1
+        if self._repeat_mode == "all":
+            return 0
+        return None
+
     def _load_track(self, index: int, autoplay: bool = True) -> None:
+        self._cancel_sleep_fade()
+        self._cancel_crossfade()
+        self._clear_gapless_pending()
         self._stop_gst()
         self._current_index = index
         track = self.current_track
@@ -291,9 +817,10 @@ class PlayerController(GObject.Object):
         self._play_counted = False
         self._mock_mode = not bool(track.uri)
 
-        if not self._mock_mode and self._playbin is not None:
-            self._playbin.set_property("uri", track.uri)
-            self._playbin.set_property("volume", self._volume)
+        if not self._mock_mode:
+            self._active_deck.awaiting_initial_stream_start = True
+            self._active_deck.set_uri(track.uri)
+            self._active_deck.set_volume(self._volume)
 
         self.emit("track-changed", track)
         self.emit("progress-changed", self._position, self._duration)
@@ -301,28 +828,31 @@ class PlayerController(GObject.Object):
         if autoplay:
             self.play()
         else:
-            if not self._mock_mode and self._playbin is not None:
-                self._playbin.set_state(Gst.State.PAUSED)
+            if not self._mock_mode:
+                self._active_deck.set_state(Gst.State.PAUSED)
             self._set_playing_state(False)
 
     def play(self) -> None:
+        self._cancel_sleep_fade()
         if self.current_track is None:
             if self._queue:
                 self._load_track(0, autoplay=True)
             return
 
-        if not self._mock_mode and self._playbin is not None:
-            self._playbin.set_state(Gst.State.PLAYING)
+        if not self._mock_mode:
+            self._active_deck.set_volume(self._volume)
+            self._active_deck.set_state(Gst.State.PLAYING)
 
         self._last_tick = time.monotonic()
         self._set_playing_state(True)
         self._ensure_tick_timer()
 
     def pause(self) -> None:
+        self._cancel_crossfade()
         if not self._is_playing:
             return
-        if not self._mock_mode and self._playbin is not None:
-            self._playbin.set_state(Gst.State.PAUSED)
+        if not self._mock_mode:
+            self._active_deck.set_state(Gst.State.PAUSED)
         self._set_playing_state(False)
         self._cancel_tick_timer()
 
@@ -333,6 +863,9 @@ class PlayerController(GObject.Object):
             self.play()
 
     def stop(self) -> None:
+        self._cancel_sleep_fade()
+        self._cancel_crossfade()
+        self._clear_gapless_pending()
         self._stop_gst()
         self._cancel_tick_timer()
         self._current_index = -1
@@ -362,16 +895,25 @@ class PlayerController(GObject.Object):
         self.emit("queue-changed")
 
     def _on_track_finished(self) -> None:
-        """Handle natural end-of-track respecting Repeat mode."""
+        """Handle natural end-of-track respecting Sleep Timer and Repeat mode."""
         if not self._queue:
             return
         self._mark_current_track_played()
+
+        if self._sleep_end_of_track:
+            self._sleep_end_of_track = False
+            self.emit("sleep-timer-changed", 0, False)
+            self.pause()
+            self.seek(0.0)
+            self.emit("sleep-timer-triggered")
+            return
+
         if self._repeat_mode == "one":
             self._played_elapsed = 0.0
             self._play_counted = False
             self.seek(0.0)
-            if not self._mock_mode and self._playbin is not None:
-                self._playbin.set_state(Gst.State.PLAYING)
+            if not self._mock_mode:
+                self._active_deck.set_state(Gst.State.PLAYING)
             return
         if self._current_index + 1 < len(self._queue):
             self._load_track(self._current_index + 1, autoplay=True)
@@ -406,24 +948,22 @@ class PlayerController(GObject.Object):
             return
         self.seek(clamped)
         if self._is_playing:
-            if not self._mock_mode and self._playbin is not None:
-                self._playbin.set_state(Gst.State.PLAYING)
+            if not self._mock_mode:
+                self._active_deck.set_state(Gst.State.PLAYING)
             self._ensure_tick_timer()
 
     def seek(self, position_seconds: float) -> None:
         if self.current_track is None:
             return
+        self._cancel_crossfade()
+        self._clear_gapless_pending()
         clamped = max(0.0, min(position_seconds, self._duration))
         self._position = clamped
         self._last_tick = time.monotonic()
         self._seek_guard_until = time.monotonic() + 0.25
 
-        if not self._mock_mode and self._playbin is not None:
-            self._playbin.seek_simple(
-                Gst.Format.TIME,
-                Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
-                int(clamped * Gst.SECOND),
-            )
+        if not self._mock_mode:
+            self._active_deck.seek(clamped)
 
         self.emit("progress-changed", self._position, self._duration)
         self.emit("seeked", self._position)
@@ -433,22 +973,100 @@ class PlayerController(GObject.Object):
         if abs(clamped - self._volume) < 1e-4:
             return
         self._volume = clamped
-        if self._playbin is not None:
-            self._playbin.set_property("volume", clamped)
+        if not self._crossfade_active and self._sleep_fade_timer_id == 0:
+            self._active_deck.set_volume(clamped)
         self.emit("volume-changed", clamped)
 
     def shutdown(self) -> None:
+        self.cancel_sleep_timer()
+        self._cancel_crossfade()
+        self._clear_gapless_pending()
         self._cancel_tick_timer()
-        self._stop_gst()
-        if self._bus is not None:
-            try:
-                self._bus.remove_signal_watch()
-            except Exception:
-                pass
-            self._bus = None
+        self._deck_a.shutdown()
+        self._deck_b.shutdown()
 
     # ------------------------------------------------------------------
-    # Internal helpers
+    # Crossfade & Gapless internals
+    # ------------------------------------------------------------------
+
+    def _clear_gapless_pending(self) -> None:
+        with self._gapless_lock:
+            self._gapless_pending_index = None
+            self._gapless_pending_deck = None
+
+    def _start_crossfade(self, next_idx: int, fade_duration: float) -> None:
+        next_track = self._queue[next_idx]
+        if not next_track.uri:
+            return
+
+        self._cancel_crossfade()
+        self._clear_gapless_pending()
+        self._mark_current_track_played()
+
+        outgoing = self._active_deck
+        incoming = self._standby_deck
+        self._active_deck = incoming
+        self._standby_deck = outgoing
+
+        incoming.stop()
+        incoming.awaiting_initial_stream_start = True
+        incoming.set_uri(next_track.uri)
+        incoming.set_volume(0.0)
+        incoming.set_state(Gst.State.PLAYING)
+
+        self._current_index = next_idx
+        self._position = 0.0
+        self._duration = float(max(1, next_track.duration))
+        self._played_elapsed = 0.0
+        self._play_counted = False
+        self._mock_mode = False
+        self._last_tick = time.monotonic()
+
+        self._crossfade_active = True
+        self._crossfade_start_time = time.monotonic()
+        self._crossfade_duration = max(0.5, fade_duration)
+        self._crossfade_outgoing = outgoing
+        self._crossfade_timer_id = GLib.timeout_add(33, self._on_crossfade_step)
+
+        self.emit("track-changed", next_track)
+        self.emit("progress-changed", self._position, self._duration)
+        self.emit("queue-changed")
+
+    def _on_crossfade_step(self) -> bool:
+        if not self._crossfade_active or self._crossfade_outgoing is None:
+            self._crossfade_timer_id = 0
+            return False
+
+        elapsed = time.monotonic() - self._crossfade_start_time
+        t = max(0.0, min(1.0, elapsed / self._crossfade_duration))
+        # Equal-power crossfade curve (prevents volume dip at the midpoint)
+        in_gain = math.sin(t * math.pi * 0.5)
+        out_gain = math.cos(t * math.pi * 0.5)
+
+        self._active_deck.set_volume(self._volume * in_gain)
+        self._crossfade_outgoing.set_volume(self._volume * out_gain)
+
+        if t >= 1.0:
+            self._active_deck.set_volume(self._volume)
+            self._crossfade_outgoing.stop()
+            self._crossfade_outgoing = None
+            self._crossfade_active = False
+            self._crossfade_timer_id = 0
+            return False
+        return True
+
+    def _cancel_crossfade(self) -> None:
+        if self._crossfade_timer_id != 0:
+            GLib.source_remove(self._crossfade_timer_id)
+            self._crossfade_timer_id = 0
+        if self._crossfade_outgoing is not None:
+            self._crossfade_outgoing.stop()
+            self._crossfade_outgoing = None
+        self._crossfade_active = False
+        self._active_deck.set_volume(self._volume)
+
+    # ------------------------------------------------------------------
+    # Internal helpers & GStreamer callbacks
     # ------------------------------------------------------------------
 
     def _set_playing_state(self, playing: bool) -> None:
@@ -457,8 +1075,8 @@ class PlayerController(GObject.Object):
             self.emit("state-changed", playing)
 
     def _stop_gst(self) -> None:
-        if self._playbin is not None:
-            self._playbin.set_state(Gst.State.NULL)
+        self._deck_a.stop()
+        self._deck_b.stop()
 
     def _ensure_tick_timer(self) -> None:
         if self._tick_source_id == 0:
@@ -496,24 +1114,108 @@ class PlayerController(GObject.Object):
             self.emit("progress-changed", self._position, self._duration)
             return True
 
-        if self._playbin is not None:
-            if time.monotonic() < self._seek_guard_until:
-                return True
-            ok_pos, pos_ns = self._playbin.query_position(Gst.Format.TIME)
-            ok_dur, dur_ns = self._playbin.query_duration(Gst.Format.TIME)
-            if ok_dur and dur_ns > 0:
-                self._duration = dur_ns / Gst.SECOND
-            if ok_pos and pos_ns >= 0:
-                self._position = pos_ns / Gst.SECOND
-                self.emit("progress-changed", self._position, self._duration)
+        if time.monotonic() < self._seek_guard_until:
+            return True
+
+        ok_pos, pos_ns = self._active_deck.query_position()
+        ok_dur, dur_ns = self._active_deck.query_duration()
+        if ok_dur and dur_ns > 0:
+            self._duration = dur_ns / Gst.SECOND
+        if ok_pos and pos_ns >= 0:
+            self._position = pos_ns / Gst.SECOND
+            self.emit("progress-changed", self._position, self._duration)
+
+            # Trigger dual-deck crossfade when entering the final window
+            if (
+                self._crossfade_enabled
+                and self._crossfade_seconds >= CROSSFADE_MIN_SECONDS
+                and not self._crossfade_active
+                and not self._sleep_end_of_track
+                and self._sleep_fade_timer_id == 0
+                and self._duration > max(4.0, self._crossfade_seconds + 2.0)
+            ):
+                remaining = self._duration - self._position
+                if 0.15 < remaining <= float(self._crossfade_seconds):
+                    next_idx = self._peek_next_index_for_auto_advance()
+                    if next_idx is not None and self._queue[next_idx].uri:
+                        self._start_crossfade(
+                            next_idx,
+                            fade_duration=min(float(self._crossfade_seconds), remaining),
+                        )
 
         return True
 
-    def _on_gst_eos(self, _bus: Gst.Bus, _message: Gst.Message) -> None:
+    def _on_deck_about_to_finish(self, deck: _AudioDeck) -> None:
+        """Queue next URI directly inside GStreamer streaming thread for sample-accurate gapless."""
+        if (
+            deck is not self._active_deck
+            or not self._gapless_enabled
+            or self._crossfade_enabled
+            or self._sleep_end_of_track
+            or self._scrubbing
+            or self._mock_mode
+        ):
+            return
+
+        with self._gapless_lock:
+            if self._gapless_pending_index is not None:
+                return
+            next_idx = self._peek_next_index_for_auto_advance()
+            if next_idx is None:
+                return
+            next_track = self._queue[next_idx]
+            if not next_track.uri:
+                return
+            self._gapless_pending_index = next_idx
+            self._gapless_pending_deck = deck
+            deck.set_uri(next_track.uri)
+
+    def _on_deck_stream_start(self, deck: _AudioDeck) -> None:
+        """Advance track metadata on the main thread when a gapless next stream starts."""
+        if deck is not self._active_deck:
+            return
+        if deck.awaiting_initial_stream_start:
+            deck.awaiting_initial_stream_start = False
+            return
+
+        with self._gapless_lock:
+            if self._gapless_pending_deck is not deck or self._gapless_pending_index is None:
+                return
+            next_idx = self._gapless_pending_index
+            self._gapless_pending_index = None
+            self._gapless_pending_deck = None
+
+        if not (0 <= next_idx < len(self._queue)):
+            return
+
+        self._mark_current_track_played()
+        self._current_index = next_idx
+        track = self._queue[next_idx]
+        self._position = 0.0
+        self._duration = float(max(1, track.duration))
+        self._played_elapsed = 0.0
+        self._play_counted = False
+        self._last_tick = time.monotonic()
+
+        self.emit("track-changed", track)
+        self.emit("progress-changed", self._position, self._duration)
+        self.emit("queue-changed")
+
+    def _on_deck_eos(self, deck: _AudioDeck) -> None:
+        if deck is self._crossfade_outgoing:
+            deck.stop()
+            return
+        if deck is not self._active_deck:
+            return
+        self._clear_gapless_pending()
         if not self._scrubbing:
             self._on_track_finished()
 
-    def _on_gst_error(self, _bus: Gst.Bus, message: Gst.Message) -> None:
+    def _on_deck_error(self, deck: _AudioDeck, message: Gst.Message) -> None:
         err, debug = message.parse_error()
-        logger.warning("Erro no GStreamer: %s (%s)", err, debug)
-        self.pause()
+        logger.warning("Erro no GStreamer (%s): %s (%s)", deck.deck_name, err, debug)
+        if deck is self._crossfade_outgoing:
+            deck.stop()
+            return
+        if deck is self._active_deck:
+            self.pause()

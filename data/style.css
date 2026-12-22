@@ -823,3 +823,49 @@ label.content-rating-badge.clean {
     margin: 4px 22px;
     opacity: 0.40;
 }
+
+/* ==========================================================================
+ * Audio Preferences: 10-Band Equalizer & Crossfade Controls
+ * ========================================================================== */
+
+.eq-db-label {
+    font-size: 0.72em;
+    min-width: 28px;
+}
+
+.eq-freq-label {
+    font-size: 0.72em;
+    font-weight: 600;
+}
+
+scale.eq-band-scale {
+    padding: 4px 0;
+    margin: 0;
+}
+
+scale.eq-band-scale trough {
+    min-width: 4px;
+    border-radius: 999px;
+}
+
+scale.eq-band-scale slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
+}
+
+scale.crossfade-scale {
+    padding: 0;
+    margin: 0;
+}
+
+scale.crossfade-scale trough {
+    min-height: 4px;
+    border-radius: 999px;
+}
+
+scale.crossfade-scale slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
+}

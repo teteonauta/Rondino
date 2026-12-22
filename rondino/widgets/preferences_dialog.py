@@ -1,4 +1,4 @@
-"""Native Libadwaita Preferences Dialog (Configurações) for managing music folders."""
+"""Native Libadwaita Preferences Dialog (Configurações): Biblioteca & Áudio."""
 
 from __future__ import annotations
 
@@ -11,6 +11,21 @@ gi.require_version("Gio", "2.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gio, Gtk
 
+from rondino.audio_effects import (
+    CROSSFADE_MAX_SECONDS,
+    CROSSFADE_MIN_SECONDS,
+    EQ_BAND_FREQUENCIES,
+    EQ_BAND_SHORT_LABELS,
+    EQ_MAX_DB,
+    EQ_MIN_DB,
+    EQ_PRESETS,
+    REPLAYGAIN_MODES,
+    SLEEP_TIMER_OPTIONS,
+    detect_matching_preset,
+    get_preset_bands,
+)
+from rondino.models import format_duration
+from rondino.player import PlayerController
 from rondino.preferences import STARTUP_VIEW_OPTIONS, PreferencesStore
 from rondino.scanner import get_music_directory
 
@@ -25,8 +40,16 @@ def _format_folder_subtitle(folder_path: str) -> str:
     return folder_path
 
 
+def _format_db(val: float) -> str:
+    if abs(val) < 0.05:
+        return "0"
+    if abs(val - round(val)) < 0.05:
+        return f"{int(round(val)):+d}"
+    return f"{val:+.1f}"
+
+
 class PreferencesDialog(Adw.PreferencesDialog):
-    """Libadwaita PreferencesDialog allowing users to manage library music folders."""
+    """Libadwaita PreferencesDialog with Biblioteca and Áudio pages."""
 
     def __init__(
         self,
@@ -34,19 +57,52 @@ class PreferencesDialog(Adw.PreferencesDialog):
         prefs: PreferencesStore,
         on_folders_changed,
         on_show_track_covers_changed=None,
+        player: PlayerController | None = None,
     ) -> None:
         super().__init__(
             title="Configurações",
-            content_width=520,
-            content_height=480,
+            content_width=600,
+            content_height=620,
         )
         self._parent = parent
         self._prefs = prefs
+        self._player = player
         self._on_folders_changed = on_folders_changed
         self._on_show_track_covers_changed = on_show_track_covers_changed
         self._rows: list[Gtk.Widget] = []
+        self._syncing_eq_ui: bool = False
+        self._syncing_sleep_ui: bool = False
+        self._sleep_signal_id: int = 0
 
+        self.add(self._build_library_page())
+        self.add(self._build_audio_page())
+
+        self._rebuild_folder_rows()
+        if self._player is not None:
+            self._sleep_signal_id = self._player.connect(
+                "sleep-timer-changed", self._on_player_sleep_timer_changed
+            )
+            self._sync_sleep_timer_ui(
+                self._player.sleep_timer_remaining,
+                self._player.sleep_timer_end_of_track,
+            )
+        self.connect("closed", self._on_closed)
+
+    def _on_closed(self, *_args: object) -> None:
+        if self._player is not None and self._sleep_signal_id != 0:
+            try:
+                self._player.disconnect(self._sleep_signal_id)
+            except Exception:
+                pass
+            self._sleep_signal_id = 0
+
+    # ------------------------------------------------------------------
+    # Page 1: Biblioteca & Aparência
+    # ------------------------------------------------------------------
+
+    def _build_library_page(self) -> Adw.PreferencesPage:
         page = Adw.PreferencesPage(
+            name="library",
             title="Biblioteca",
             icon_name="folder-music-symbolic",
         )
@@ -97,8 +153,8 @@ class PreferencesDialog(Adw.PreferencesDialog):
         appearance_group.add(self._show_covers_row)
         page.add(appearance_group)
 
-        # --- Playback / Background group ---
-        playback_group = Adw.PreferencesGroup(title="Reprodução")
+        # --- Background playback group ---
+        bg_group = Adw.PreferencesGroup(title="Segundo Plano")
         self._bg_play_row = Adw.SwitchRow(
             title="Continuar tocando em segundo plano",
             subtitle=(
@@ -108,12 +164,444 @@ class PreferencesDialog(Adw.PreferencesDialog):
             active=self._prefs.background_playback,
         )
         self._bg_play_row.connect("notify::active", self._on_background_playback_toggled)
-        playback_group.add(self._bg_play_row)
-        page.add(playback_group)
+        bg_group.add(self._bg_play_row)
+        page.add(bg_group)
 
-        self.add(page)
+        return page
 
-        self._rebuild_folder_rows()
+    # ------------------------------------------------------------------
+    # Page 2: Áudio (Gapless, Crossfade, ReplayGain, Equalizer, Sleep Timer)
+    # ------------------------------------------------------------------
+
+    def _build_audio_page(self) -> Adw.PreferencesPage:
+        page = Adw.PreferencesPage(
+            name="audio",
+            title="Áudio",
+            icon_name="multimedia-volume-control-symbolic",
+        )
+
+        # --- Group 1: Transições (Gapless & Crossfade) ---
+        transitions_group = Adw.PreferencesGroup(
+            title="Transições entre Faixas",
+            description="Controle como o Rondino passa de uma música para a próxima.",
+        )
+
+        self._gapless_row = Adw.SwitchRow(
+            title="Reprodução sem pausa (Gapless)",
+            subtitle="Emenda faixas consecutivas sem silêncio entre elas",
+            active=self._prefs.gapless_playback,
+        )
+        self._gapless_row.connect("notify::active", self._on_gapless_toggled)
+        transitions_group.add(self._gapless_row)
+
+        self._crossfade_row = Adw.SwitchRow(
+            title="Crossfade (transição suave)",
+            subtitle="Mistura o final da faixa atual com o início da próxima",
+            active=self._prefs.crossfade_enabled,
+        )
+        self._crossfade_row.connect("notify::active", self._on_crossfade_toggled)
+        transitions_group.add(self._crossfade_row)
+
+        self._crossfade_dur_row = Adw.ActionRow(
+            title="Duração do Crossfade",
+            subtitle="Tempo de sobreposição entre as músicas",
+        )
+        cf_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+            valign=Gtk.Align.CENTER,
+        )
+        self._cf_adj = Gtk.Adjustment(
+            value=float(self._prefs.crossfade_seconds),
+            lower=float(CROSSFADE_MIN_SECONDS),
+            upper=float(CROSSFADE_MAX_SECONDS),
+            step_increment=1.0,
+            page_increment=2.0,
+        )
+        self._cf_scale = Gtk.Scale(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            adjustment=self._cf_adj,
+            draw_value=False,
+            width_request=150,
+            valign=Gtk.Align.CENTER,
+        )
+        self._cf_scale.add_css_class("crossfade-scale")
+        self._cf_scale.set_round_digits(0)
+        self._cf_scale.connect("value-changed", self._on_crossfade_seconds_changed)
+
+        self._cf_value_lbl = Gtk.Label(
+            label=f"{self._prefs.crossfade_seconds} s",
+            width_chars=4,
+            xalign=1.0,
+            valign=Gtk.Align.CENTER,
+        )
+        self._cf_value_lbl.add_css_class("dim-label")
+        self._cf_value_lbl.add_css_class("numeric")
+
+        cf_box.append(self._cf_scale)
+        cf_box.append(self._cf_value_lbl)
+        self._crossfade_dur_row.add_suffix(cf_box)
+        transitions_group.add(self._crossfade_dur_row)
+
+        self._sync_transition_sensitivity()
+        page.add(transitions_group)
+
+        # --- Group 2: Nivelamento de Volume (Sound Check / ReplayGain) ---
+        rg_group = Adw.PreferencesGroup(
+            title="Nivelamento de Volume",
+            description=(
+                "Usa tags ReplayGain embutidas nos arquivos (MP3, FLAC, Opus, OGG, M4A) "
+                "com limitador suave para manter o volume equilibrado sem distorção."
+            ),
+        )
+
+        self._sound_check_row = Adw.SwitchRow(
+            title="Normalização de volume (ReplayGain)",
+            subtitle="Equilibra automaticamente músicas mais altas e mais baixas",
+            active=self._prefs.sound_check,
+        )
+        self._sound_check_row.connect("notify::active", self._on_sound_check_toggled)
+        rg_group.add(self._sound_check_row)
+
+        self._rg_mode_ids = [mid for mid, _lbl in REPLAYGAIN_MODES]
+        self._rg_mode_row = Adw.ComboRow(
+            title="Modo ReplayGain",
+            subtitle="Escolha entre nivelar cada música ou manter a dinâmica do álbum",
+            model=Gtk.StringList.new([lbl for _mid, lbl in REPLAYGAIN_MODES]),
+        )
+        cur_rg = self._prefs.replaygain_mode
+        self._rg_mode_row.set_selected(
+            self._rg_mode_ids.index(cur_rg) if cur_rg in self._rg_mode_ids else 0
+        )
+        self._rg_mode_row.set_sensitive(self._prefs.sound_check)
+        self._rg_mode_row.connect("notify::selected", self._on_rg_mode_changed)
+        rg_group.add(self._rg_mode_row)
+        page.add(rg_group)
+
+        # --- Group 3: Equalizador (10 bandas ao vivo) ---
+        eq_group = Adw.PreferencesGroup(
+            title="Equalizador",
+            description="Ajuste em tempo real das 10 faixas de frequência (29 Hz a 15 kHz).",
+        )
+
+        self._eq_reset_btn = Gtk.Button(label="Redefinir", valign=Gtk.Align.CENTER)
+        self._eq_reset_btn.add_css_class("flat")
+        self._eq_reset_btn.set_tooltip_text("Voltar todas as bandas para 0 dB (Plano)")
+        self._eq_reset_btn.connect("clicked", self._on_eq_reset_clicked)
+        eq_group.set_header_suffix(self._eq_reset_btn)
+
+        self._eq_enable_row = Adw.SwitchRow(
+            title="Ativar Equalizador",
+            subtitle="Aplica os ganhos das bandas ao áudio em reprodução",
+            active=self._prefs.eq_enabled,
+        )
+        self._eq_enable_row.connect("notify::active", self._on_eq_enabled_toggled)
+        eq_group.add(self._eq_enable_row)
+
+        self._eq_preset_ids = [pid for pid, _lbl, _vals in EQ_PRESETS]
+        self._eq_preset_row = Adw.ComboRow(
+            title="Predefinição (Preset)",
+            model=Gtk.StringList.new([lbl for _pid, lbl, _vals in EQ_PRESETS]),
+        )
+        cur_preset = self._prefs.eq_preset
+        self._eq_preset_row.set_selected(
+            self._eq_preset_ids.index(cur_preset) if cur_preset in self._eq_preset_ids else 0
+        )
+        self._eq_preset_row.connect("notify::selected", self._on_eq_preset_selected)
+        eq_group.add(self._eq_preset_row)
+
+        # 10-band vertical slider strip inside a clean PreferencesRow
+        eq_sliders_row = Adw.PreferencesRow(activatable=False, selectable=False)
+        self._eq_container = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            homogeneous=True,
+            spacing=2,
+            margin_top=14,
+            margin_bottom=12,
+            margin_start=10,
+            margin_end=10,
+        )
+        self._eq_container.add_css_class("eq-container")
+
+        saved_bands = self._prefs.eq_bands
+        self._eq_adjs: list[Gtk.Adjustment] = []
+        self._eq_db_labels: list[Gtk.Label] = []
+
+        for idx in range(10):
+            col = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                spacing=4,
+                halign=Gtk.Align.CENTER,
+            )
+            db_lbl = Gtk.Label(label=_format_db(saved_bands[idx]), xalign=0.5)
+            db_lbl.add_css_class("eq-db-label")
+            db_lbl.add_css_class("dim-label")
+            db_lbl.add_css_class("numeric")
+
+            adj = Gtk.Adjustment(
+                value=saved_bands[idx],
+                lower=EQ_MIN_DB,
+                upper=EQ_MAX_DB,
+                step_increment=0.5,
+                page_increment=2.0,
+            )
+            scale = Gtk.Scale(
+                orientation=Gtk.Orientation.VERTICAL,
+                adjustment=adj,
+                inverted=True,  # +12 dB at top, -12 dB at bottom
+                draw_value=False,
+                height_request=128,
+                halign=Gtk.Align.CENTER,
+                tooltip_text=f"{EQ_BAND_FREQUENCIES[idx]}",
+            )
+            scale.add_css_class("eq-band-scale")
+            scale.add_mark(0.0, Gtk.PositionType.RIGHT, None)
+            scale.set_round_digits(1)
+            scale.connect("value-changed", self._on_eq_band_changed, idx)
+
+            freq_lbl = Gtk.Label(label=EQ_BAND_SHORT_LABELS[idx], xalign=0.5)
+            freq_lbl.add_css_class("eq-freq-label")
+            freq_lbl.add_css_class("dim-label")
+            freq_lbl.add_css_class("numeric")
+
+            col.append(db_lbl)
+            col.append(scale)
+            col.append(freq_lbl)
+            self._eq_container.append(col)
+            self._eq_adjs.append(adj)
+            self._eq_db_labels.append(db_lbl)
+
+        eq_sliders_row.set_child(self._eq_container)
+        eq_group.add(eq_sliders_row)
+        self._sync_eq_sensitivity()
+        page.add(eq_group)
+
+        # --- Group 4: Temporizador (Sleep Timer) ---
+        sleep_group = Adw.PreferencesGroup(
+            title="Temporizador (Sleep Timer)",
+            description="Pausa a reprodução automaticamente com redução suave de volume.",
+        )
+
+        self._sleep_option_ids = [oid for oid, _lbl, _mins in SLEEP_TIMER_OPTIONS]
+        self._sleep_row = Adw.ComboRow(
+            title="Pausar automaticamente",
+            model=Gtk.StringList.new([lbl for _oid, lbl, _mins in SLEEP_TIMER_OPTIONS]),
+        )
+        self._sleep_row.set_sensitive(self._player is not None)
+        self._sleep_row.connect("notify::selected", self._on_sleep_option_selected)
+        sleep_group.add(self._sleep_row)
+
+        self._sleep_status_row = Adw.ActionRow(
+            title="Temporizador ativo",
+            visible=False,
+        )
+        self._sleep_status_row.add_prefix(
+            Gtk.Image.new_from_icon_name("alarm-symbolic")
+        )
+        cancel_sleep_btn = Gtk.Button(label="Cancelar", valign=Gtk.Align.CENTER)
+        cancel_sleep_btn.add_css_class("flat")
+        cancel_sleep_btn.connect("clicked", self._on_cancel_sleep_clicked)
+        self._sleep_status_row.add_suffix(cancel_sleep_btn)
+        sleep_group.add(self._sleep_status_row)
+
+        page.add(sleep_group)
+
+        return page
+
+    # ------------------------------------------------------------------
+    # Audio Settings Handlers
+    # ------------------------------------------------------------------
+
+    def _sync_transition_sensitivity(self) -> None:
+        cf_on = self._prefs.crossfade_enabled
+        self._crossfade_dur_row.set_sensitive(cf_on)
+        self._gapless_row.set_sensitive(not cf_on)
+        if cf_on:
+            self._gapless_row.set_subtitle(
+                "Substituído temporariamente enquanto o Crossfade estiver ligado"
+            )
+        else:
+            self._gapless_row.set_subtitle(
+                "Emenda faixas consecutivas sem silêncio entre elas"
+            )
+
+    def _on_gapless_toggled(self, row: Adw.SwitchRow, _pspec: object) -> None:
+        enabled = bool(row.get_active())
+        self._prefs.gapless_playback = enabled
+        if self._player is not None:
+            self._player.set_gapless_enabled(enabled)
+
+    def _on_crossfade_toggled(self, row: Adw.SwitchRow, _pspec: object) -> None:
+        enabled = bool(row.get_active())
+        self._prefs.crossfade_enabled = enabled
+        self._sync_transition_sensitivity()
+        if self._player is not None:
+            self._player.set_crossfade(enabled, self._prefs.crossfade_seconds)
+
+    def _on_crossfade_seconds_changed(self, scale: Gtk.Scale) -> None:
+        secs = int(round(scale.get_value()))
+        self._cf_value_lbl.set_label(f"{secs} s")
+        self._prefs.crossfade_seconds = secs
+        if self._player is not None:
+            self._player.set_crossfade(self._prefs.crossfade_enabled, secs)
+
+    def _on_sound_check_toggled(self, row: Adw.SwitchRow, _pspec: object) -> None:
+        enabled = bool(row.get_active())
+        self._prefs.sound_check = enabled
+        self._rg_mode_row.set_sensitive(enabled)
+        if self._player is not None:
+            self._player.set_sound_check(enabled, self._prefs.replaygain_mode)
+
+    def _on_rg_mode_changed(self, row: Adw.ComboRow, _pspec: object) -> None:
+        idx = row.get_selected()
+        if 0 <= idx < len(self._rg_mode_ids):
+            mode = self._rg_mode_ids[idx]
+            self._prefs.replaygain_mode = mode
+            if self._player is not None:
+                self._player.set_sound_check(self._prefs.sound_check, mode)
+
+    def _sync_eq_sensitivity(self) -> None:
+        enabled = self._prefs.eq_enabled
+        self._eq_preset_row.set_sensitive(enabled)
+        self._eq_container.set_sensitive(enabled)
+        is_flat = all(abs(v) < 0.05 for v in self._prefs.eq_bands)
+        self._eq_reset_btn.set_sensitive(enabled and not is_flat)
+
+    def _on_eq_enabled_toggled(self, row: Adw.SwitchRow, _pspec: object) -> None:
+        enabled = bool(row.get_active())
+        self._prefs.eq_enabled = enabled
+        self._sync_eq_sensitivity()
+        if self._player is not None:
+            self._player.set_equalizer(enabled, self._prefs.eq_bands)
+
+    def _on_eq_preset_selected(self, row: Adw.ComboRow, _pspec: object) -> None:
+        if self._syncing_eq_ui:
+            return
+        idx = row.get_selected()
+        if not (0 <= idx < len(self._eq_preset_ids)):
+            return
+        preset_id = self._eq_preset_ids[idx]
+        self._prefs.eq_preset = preset_id
+        if preset_id == "custom":
+            return
+
+        bands = get_preset_bands(preset_id)
+        self._prefs.eq_bands = bands
+        self._syncing_eq_ui = True
+        try:
+            for i, val in enumerate(bands):
+                self._eq_adjs[i].set_value(val)
+                self._eq_db_labels[i].set_label(_format_db(val))
+        finally:
+            self._syncing_eq_ui = False
+
+        self._sync_eq_sensitivity()
+        if self._player is not None:
+            self._player.set_equalizer(self._prefs.eq_enabled, bands)
+
+    def _on_eq_band_changed(self, scale: Gtk.Scale, band_idx: int) -> None:
+        if self._syncing_eq_ui:
+            return
+        val = round(float(scale.get_value()), 1)
+        self._eq_db_labels[band_idx].set_label(_format_db(val))
+        bands = self._prefs.eq_bands
+        bands[band_idx] = val
+        self._prefs.eq_bands = bands
+
+        matched = detect_matching_preset(bands)
+        self._prefs.eq_preset = matched
+        self._syncing_eq_ui = True
+        try:
+            if matched in self._eq_preset_ids:
+                self._eq_preset_row.set_selected(self._eq_preset_ids.index(matched))
+        finally:
+            self._syncing_eq_ui = False
+
+        self._sync_eq_sensitivity()
+        if self._player is not None:
+            self._player.set_eq_band(band_idx, val)
+
+    def _on_eq_reset_clicked(self, _btn: Gtk.Button) -> None:
+        flat_idx = self._eq_preset_ids.index("flat")
+        if self._eq_preset_row.get_selected() != flat_idx:
+            self._eq_preset_row.set_selected(flat_idx)
+        else:
+            bands = [0.0] * 10
+            self._prefs.eq_preset = "flat"
+            self._prefs.eq_bands = bands
+            self._syncing_eq_ui = True
+            try:
+                for i in range(10):
+                    self._eq_adjs[i].set_value(0.0)
+                    self._eq_db_labels[i].set_label("0")
+            finally:
+                self._syncing_eq_ui = False
+            self._sync_eq_sensitivity()
+            if self._player is not None:
+                self._player.set_equalizer(self._prefs.eq_enabled, bands)
+
+    def _on_sleep_option_selected(self, row: Adw.ComboRow, _pspec: object) -> None:
+        if self._syncing_sleep_ui or self._player is None:
+            return
+        idx = row.get_selected()
+        if not (0 <= idx < len(SLEEP_TIMER_OPTIONS)):
+            return
+        oid, lbl, mins = SLEEP_TIMER_OPTIONS[idx]
+        if oid == "off":
+            self._player.cancel_sleep_timer()
+        elif oid == "end-of-track":
+            self._player.set_sleep_timer_end_of_track()
+            self.add_toast(
+                Adw.Toast(title="Temporizador: pausar ao fim da faixa atual", use_markup=False, timeout=2)
+            )
+        else:
+            self._player.set_sleep_timer(mins)
+            self.add_toast(
+                Adw.Toast(title=f"Temporizador definido para {lbl}", use_markup=False, timeout=2)
+            )
+
+    def _on_cancel_sleep_clicked(self, _btn: Gtk.Button) -> None:
+        if self._player is not None:
+            self._player.cancel_sleep_timer()
+            self.add_toast(
+                Adw.Toast(title="Temporizador cancelado", use_markup=False, timeout=2)
+            )
+
+    def _on_player_sleep_timer_changed(
+        self, _player: PlayerController, remaining_sec: int, end_of_track: bool
+    ) -> None:
+        self._sync_sleep_timer_ui(remaining_sec, end_of_track)
+
+    def _sync_sleep_timer_ui(self, remaining_sec: int, end_of_track: bool) -> None:
+        self._syncing_sleep_ui = True
+        try:
+            if end_of_track:
+                self._sleep_status_row.set_title("Pausará ao terminar a faixa atual")
+                self._sleep_status_row.set_subtitle("")
+                self._sleep_status_row.set_visible(True)
+                if "end-of-track" in self._sleep_option_ids:
+                    self._sleep_row.set_selected(self._sleep_option_ids.index("end-of-track"))
+            elif remaining_sec > 0:
+                self._sleep_status_row.set_title(
+                    f"Pausando em {format_duration(remaining_sec)}"
+                )
+                self._sleep_status_row.set_subtitle(
+                    "O volume diminuirá suavemente nos últimos segundos"
+                )
+                self._sleep_status_row.set_visible(True)
+                if self._player is not None:
+                    preset_id = str(self._player.sleep_timer_preset_minutes)
+                    if preset_id in self._sleep_option_ids:
+                        self._sleep_row.set_selected(self._sleep_option_ids.index(preset_id))
+            else:
+                self._sleep_status_row.set_visible(False)
+                self._sleep_row.set_selected(0)
+        finally:
+            self._syncing_sleep_ui = False
+
+    # ------------------------------------------------------------------
+    # Library & Appearance Handlers
+    # ------------------------------------------------------------------
 
     def _on_startup_view_changed(self, row: Adw.ComboRow, _pspec: object) -> None:
         idx = row.get_selected()
