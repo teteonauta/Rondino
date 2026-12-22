@@ -1,4 +1,8 @@
-"""Apple Music–style Fullscreen 'Tocando Agora' (Stage Mode) with animated color backdrop & giant lyrics."""
+"""GNOME HIG / Libadwaita 'Tocando Agora' expanded view with smooth color transitions & giant lyrics.
+
+Opens inside the main window (with native Adw.HeaderBar and optional OS fullscreen toggle),
+harmonizing with GNOME Dark & Light themes while offering Apple Music–grade lyrics and atmosphere.
+"""
 
 from __future__ import annotations
 
@@ -26,43 +30,88 @@ from rondino.widgets.audio_quality_badge import AudioQualityBadge
 from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.lyrics_view import LyricsPanel
 
+_COLOR_TRANSITION_SECONDS = 0.72
 
-def _stage_color(rgb: RGB, sat_mult: float = 1.05, val_cap: float = 0.44) -> Gdk.RGBA:
+
+def _ease_out_cubic(t: float) -> float:
+    inv = 1.0 - max(0.0, min(1.0, t))
+    return 1.0 - inv * inv * inv
+
+
+def _lerp_rgb(a: RGB, b: RGB, t: float) -> RGB:
+    return (
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    )
+
+
+def _normalize_palette(palette: list[RGB] | None) -> list[RGB]:
+    if palette and len(palette) >= 2:
+        out = list(palette[:4])
+        while len(out) < 4:
+            out.append(out[-1])
+        return out
+    acc = get_system_accent_rgb()
+    h, s, v = colorsys.rgb_to_hsv(*acc)
+    return [
+        colorsys.hsv_to_rgb((h - 0.05) % 1.0, s * 0.75, max(0.25, v * 0.6)),
+        acc,
+        colorsys.hsv_to_rgb((h + 0.08) % 1.0, min(0.85, s * 1.05), max(0.30, v * 0.8)),
+        colorsys.hsv_to_rgb((h + 0.15) % 1.0, s * 0.70, max(0.22, v * 0.5)),
+    ]
+
+
+def _stage_rgba(rgb: RGB, *, is_dark: bool, sat_mult: float = 1.0, val_cap: float = 0.40) -> Gdk.RGBA:
     h, s, v = colorsys.rgb_to_hsv(*rgb)
-    s = min(0.88, max(0.18, s * sat_mult))
-    v = min(val_cap, max(0.12, v * 0.65))
+    if is_dark:
+        s = min(0.74, max(0.14, s * sat_mult))
+        v = min(val_cap, max(0.12, v * 0.56))
+    else:
+        # Soft, airy GNOME Light-mode ambient wash (inspired by Amberol)
+        s = min(0.42, max(0.10, s * 0.65 * sat_mult))
+        v = min(0.96, max(0.84, 0.88 + v * 0.08))
     r, g, b = colorsys.hsv_to_rgb(h, s, v)
     return Gdk.RGBA(red=r, green=g, blue=b, alpha=1.0)
 
 
 class _AnimatedStageBackdrop(Gtk.Widget):
-    """GPU-rendered slowly drifting radial ambient mesh derived from album cover colors."""
+    """GPU ambient backdrop with smooth track-to-track RGB crossfades and Dark/Light GNOME adaptation."""
 
     def __init__(self) -> None:
         super().__init__(hexpand=True, vexpand=True, can_target=False)
-        self._palette: list[RGB] = [(0.16, 0.24, 0.42), (0.28, 0.16, 0.38), (0.12, 0.30, 0.34), (0.22, 0.18, 0.30)]
+        initial = _normalize_palette(None)
+        self._from_palette: list[RGB] = list(initial)
+        self._to_palette: list[RGB] = list(initial)
+        self._cur_palette: list[RGB] = list(initial)
+        self._transition_t: float = 1.0
+        self._has_initialized_palette: bool = False
         self._phase: float = 0.0
         self._playing: bool = False
         self._tick_id: int = 0
         self._last_time_us: int = 0
 
+        self._style_manager = Adw.StyleManager.get_default()
+        self._style_manager.connect("notify::dark", lambda *_a: self.queue_draw())
+
         self.connect("map", lambda *_a: self._sync_tick())
         self.connect("unmap", lambda *_a: self.pause_animation())
 
-    def set_palette(self, palette: list[RGB] | None) -> None:
-        if palette and len(palette) >= 2:
-            self._palette = list(palette[:4])
-            while len(self._palette) < 4:
-                self._palette.append(self._palette[-1])
-        else:
-            acc = get_system_accent_rgb()
-            h, s, v = colorsys.rgb_to_hsv(*acc)
-            self._palette = [
-                colorsys.hsv_to_rgb((h - 0.05) % 1.0, s, v * 0.5),
-                acc,
-                colorsys.hsv_to_rgb((h + 0.09) % 1.0, min(0.9, s * 1.1), v * 0.75),
-                colorsys.hsv_to_rgb((h + 0.16) % 1.0, s * 0.8, v * 0.4),
-            ]
+    def set_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
+        target = _normalize_palette(palette)
+        if not self._has_initialized_palette or not animate or not self.get_mapped():
+            self._has_initialized_palette = True
+            self._from_palette = list(target)
+            self._to_palette = list(target)
+            self._cur_palette = list(target)
+            self._transition_t = 1.0
+            self.queue_draw()
+            return
+
+        self._from_palette = list(self._cur_palette)
+        self._to_palette = list(target)
+        self._transition_t = 0.0
+        self._sync_tick()
         self.queue_draw()
 
     def set_playing(self, playing: bool) -> None:
@@ -75,24 +124,42 @@ class _AnimatedStageBackdrop(Gtk.Widget):
             self._tick_id = 0
         self._last_time_us = 0
 
+    def _needs_tick(self) -> bool:
+        return self.get_mapped() and (self._playing or self._transition_t < 1.0)
+
     def _sync_tick(self) -> None:
-        should_run = self.get_mapped() and self._playing
-        if should_run and self._tick_id == 0:
+        if self._needs_tick() and self._tick_id == 0:
             self._last_time_us = GLib.get_monotonic_time()
             self._tick_id = self.add_tick_callback(self._on_tick)
-        elif not should_run:
+        elif not self._needs_tick():
             self.pause_animation()
 
     def _on_tick(self, _widget: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
-        if not self.get_mapped() or not self._playing:
+        if not self._needs_tick():
             self._tick_id = 0
             return GLib.SOURCE_REMOVE
+
         now_us = clock.get_frame_time()
+        dt = 0.0
         if self._last_time_us > 0:
             dt = max(0.0, min(0.1, (now_us - self._last_time_us) / 1_000_000.0))
-            self._phase = (self._phase + dt * 0.22) % (math.tau * 100.0)
         self._last_time_us = now_us
+
+        if self._playing:
+            self._phase = (self._phase + dt * 0.18) % (math.tau * 100.0)
+
+        if self._transition_t < 1.0:
+            self._transition_t = min(1.0, self._transition_t + dt / _COLOR_TRANSITION_SECONDS)
+            eased = _ease_out_cubic(self._transition_t)
+            self._cur_palette = [
+                _lerp_rgb(self._from_palette[i], self._to_palette[i], eased)
+                for i in range(4)
+            ]
+
         self.queue_draw()
+        if not self._needs_tick():
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
     def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
@@ -101,32 +168,41 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         if w <= 0 or h <= 0:
             return
 
+        is_dark = self._style_manager.get_dark()
         rect = Graphene.Rect().init(0.0, 0.0, w, h)
-        base = _stage_color(self._palette[0], sat_mult=0.85, val_cap=0.16)
+
+        # Base Adwaita-harmonized canvas
+        base = _stage_rgba(
+            self._cur_palette[0],
+            is_dark=is_dark,
+            sat_mult=0.72,
+            val_cap=0.17,
+        )
         snapshot.append_color(base, rect)
 
-        # 3 slowly orbiting soft color blobs (Apple Music fluid stage feel)
+        # 3 soft gently drifting ambient orbs
+        alpha_scale = 0.62 if is_dark else 0.44
         orbs = (
             (
-                0.24 + 0.14 * math.sin(self._phase * 0.8),
-                0.28 + 0.12 * math.cos(self._phase * 0.6),
-                0.78,
-                _stage_color(self._palette[1], sat_mult=1.15, val_cap=0.46),
-                0.78,
+                0.22 + 0.12 * math.sin(self._phase * 0.8),
+                0.26 + 0.10 * math.cos(self._phase * 0.6),
+                0.76,
+                _stage_rgba(self._cur_palette[1], is_dark=is_dark, sat_mult=1.08, val_cap=0.40),
+                0.85 * alpha_scale,
             ),
             (
-                0.76 + 0.13 * math.cos(self._phase * 0.7 + 1.4),
-                0.32 + 0.14 * math.sin(self._phase * 0.5 + 0.8),
-                0.72,
-                _stage_color(self._palette[2], sat_mult=1.18, val_cap=0.44),
-                0.68,
+                0.78 + 0.11 * math.cos(self._phase * 0.7 + 1.4),
+                0.30 + 0.12 * math.sin(self._phase * 0.5 + 0.8),
+                0.70,
+                _stage_rgba(self._cur_palette[2], is_dark=is_dark, sat_mult=1.12, val_cap=0.38),
+                0.76 * alpha_scale,
             ),
             (
-                0.52 + 0.18 * math.sin(self._phase * 0.5 + 2.6),
-                0.78 + 0.10 * math.cos(self._phase * 0.9 + 1.1),
-                0.80,
-                _stage_color(self._palette[3], sat_mult=1.10, val_cap=0.38),
-                0.65,
+                0.50 + 0.14 * math.sin(self._phase * 0.5 + 2.6),
+                0.82 + 0.08 * math.cos(self._phase * 0.9 + 1.1),
+                0.78,
+                _stage_rgba(self._cur_palette[3], is_dark=is_dark, sat_mult=1.04, val_cap=0.34),
+                0.70 * alpha_scale,
             ),
         )
 
@@ -146,16 +222,22 @@ class _AnimatedStageBackdrop(Gtk.Widget):
                 rect, center, radius, radius, 0.0, 1.0, [stop0, stop1]
             )
 
-        # Subtle dark scrim for guaranteed typography contrast
-        scrim = Gdk.RGBA(red=0.03, green=0.03, blue=0.05, alpha=0.34)
+        # Gentle GNOME contrast scrim (dark in dark mode, frosted white in light mode)
+        scrim = (
+            Gdk.RGBA(red=0.06, green=0.06, blue=0.08, alpha=0.28)
+            if is_dark
+            else Gdk.RGBA(red=0.97, green=0.97, blue=0.98, alpha=0.32)
+        )
         snapshot.append_color(scrim, rect)
 
 
 class NowPlayingFullscreenView(Gtk.Overlay):
-    """Fullscreen Apple Music 'Tocando Agora' stage view with artwork, controls, and giant lyrics."""
+    """GNOME HIG 'Tocando Agora' expanded view (windowed by default, with optional fullscreen)."""
 
     __gsignals__ = {
         "exit-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "fullscreen-toggled": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "navigate-album": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
     def __init__(self, player: PlayerController, library: LibraryManager) -> None:
@@ -168,53 +250,49 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._updating_scale: bool = False
         self._syncing_volume: bool = False
         self._show_lyrics: bool = True
+        self._is_fullscreen: bool = False
 
         self._backdrop = _AnimatedStageBackdrop()
         self.set_child(self._backdrop)
 
-        root = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            vexpand=True,
-            hexpand=True,
-            margin_top=14,
-            margin_bottom=24,
-            margin_start=28,
-            margin_end=28,
+        # Native Libadwaita ToolbarView + transparent Adw.HeaderBar for real GNOME look & window buttons
+        toolbar = Adw.ToolbarView(vexpand=True, hexpand=True)
+        toolbar.add_css_class("stage-toolbar")
+
+        self._header = Adw.HeaderBar(
+            show_start_title_buttons=False,
+            show_end_title_buttons=True,
         )
-        self.add_overlay(root)
+        self._header.add_css_class("flat")
 
-        # --- Top minimalist stage bar ---
-        top_bar = Gtk.CenterBox(hexpand=True, margin_bottom=10)
-        self._context_lbl = Gtk.Label(label="Tocando Agora", xalign=0.0)
-        self._context_lbl.add_css_class("stage-context-label")
-        top_bar.set_start_widget(self._context_lbl)
+        back_btn = Gtk.Button(
+            icon_name="go-previous-symbolic",
+            tooltip_text="Voltar para a biblioteca (Esc)",
+        )
+        back_btn.connect("clicked", lambda _b: self.emit("exit-requested"))
+        self._header.pack_start(back_btn)
 
-        top_end = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._window_title = Adw.WindowTitle(title="Tocando Agora", subtitle="")
+        self._header.set_title_widget(self._window_title)
+
+        self._fullscreen_btn = Gtk.Button(
+            icon_name="view-fullscreen-symbolic",
+            tooltip_text="Tela Cheia (F11)",
+        )
+        self._fullscreen_btn.connect("clicked", lambda _b: self.emit("fullscreen-toggled"))
+        self._header.pack_end(self._fullscreen_btn)
+
         self._lyrics_btn = Gtk.ToggleButton(
             icon_name="rondino-lyrics-symbolic",
             tooltip_text="Mostrar / Ocultar Letras",
             active=True,
         )
-        self._lyrics_btn.add_css_class("flat")
-        self._lyrics_btn.add_css_class("circular")
-        self._lyrics_btn.add_css_class("stage-icon-btn")
         self._lyrics_btn.connect("toggled", self._on_lyrics_toggled)
-        top_end.append(self._lyrics_btn)
+        self._header.pack_end(self._lyrics_btn)
 
-        exit_btn = Gtk.Button(
-            icon_name="view-restore-symbolic",
-            tooltip_text="Sair da Tela Cheia (Esc / F11)",
-        )
-        exit_btn.add_css_class("flat")
-        exit_btn.add_css_class("circular")
-        exit_btn.add_css_class("stage-icon-btn")
-        exit_btn.connect("clicked", lambda _b: self.emit("exit-requested"))
-        top_end.append(exit_btn)
+        toolbar.add_top_bar(self._header)
 
-        top_bar.set_end_widget(top_end)
-        root.append(top_bar)
-
-        # --- Main stage body: Left (Cover + Controls) | Right (Giant Lyrics) ---
+        # --- Main centered body: Left (Cover + GNOME controls) | Right (Giant Lyrics) ---
         body = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=44,
@@ -222,30 +300,39 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             hexpand=True,
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
+            margin_top=12,
+            margin_bottom=28,
+            margin_start=32,
+            margin_end=32,
         )
 
         # Left column
         left_col = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=16,
+            spacing=14,
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
-            width_request=360,
+            width_request=348,
         )
 
         cover_shadow = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         cover_shadow.add_css_class("stage-cover-shadow")
         cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN)
         cover_frame.add_css_class("stage-cover-frame")
-        cover_frame.set_size_request(310, 310)
-        self._cover_img = Gtk.Image(pixel_size=310)
+        cover_frame.set_size_request(292, 292)
+        self._cover_img = Gtk.Image(pixel_size=292)
         cover_frame.append(self._cover_img)
         cover_shadow.append(cover_frame)
         left_col.append(cover_shadow)
 
-        # Title + Badges + Favorite
-        meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, hexpand=True)
-        meta_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
+        # Track title + badges + favorite button
+        meta_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+            hexpand=True,
+            margin_top=4,
+        )
+        meta_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
 
         title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._title_lbl = Gtk.Label(
@@ -255,12 +342,21 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             single_line_mode=True,
             width_chars=1,
         )
+        self._title_lbl.add_css_class("title-2")
         self._title_lbl.add_css_class("stage-title")
         self._content_badge = ContentRatingBadge()
         title_line.append(self._title_lbl)
         title_line.append(self._content_badge)
         meta_text.append(title_line)
 
+        self._artist_btn = Gtk.Button(
+            halign=Gtk.Align.START,
+            tooltip_text="Abrir álbum na biblioteca",
+            sensitive=False,
+        )
+        self._artist_btn.add_css_class("flat")
+        self._artist_btn.add_css_class("stage-album-link")
+        self._artist_btn.connect("clicked", self._on_album_link_clicked)
         self._artist_lbl = Gtk.Label(
             label="Nenhuma música tocando",
             xalign=0.0,
@@ -268,16 +364,19 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             single_line_mode=True,
             width_chars=1,
         )
+        self._artist_lbl.add_css_class("dim-label")
         self._artist_lbl.add_css_class("stage-subtitle")
-        meta_text.append(self._artist_lbl)
+        self._artist_btn.set_child(self._artist_lbl)
+        meta_text.append(self._artist_btn)
 
         self._quality_badge = AudioQualityBadge(compact=False)
         self._quality_badge.add_css_class("on-stage")
+        self._quality_badge.set_margin_top(2)
         meta_text.append(self._quality_badge)
 
         self._fav_btn = Gtk.Button(
             icon_name="non-starred-symbolic",
-            tooltip_text="Favoritar",
+            tooltip_text="Adicionar aos Favoritos",
             valign=Gtk.Align.CENTER,
         )
         self._fav_btn.add_css_class("flat")
@@ -289,7 +388,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         meta_row.append(self._fav_btn)
         left_col.append(meta_row)
 
-        # Scrubber
+        # Progress bar
         scrubber_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         self._adj = Gtk.Adjustment(value=0.0, lower=0.0, upper=100.0, step_increment=1.0)
         self._scale = Gtk.Scale(
@@ -305,21 +404,21 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         times_row = Gtk.CenterBox(hexpand=True)
         self._elapsed_lbl = Gtk.Label(label="0:00", xalign=0.0)
         self._elapsed_lbl.add_css_class("caption")
+        self._elapsed_lbl.add_css_class("dim-label")
         self._elapsed_lbl.add_css_class("numeric")
-        self._elapsed_lbl.add_css_class("stage-time-label")
         self._remaining_lbl = Gtk.Label(label="-0:00", xalign=1.0)
         self._remaining_lbl.add_css_class("caption")
+        self._remaining_lbl.add_css_class("dim-label")
         self._remaining_lbl.add_css_class("numeric")
-        self._remaining_lbl.add_css_class("stage-time-label")
         times_row.set_start_widget(self._elapsed_lbl)
         times_row.set_end_widget(self._remaining_lbl)
         scrubber_col.append(times_row)
         left_col.append(scrubber_col)
 
-        # Transport controls
+        # GNOME circular transport controls
         controls = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=14,
+            spacing=12,
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
         )
@@ -335,7 +434,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         prev_btn = Gtk.Button(
             icon_name="media-skip-backward-symbolic",
-            tooltip_text="Anterior",
+            tooltip_text="Anterior (Ctrl+←)",
             valign=Gtk.Align.CENTER,
         )
         prev_btn.add_css_class("flat")
@@ -345,15 +444,16 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         self._play_btn = Gtk.Button(
             icon_name="media-playback-start-symbolic",
-            tooltip_text="Reproduzir / Pausar",
+            tooltip_text="Reproduzir / Pausar (Espaço)",
             valign=Gtk.Align.CENTER,
         )
+        self._play_btn.add_css_class("circular")
         self._play_btn.add_css_class("stage-play-btn")
         self._play_btn.connect("clicked", lambda _b: self._player.toggle_play_pause())
 
         next_btn = Gtk.Button(
             icon_name="media-skip-forward-symbolic",
-            tooltip_text="Próxima",
+            tooltip_text="Próxima (Ctrl+→)",
             valign=Gtk.Align.CENTER,
         )
         next_btn.add_css_class("flat")
@@ -383,11 +483,11 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=8,
             halign=Gtk.Align.CENTER,
-            margin_top=4,
+            margin_top=2,
         )
         vol_lo = Gtk.Image.new_from_icon_name("audio-volume-low-symbolic")
         vol_lo.set_pixel_size(14)
-        vol_lo.add_css_class("stage-time-label")
+        vol_lo.add_css_class("dim-label")
         self._vol_adj = Gtk.Adjustment(
             value=self._player.volume, lower=0.0, upper=1.0, step_increment=0.05
         )
@@ -395,13 +495,13 @@ class NowPlayingFullscreenView(Gtk.Overlay):
             orientation=Gtk.Orientation.HORIZONTAL,
             adjustment=self._vol_adj,
             draw_value=False,
-            width_request=200,
+            width_request=196,
         )
         self._vol_scale.add_css_class("stage-progress-scale")
         self._vol_scale.connect("value-changed", self._on_vol_changed)
         vol_hi = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic")
         vol_hi.set_pixel_size(14)
-        vol_hi.add_css_class("stage-time-label")
+        vol_hi.add_css_class("dim-label")
         vol_row.append(vol_lo)
         vol_row.append(self._vol_scale)
         vol_row.append(vol_hi)
@@ -421,7 +521,9 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         self._lyrics_container.append(self._lyrics_panel)
         body.append(self._lyrics_container)
 
-        root.append(body)
+        toolbar.set_content(body)
+        self.add_overlay(toolbar)
+        self.set_measure_overlay(toolbar, True)
 
         # Reactive player & library signals
         player.connect("track-changed", self._on_track_changed)
@@ -435,12 +537,29 @@ class NowPlayingFullscreenView(Gtk.Overlay):
 
         self._on_track_changed(player, player.current_track)
         self._on_state_changed(player, player.is_playing)
+        self._on_progress_changed(player, player.position, player.duration)
         self._on_shuffle_changed(player, player.shuffle)
         self._on_repeat_changed(player, player.repeat_mode)
+
+    def set_fullscreen_active(self, active: bool) -> None:
+        self._is_fullscreen = bool(active)
+        if active:
+            self._fullscreen_btn.set_icon_name("view-restore-symbolic")
+            self._fullscreen_btn.set_tooltip_text("Sair da Tela Cheia (F11)")
+            self._header.set_show_end_title_buttons(False)
+        else:
+            self._fullscreen_btn.set_icon_name("view-fullscreen-symbolic")
+            self._fullscreen_btn.set_tooltip_text("Tela Cheia (F11)")
+            self._header.set_show_end_title_buttons(True)
 
     def pause_animations(self) -> None:
         self._backdrop.pause_animation()
         self._lyrics_panel.pause_animations()
+
+    def _on_album_link_clicked(self, _btn: Gtk.Button) -> None:
+        cur = self._player.current_track
+        if cur is not None and cur.album_id:
+            self.emit("navigate-album", cur.album_id)
 
     def _sync_lyrics_visibility(self) -> None:
         track = self._player.current_track
@@ -456,17 +575,21 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         if track is None:
             self._title_lbl.set_label("Rondino")
             self._artist_lbl.set_label("Nenhuma música tocando")
-            self._context_lbl.set_label("Tocando Agora")
+            self._artist_btn.set_sensitive(False)
+            self._window_title.set_subtitle("")
             self._content_badge.set_rating(None)
             self._quality_badge.set_item(None)
             self._fav_btn.set_sensitive(False)
-            self._backdrop.set_palette(None)
+            self._backdrop.set_palette(None, animate=True)
             self._sync_lyrics_visibility()
             return
 
         self._title_lbl.set_label(track.title)
-        self._artist_lbl.set_label(f"{track.artist} — {track.album}" if track.album else track.artist)
-        self._context_lbl.set_label(track.album or "Tocando Agora")
+        self._artist_lbl.set_label(
+            f"{track.artist} — {track.album}" if track.album else track.artist
+        )
+        self._artist_btn.set_sensitive(bool(track.album_id))
+        self._window_title.set_subtitle(track.album or track.artist)
         self._content_badge.set_rating(track.content_rating)
         self._quality_badge.set_item(track)
         self._fav_btn.set_sensitive(True)
@@ -481,7 +604,7 @@ class NowPlayingFullscreenView(Gtk.Overlay):
                 self._cover_img.set_from_paintable(tex)
 
         self._cover_img.set_from_paintable(
-            load_item_cover_async(track, size=620, on_ready=_apply_cover)
+            load_item_cover_async(track, size=584, on_ready=_apply_cover)
         )
 
         self._palette_token += 1
@@ -489,10 +612,11 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         if track.cover_path:
             get_playlist_cover_manager().load_track_palette_async(
                 track.cover_path,
-                on_ready=lambda pal, exp=ptok: self._palette_token == exp and self._backdrop.set_palette(pal),
+                on_ready=lambda pal, exp=ptok: self._palette_token == exp
+                and self._backdrop.set_palette(pal, animate=True),
             )
         else:
-            self._backdrop.set_palette(None)
+            self._backdrop.set_palette(None, animate=True)
 
     def _on_track_updated(self, _lib: LibraryManager, updated: Track) -> None:
         cur = self._player.current_track
@@ -503,7 +627,12 @@ class NowPlayingFullscreenView(Gtk.Overlay):
         cur = self._player.current_track
         if cur is None or (track is not None and track.track_id != cur.track_id):
             return
-        self._fav_btn.set_icon_name("starred-symbolic" if cur.is_favorite else "non-starred-symbolic")
+        self._fav_btn.set_icon_name(
+            "starred-symbolic" if cur.is_favorite else "non-starred-symbolic"
+        )
+        self._fav_btn.set_tooltip_text(
+            "Remover dos Favoritos" if cur.is_favorite else "Adicionar aos Favoritos"
+        )
         if cur.is_favorite:
             self._fav_btn.add_css_class("is-favorite")
         else:
@@ -552,14 +681,21 @@ class NowPlayingFullscreenView(Gtk.Overlay):
     def _on_shuffle_changed(self, _player: PlayerController, enabled: bool) -> None:
         if self._shuffle_btn.get_active() != enabled:
             self._shuffle_btn.set_active(enabled)
+        if enabled:
+            self._shuffle_btn.add_css_class("accent-active")
+        else:
+            self._shuffle_btn.remove_css_class("accent-active")
 
     def _on_repeat_changed(self, _player: PlayerController, mode: str) -> None:
         if mode == "one":
             self._repeat_btn.set_icon_name("media-playlist-repeat-song-symbolic")
+            self._repeat_btn.set_tooltip_text("Repetir: Faixa Atual")
             self._repeat_btn.add_css_class("accent-active")
         elif mode == "all":
             self._repeat_btn.set_icon_name("media-playlist-repeat-symbolic")
+            self._repeat_btn.set_tooltip_text("Repetir: Tudo")
             self._repeat_btn.add_css_class("accent-active")
         else:
             self._repeat_btn.set_icon_name("media-playlist-repeat-symbolic")
+            self._repeat_btn.set_tooltip_text("Repetir: Desligado")
             self._repeat_btn.remove_css_class("accent-active")

@@ -1487,7 +1487,7 @@ class HomeView(Adw.Bin):
         play_sec.append("Reproduzir Álbum", "home-alb.play")
         play_sec.append("Ordem Aleatória", "home-alb.shuffle")
         play_sec.append("Reproduzir a Seguir", "home-alb.play-next")
-        play_sec.append("Tocar depois (fim da fila)", "home-alb.play-later")
+        play_sec.append("Reproduzir por Último", "home-alb.play-later")
         menu.append_section(None, play_sec)
 
         if album.tracks:
@@ -1537,7 +1537,7 @@ class HomeView(Adw.Bin):
             play_sec.append("Reproduzir Playlist", "home-pl.play")
             play_sec.append("Ordem Aleatória", "home-pl.shuffle")
             play_sec.append("Reproduzir a Seguir", "home-pl.play-next")
-            play_sec.append("Tocar depois (fim da fila)", "home-pl.play-later")
+            play_sec.append("Reproduzir por Último", "home-pl.play-later")
             menu.append_section(None, play_sec)
 
         nav_sec = Gio.Menu()
@@ -1570,7 +1570,7 @@ class HomeView(Adw.Bin):
         play_sec.append(f'Reproduzir "{genre_name}"', "home-genre.play")
         play_sec.append("Ordem Aleatória", "home-genre.shuffle")
         play_sec.append("Reproduzir a Seguir", "home-genre.play-next")
-        play_sec.append("Tocar depois (fim da fila)", "home-genre.play-later")
+        play_sec.append("Reproduzir por Último", "home-genre.play-later")
         menu.append_section(None, play_sec)
 
         nav_sec = Gio.Menu()

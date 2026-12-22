@@ -496,7 +496,7 @@ class QueuePanel(Adw.Bin):
 
             play_later_btn = Gtk.Button(
                 icon_name="go-bottom-symbolic",
-                tooltip_text="Tocar depois (fim da fila)",
+                tooltip_text="Reproduzir por Último",
                 valign=Gtk.Align.CENTER,
             )
             play_later_btn.add_css_class("flat")

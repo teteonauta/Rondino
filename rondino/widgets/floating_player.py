@@ -2,22 +2,182 @@
 
 from __future__ import annotations
 
+import colorsys
+
 import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("GObject", "2.0")
+gi.require_version("Graphene", "1.0")
+gi.require_version("Gsk", "4.0")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gdk, GLib, GObject, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
+from rondino.cover_generator import RGB
 from rondino.library import LibraryManager
 from rondino.models import Track, format_duration, format_remaining
 from rondino.player import PlayerController
 from rondino.widgets.audio_quality_badge import AudioQualityBadge
 from rondino.widgets.content_badge import ContentRatingBadge
+
+
+_BAR_TINT_TRANSITION_SECONDS = 0.65
+
+
+def _clamp_bar_rgb(rgb: RGB, *, is_dark: bool) -> RGB:
+    h, s, v = colorsys.rgb_to_hsv(*rgb)
+    if is_dark:
+        s = min(0.76, max(0.18, s))
+        v = min(0.56, max(0.18, v))
+    else:
+        s = min(0.62, max(0.18, s))
+        v = min(0.74, max(0.38, v))
+    return colorsys.hsv_to_rgb(h, s, v)
+
+
+class _FloatingBarTintLayer(Gtk.Widget):
+    """GPU-rendered smooth color-morphing gradient wash behind FloatingPlayerBar controls."""
+
+    def __init__(self) -> None:
+        super().__init__(hexpand=True, vexpand=True, can_target=False)
+        self._style_manager = Adw.StyleManager.get_default()
+        self._style_manager.connect("notify::dark", lambda *_a: self.queue_draw())
+
+        self._from_c0: RGB = (0.2, 0.2, 0.2)
+        self._from_c1: RGB = (0.2, 0.2, 0.2)
+        self._from_alpha: float = 0.0
+
+        self._to_c0: RGB = (0.2, 0.2, 0.2)
+        self._to_c1: RGB = (0.2, 0.2, 0.2)
+        self._to_alpha: float = 0.0
+
+        self._cur_c0: RGB = (0.2, 0.2, 0.2)
+        self._cur_c1: RGB = (0.2, 0.2, 0.2)
+        self._cur_alpha: float = 0.0
+
+        self._progress: float = 1.0
+        self._tick_id: int = 0
+        self._last_time_us: int = 0
+
+        self.connect("map", lambda *_a: self._sync_tick())
+        self.connect("unmap", lambda *_a: self._stop_tick())
+
+    def set_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
+        has_pal = bool(palette and len(palette) >= 2)
+        if has_pal and palette is not None:
+            new_c0 = palette[1]
+            new_c1 = palette[0]
+            new_alpha = 1.0
+        else:
+            new_c0 = self._cur_c0
+            new_c1 = self._cur_c1
+            new_alpha = 0.0
+
+        if not animate or not self.get_mapped():
+            self._from_c0 = self._to_c0 = self._cur_c0 = new_c0
+            self._from_c1 = self._to_c1 = self._cur_c1 = new_c1
+            self._from_alpha = self._to_alpha = self._cur_alpha = new_alpha
+            self._progress = 1.0
+            self.queue_draw()
+            return
+
+        # If fading in from zero, start directly at the target hue so it doesn't flash grey
+        if self._cur_alpha <= 0.01 and new_alpha > 0.0:
+            self._from_c0 = new_c0
+            self._from_c1 = new_c1
+        else:
+            self._from_c0 = self._cur_c0
+            self._from_c1 = self._cur_c1
+        self._from_alpha = self._cur_alpha
+        self._to_c0 = new_c0
+        self._to_c1 = new_c1
+        self._to_alpha = new_alpha
+        self._progress = 0.0
+        self._sync_tick()
+        self.queue_draw()
+
+    def _stop_tick(self) -> None:
+        if self._tick_id != 0:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        self._last_time_us = 0
+
+    def _sync_tick(self) -> None:
+        if self.get_mapped() and self._progress < 1.0 and self._tick_id == 0:
+            self._last_time_us = GLib.get_monotonic_time()
+            self._tick_id = self.add_tick_callback(self._on_tick)
+        elif not self.get_mapped() or self._progress >= 1.0:
+            self._stop_tick()
+
+    def _on_tick(self, _widget: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
+        if not self.get_mapped() or self._progress >= 1.0:
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+
+        now_us = clock.get_frame_time()
+        dt = 0.0
+        if self._last_time_us > 0:
+            dt = max(0.0, min(0.1, (now_us - self._last_time_us) / 1_000_000.0))
+        self._last_time_us = now_us
+
+        self._progress = min(1.0, self._progress + dt / _BAR_TINT_TRANSITION_SECONDS)
+        inv = 1.0 - self._progress
+        t = 1.0 - inv * inv * inv
+
+        self._cur_c0 = (
+            self._from_c0[0] + (self._to_c0[0] - self._from_c0[0]) * t,
+            self._from_c0[1] + (self._to_c0[1] - self._from_c0[1]) * t,
+            self._from_c0[2] + (self._to_c0[2] - self._from_c0[2]) * t,
+        )
+        self._cur_c1 = (
+            self._from_c1[0] + (self._to_c1[0] - self._from_c1[0]) * t,
+            self._from_c1[1] + (self._to_c1[1] - self._from_c1[1]) * t,
+            self._from_c1[2] + (self._to_c1[2] - self._from_c1[2]) * t,
+        )
+        self._cur_alpha = self._from_alpha + (self._to_alpha - self._from_alpha) * t
+        self.queue_draw()
+
+        if self._progress >= 1.0:
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
+        if self._cur_alpha <= 0.005:
+            return
+        w = float(self.get_width())
+        h = float(self.get_height())
+        if w <= 0 or h <= 0:
+            return
+
+        is_dark = self._style_manager.get_dark()
+        pr, pg, pb = _clamp_bar_rgb(self._cur_c0, is_dark=is_dark)
+        dr, dg, db = _clamp_bar_rgb(self._cur_c1, is_dark=is_dark)
+
+        a = self._cur_alpha
+        if is_dark:
+            a0, a1, a2 = 0.44 * a, 0.28 * a, 0.14 * a
+        else:
+            a0, a1, a2 = 0.18 * a, 0.11 * a, 0.04 * a
+
+        rect = Graphene.Rect().init(0.0, 0.0, w, h)
+        p0 = Graphene.Point().init(0.0, 0.0)
+        p1 = Graphene.Point().init(w, h * 0.28)
+
+        s0 = Gsk.ColorStop()
+        s0.offset = 0.0
+        s0.color = Gdk.RGBA(red=pr, green=pg, blue=pb, alpha=a0)
+        s1 = Gsk.ColorStop()
+        s1.offset = 0.56
+        s1.color = Gdk.RGBA(red=dr, green=dg, blue=db, alpha=a1)
+        s2 = Gsk.ColorStop()
+        s2.offset = 1.0
+        s2.color = Gdk.RGBA(red=dr, green=dg, blue=db, alpha=a2)
+        snapshot.append_linear_gradient(rect, p0, p1, [s0, s1, s2])
 
 
 def _volume_icon_name(volume: float) -> str:
@@ -41,10 +201,8 @@ class FloatingPlayerBar(Adw.BreakpointBin):
     """
 
     __gsignals__ = {
-        "album-clicked": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "now-playing-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "favorite-toggled": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
-        "fullscreen-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "mini-player-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     COVER_SIZE = 40
@@ -83,6 +241,17 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         shadow_wrap.add_css_class("floating-player-shadow")
         self.set_child(shadow_wrap)
 
+        # Outer rounded bar container clipping the GPU tint layer cleanly to its 16px corners
+        self._bar_overlay = Gtk.Overlay(
+            hexpand=True,
+            valign=Gtk.Align.CENTER,
+            overflow=Gtk.Overflow.HIDDEN,
+        )
+        self._bar_overlay.add_css_class("floating-player-bar")
+        self._tint_layer = _FloatingBarTintLayer()
+        self._bar_overlay.set_child(self._tint_layer)
+        shadow_wrap.append(self._bar_overlay)
+
         # Symmetric 3-slot Box + horizontal SizeGroup on start & end slots:
         # guarantees transport controls stay DEAD-CENTER (0px drift) at EVERY
         # window width while the left track title ellipsizes smoothly!
@@ -91,10 +260,10 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             spacing=8,
             hexpand=True,
             valign=Gtk.Align.CENTER,
-            overflow=Gtk.Overflow.HIDDEN,
         )
-        self._bar.add_css_class("floating-player-bar")
-        shadow_wrap.append(self._bar)
+        self._bar.add_css_class("floating-player-inner")
+        self._bar_overlay.add_overlay(self._bar)
+        self._bar_overlay.set_measure_overlay(self._bar, True)
 
         start_slot = self._build_start_section()
         center_slot = self._build_center_section()
@@ -151,35 +320,29 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             return
         self._compact_tier = value
         if value == 0:
-            self._bar.remove_css_class("compact-bar")
+            self._bar_overlay.remove_css_class("compact-bar")
             self._bar.set_spacing(8)
             self._scale.set_size_request(210, -1)
             self._elapsed_lbl.set_visible(True)
             self._remaining_lbl.set_visible(True)
             self._shuffle_btn.set_visible(True)
             self._repeat_btn.set_visible(True)
-            self._mini_player_btn.set_visible(True)
-            self._fullscreen_btn.set_visible(True)
         elif value == 1:
-            self._bar.add_css_class("compact-bar")
+            self._bar_overlay.add_css_class("compact-bar")
             self._bar.set_spacing(6)
             self._scale.set_size_request(112, -1)
             self._elapsed_lbl.set_visible(True)
             self._remaining_lbl.set_visible(True)
             self._shuffle_btn.set_visible(True)
             self._repeat_btn.set_visible(True)
-            self._mini_player_btn.set_visible(False)
-            self._fullscreen_btn.set_visible(True)
         else:
-            self._bar.add_css_class("compact-bar")
+            self._bar_overlay.add_css_class("compact-bar")
             self._bar.set_spacing(6)
             self._scale.set_size_request(96, -1)
             self._elapsed_lbl.set_visible(False)
             self._remaining_lbl.set_visible(False)
             self._shuffle_btn.set_visible(False)
             self._repeat_btn.set_visible(False)
-            self._mini_player_btn.set_visible(False)
-            self._fullscreen_btn.set_visible(False)
 
     @property
     def lyrics_toggle(self) -> Gtk.ToggleButton:
@@ -191,9 +354,12 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
     def set_tinted(self, enabled: bool) -> None:
         if enabled:
-            self._bar.add_css_class("has-track-tint")
+            self._bar_overlay.add_css_class("has-track-tint")
         else:
-            self._bar.remove_css_class("has-track-tint")
+            self._bar_overlay.remove_css_class("has-track-tint")
+
+    def set_tint_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
+        self._tint_layer.set_palette(palette, animate=animate)
 
     def dismiss_popovers(self) -> None:
         if self._volume_popover.get_visible():
@@ -273,7 +439,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         )
 
         self._cover_btn = Gtk.Button(
-            tooltip_text="Ir para o álbum",
+            tooltip_text="Abrir Tocando Agora",
             sensitive=False,
             valign=Gtk.Align.CENTER,
         )
@@ -545,29 +711,9 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._queue_toggle.add_css_class("flat")
         self._queue_toggle.add_css_class("floating-secondary-btn")
 
-        self._mini_player_btn = Gtk.Button(
-            icon_name="window-new-symbolic",
-            tooltip_text="Mini Player (Ctrl+M)",
-            valign=Gtk.Align.CENTER,
-        )
-        self._mini_player_btn.add_css_class("flat")
-        self._mini_player_btn.add_css_class("floating-secondary-btn")
-        self._mini_player_btn.connect("clicked", lambda _b: self.emit("mini-player-requested"))
-
-        self._fullscreen_btn = Gtk.Button(
-            icon_name="view-fullscreen-symbolic",
-            tooltip_text="Tela Cheia — Tocando Agora (F11)",
-            valign=Gtk.Align.CENTER,
-        )
-        self._fullscreen_btn.add_css_class("flat")
-        self._fullscreen_btn.add_css_class("floating-secondary-btn")
-        self._fullscreen_btn.connect("clicked", lambda _b: self.emit("fullscreen-requested"))
-
         box.append(self._volume_btn)
         box.append(self._lyrics_toggle)
         box.append(self._queue_toggle)
-        box.append(self._mini_player_btn)
-        box.append(self._fullscreen_btn)
         return wrapper
 
     def _build_compact_volume_popover(self) -> Gtk.Popover:
@@ -637,9 +783,8 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._player.toggle_play_pause()
 
     def _on_cover_clicked(self, _btn: Gtk.Button) -> None:
-        track = self._player.current_track
-        if track is not None and track.album_id:
-            self.emit("album-clicked", track.album_id)
+        if self._player.current_track is not None:
+            self.emit("now-playing-requested")
 
     def _on_fav_clicked(self, _btn: Gtk.Button) -> None:
         track = self._player.current_track

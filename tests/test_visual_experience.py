@@ -1,4 +1,4 @@
-"""Tests for Section 3: Audio quality badges, playback history, Fullscreen Stage, and Mini Player."""
+"""Tests for Section 3: Audio quality badges, playback history, and smooth color transitions."""
 
 from __future__ import annotations
 
