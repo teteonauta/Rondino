@@ -89,8 +89,18 @@
 
 .floating-secondary-btn.accent-active,
 .floating-secondary-btn:checked {
-    color: @accent_color;
-    background-color: alpha(@accent_bg_color, 0.14);
+    color: @window_fg_color;
+    background-color: alpha(@window_fg_color, 0.15);
+}
+
+.floating-player-bar button.song-fav-button.is-favorite {
+    color: @window_fg_color;
+}
+
+.floating-player-bar .audio-quality-badge.hi-res {
+    background-color: alpha(@window_fg_color, 0.12);
+    border-color: alpha(@window_fg_color, 0.22);
+    color: @window_fg_color;
 }
 
 /* Compact horizontal volume popover */
@@ -148,7 +158,7 @@ scale.floating-progress-scale trough {
 scale.floating-progress-scale highlight {
     min-height: 4px;
     border-radius: 999px;
-    background-color: @accent_bg_color;
+    background-color: @window_fg_color;
 }
 
 scale.floating-progress-scale slider {
@@ -156,7 +166,7 @@ scale.floating-progress-scale slider {
     min-height: 10px;
     margin: -3px;
     border-radius: 999px;
-    background-color: @accent_bg_color;
+    background-color: @window_fg_color;
     border: none;
     opacity: 0.0;
     transition: opacity 120ms ease;
@@ -524,10 +534,12 @@ button.lyrics-line-btn.active .lyrics-line-label {
     color: @window_fg_color;
 }
 
-.lyrics-plain-text {
-    font-size: 1.16em;
-    line-height: 1.55;
-    opacity: 0.90;
+.lyrics-plain-text,
+.lyrics-plain-line {
+    font-size: 1.42em;
+    font-weight: 800;
+    line-height: 1.28;
+    color: alpha(@window_fg_color, 0.92);
 }
 
 button.queue-remove-btn {
@@ -1042,7 +1054,7 @@ button.stage-icon-btn.accent-active {
 }
 
 button.stage-icon-btn.is-favorite {
-    color: @accent_color;
+    color: @window_fg_color;
 }
 
 button.stage-transport-btn {
@@ -1159,14 +1171,22 @@ scale.stage-progress-scale slider {
     color: @window_fg_color;
 }
 
-.stage-lyrics .lyrics-plain-text {
-    font-size: 1.48em;
-    line-height: 1.56;
-    color: alpha(@window_fg_color, 0.90);
+.stage-lyrics .lyrics-plain-text,
+.stage-lyrics .lyrics-plain-line {
+    font-size: 2.12em;
+    font-weight: 800;
+    line-height: 1.24;
+    color: alpha(@window_fg_color, 0.92);
 }
 
-.fullscreen-stage.stage-large .stage-lyrics .lyrics-plain-text {
-    font-size: 1.72em;
+.fullscreen-stage.stage-large .stage-lyrics .lyrics-plain-text,
+.fullscreen-stage.stage-large .stage-lyrics .lyrics-plain-line {
+    font-size: 2.55em;
+}
+
+.fullscreen-stage.stage-compact .stage-lyrics .lyrics-plain-text,
+.fullscreen-stage.stage-compact .stage-lyrics .lyrics-plain-line {
+    font-size: 1.75em;
 }
 
 /* Native Libadwaita Card for Queue ('A Seguir') inside 'Tocando Agora' */

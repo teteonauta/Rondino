@@ -315,27 +315,23 @@ class LyricsPanel(Adw.Bin):
         self._synced_scroll.set_child(self._synced_box)
         self._stack.add_named(self._synced_scroll, "synced")
 
-        # Page 4: Plain unsynced lyrics
-        plain_scroll = Gtk.ScrolledWindow(
+        # Page 4: Plain unsynced lyrics (styled identically to synced verses)
+        self._plain_scroll = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER,
             vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
             vexpand=True,
             hexpand=True,
         )
-        self._plain_label = Gtk.Label(
-            xalign=0.0,
-            yalign=0.0,
-            wrap=True,
-            wrap_mode=Pango.WrapMode.WORD_CHAR,
-            selectable=True,
-            margin_start=18,
-            margin_end=18,
-            margin_top=14,
-            margin_bottom=112,
+        self._plain_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=14,
+            margin_start=20,
+            margin_end=20,
+            margin_top=16,
+            margin_bottom=140,
         )
-        self._plain_label.add_css_class("lyrics-plain-text")
-        plain_scroll.set_child(self._plain_label)
-        self._stack.add_named(plain_scroll, "plain")
+        self._plain_scroll.set_child(self._plain_box)
+        self._stack.add_named(self._plain_scroll, "plain")
 
         self._stack.set_visible_child_name("idle")
 
@@ -508,12 +504,41 @@ class LyricsPanel(Adw.Bin):
         elif track.plain_lyrics.strip():
             self._mode_badge.set_label("Texto")
             self._mode_badge.set_visible(True)
-            self._plain_label.set_label(track.plain_lyrics.strip())
+            self._render_plain_lyrics(track.plain_lyrics.strip())
+            self._plain_scroll.get_vadjustment().set_value(0.0)
             self._stack.set_visible_child_name("plain")
 
         else:
             self._mode_badge.set_visible(False)
             self._stack.set_visible_child_name("empty")
+
+    def _render_plain_lyrics(self, text: str) -> None:
+        child = self._plain_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._plain_box.remove(child)
+            child = nxt
+
+        prev_blank = False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                if not prev_blank:
+                    spacer = Gtk.Box(height_request=14)
+                    self._plain_box.append(spacer)
+                    prev_blank = True
+                continue
+            prev_blank = False
+            lbl = Gtk.Label(
+                label=line,
+                xalign=0.0,
+                wrap=True,
+                wrap_mode=Pango.WrapMode.WORD_CHAR,
+                selectable=True,
+                hexpand=True,
+            )
+            lbl.add_css_class("lyrics-plain-line")
+            self._plain_box.append(lbl)
 
     def _on_progress_changed(
         self, _player: PlayerController, position: float, _duration: float
