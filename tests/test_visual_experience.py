@@ -170,5 +170,25 @@ class TestSessionPlaybackHistory(unittest.TestCase):
             player.shutdown()
 
 
+class TestSidebarVisibilityPreferences(unittest.TestCase):
+    def test_hidden_library_items_persist_and_validate(self) -> None:
+        from unittest import mock
+        from rondino.preferences import PreferencesStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("rondino.preferences.GLib.get_user_config_dir", return_value=tmp):
+                prefs = PreferencesStore()
+                self.assertEqual(prefs.hidden_library_items, [])
+
+                prefs.hidden_library_items = ["composers", "genres", "invalid-key", "composers"]
+                self.assertEqual(prefs.hidden_library_items, ["composers", "genres"])
+
+                reloaded = PreferencesStore()
+                self.assertEqual(reloaded.hidden_library_items, ["composers", "genres"])
+
+                reloaded.hidden_library_items = []
+                self.assertEqual(PreferencesStore().hidden_library_items, [])
+
+
 if __name__ == "__main__":
     unittest.main()

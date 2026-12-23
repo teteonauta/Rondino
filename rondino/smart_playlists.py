@@ -26,7 +26,7 @@ SMART_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("year", "Ano", "number"),
     ("rating", "Avaliação (0–5 estrelas)", "number"),
     ("play_count", "Reproduções", "number"),
-    ("skip_count", "Pulos (Skip Count)", "number"),
+    ("skip_count", "Pulos", "number"),
     ("duration", "Duração (segundos)", "duration"),
     ("added_order", "Data de Adição", "date"),
     ("is_favorite", "Favorita", "bool"),

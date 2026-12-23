@@ -242,6 +242,7 @@ class RondinoSidebar(Adw.Bin):
         "edit-playlist-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "delete-playlist-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "library-order-changed": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "hidden-library-items-changed": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "create-folder-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "rename-folder-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "delete-folder-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
@@ -251,6 +252,7 @@ class RondinoSidebar(Adw.Bin):
         self,
         library: LibraryManager,
         library_order: list[str] | None = None,
+        hidden_library_items: list[str] | None = None,
     ) -> None:
         super().__init__(vexpand=True)
         self._library = library
@@ -259,6 +261,9 @@ class RondinoSidebar(Adw.Bin):
             if library_order and set(library_order) == set(DEFAULT_LIBRARY_ORDER)
             else list(DEFAULT_LIBRARY_ORDER)
         )
+        self._hidden_library_items: set[str] = {
+            item for item in (hidden_library_items or []) if item in DEFAULT_LIBRARY_ORDER
+        }
         self._rows_by_key: dict[tuple[str, str], _SidebarRow] = {}
         self._playlist_section_rows: list[Gtk.ListBoxRow] = []
         self._context_playlist_id: str = ""
@@ -321,9 +326,9 @@ class RondinoSidebar(Adw.Bin):
         down_act.connect("activate", lambda *_a: self.move_library_item(self._context_library_id, 1))
         self._lib_actions.add_action(down_act)
 
-        reset_act = Gio.SimpleAction.new("reset-order", None)
-        reset_act.connect("activate", lambda *_a: self.set_library_order(list(DEFAULT_LIBRARY_ORDER)))
-        self._lib_actions.add_action(reset_act)
+        hide_act = Gio.SimpleAction.new("hide", None)
+        hide_act.connect("activate", lambda *_a: self.hide_library_item(self._context_library_id))
+        self._lib_actions.add_action(hide_act)
 
         scrolled = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER,
@@ -349,10 +354,11 @@ class RondinoSidebar(Adw.Bin):
         # --- Top primary tab: Início ---
         self._add_nav_row("home", "Início", "go-home-symbolic")
 
-        # --- Section: Biblioteca (reorderable via drag-and-drop) ---
+        # --- Section: Biblioteca (reorderable via drag-and-drop, hideable) ---
         self._lib_header_row = self._add_section_header("Biblioteca")
         for view_id in self._library_order:
             self._insert_library_row(view_id)
+        self._sync_library_visibility()
 
         # --- Section: Playlists (with Folders) ---
         self._pl_header_row = self._add_section_header("Playlists")
@@ -539,26 +545,76 @@ class RondinoSidebar(Adw.Bin):
                     self._library.set_folder_expanded(folder, True)
                     self._rebuild_playlist_rows()
         row = self._rows_by_key.get((view_id, payload))
-        if row is not None:
+        if row is not None and row.get_visible():
             self._listbox.select_row(row)
+        elif view_id in DEFAULT_LIBRARY_ORDER:
+            # Allow programmatic navigation to hidden library views (e.g. 'Go to Artist/Album')
+            self._listbox.unselect_all()
+            self.emit("navigation-selected", view_id, payload)
 
     # ------------------------------------------------------------------
-    # Biblioteca reordering
+    # Biblioteca reordering & visibility
     # ------------------------------------------------------------------
 
     @property
     def library_order(self) -> list[str]:
         return list(self._library_order)
 
+    @property
+    def hidden_library_items(self) -> list[str]:
+        return [vid for vid in self._library_order if vid in self._hidden_library_items]
+
+    def _visible_library_order(self) -> list[str]:
+        return [vid for vid in self._library_order if vid not in self._hidden_library_items]
+
+    def _sync_library_visibility(self) -> None:
+        any_visible = False
+        selected = self._listbox.get_selected_row()
+        selected_hidden = False
+        for vid in self._library_order:
+            row = self._rows_by_key.get((vid, ""))
+            if row is None:
+                continue
+            visible = vid not in self._hidden_library_items
+            row.set_visible(visible)
+            row.set_selectable(visible)
+            if visible:
+                any_visible = True
+            elif row is selected:
+                selected_hidden = True
+        self._lib_header_row.set_visible(any_visible)
+        if selected_hidden:
+            self.select_item("home")
+
+    def hide_library_item(self, view_id: str) -> None:
+        if view_id not in DEFAULT_LIBRARY_ORDER or view_id in self._hidden_library_items:
+            return
+        self._hidden_library_items.add(view_id)
+        self._sync_library_visibility()
+        self.emit("hidden-library-items-changed", self.hidden_library_items)
+
+    def set_hidden_library_items(self, hidden: list[str], *, emit_signal: bool = True) -> None:
+        new_set = {vid for vid in hidden if vid in DEFAULT_LIBRARY_ORDER}
+        if new_set == self._hidden_library_items:
+            return
+        self._hidden_library_items = new_set
+        self._sync_library_visibility()
+        if emit_signal:
+            self.emit("hidden-library-items-changed", self.hidden_library_items)
+
     def move_library_item(self, view_id: str, delta: int) -> None:
-        if view_id not in self._library_order:
+        visible = self._visible_library_order()
+        if view_id not in visible:
             return
+        v_idx = visible.index(view_id)
+        target_v_idx = v_idx + delta
+        if not (0 <= target_v_idx < len(visible)):
+            return
+        neighbor_id = visible[target_v_idx]
         idx = self._library_order.index(view_id)
-        new_idx = idx + delta
-        if not (0 <= new_idx < len(self._library_order)):
-            return
+        n_idx = self._library_order.index(neighbor_id)
         new_order = list(self._library_order)
-        new_order[idx], new_order[new_idx] = new_order[new_idx], new_order[idx]
+        new_order[idx], new_order[n_idx] = new_order[n_idx], new_order[idx]
         self.set_library_order(new_order)
 
     def _on_drop_library_item(self, source_id: str, target_id: str) -> None:
@@ -570,7 +626,7 @@ class RondinoSidebar(Adw.Bin):
         new_order.insert(target_idx, source_id)
         self.set_library_order(new_order)
 
-    def set_library_order(self, new_order: list[str]) -> None:
+    def set_library_order(self, new_order: list[str], *, emit_signal: bool = True) -> None:
         if set(new_order) != set(DEFAULT_LIBRARY_ORDER) or new_order == self._library_order:
             return
         selected = self._listbox.get_selected_row()
@@ -587,11 +643,15 @@ class RondinoSidebar(Adw.Bin):
         base_pos = self._lib_header_row.get_index() + 1
         for offset, view_id in enumerate(self._library_order):
             self._insert_library_row(view_id, position=base_pos + offset)
+        self._sync_library_visibility()
 
         if selected_key is not None and selected_key in self._rows_by_key:
-            self._listbox.select_row(self._rows_by_key[selected_key])
+            sel_row = self._rows_by_key[selected_key]
+            if sel_row.get_visible():
+                self._listbox.select_row(sel_row)
 
-        self.emit("library-order-changed", list(self._library_order))
+        if emit_signal:
+            self.emit("library-order-changed", list(self._library_order))
 
     # ------------------------------------------------------------------
     # LibraryManager signal handlers
@@ -658,18 +718,19 @@ class RondinoSidebar(Adw.Bin):
 
         if row.is_library_item:
             self._context_library_id = row.view_id
-            idx = self._library_order.index(row.view_id)
+            visible = self._visible_library_order()
+            v_idx = visible.index(row.view_id) if row.view_id in visible else -1
             menu = Gio.Menu()
             move_sec = Gio.Menu()
-            if idx > 0:
+            if v_idx > 0:
                 move_sec.append("Mover para Cima", "sidebar-lib.move-up")
-            if idx < len(self._library_order) - 1:
+            if 0 <= v_idx < len(visible) - 1:
                 move_sec.append("Mover para Baixo", "sidebar-lib.move-down")
             if move_sec.get_n_items() > 0:
                 menu.append_section(None, move_sec)
-            reset_sec = Gio.Menu()
-            reset_sec.append("Restaurar Ordem Padrão", "sidebar-lib.reset-order")
-            menu.append_section(None, reset_sec)
+            vis_sec = Gio.Menu()
+            vis_sec.append("Ocultar da Barra Lateral", "sidebar-lib.hide")
+            menu.append_section(None, vis_sec)
             self._popup_at(menu, x, y)
             return
 

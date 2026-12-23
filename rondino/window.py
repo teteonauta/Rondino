@@ -322,16 +322,20 @@ class RondinoWindow(Adw.ApplicationWindow):
             GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
         )
 
-        # Navigation sidebar with reorderable Biblioteca + playlist context menus
+        # Navigation sidebar with reorderable & hideable Biblioteca + playlist context menus
         self._sidebar = RondinoSidebar(
             library=self._library,
             library_order=self._prefs.library_order,
+            hidden_library_items=self._prefs.hidden_library_items,
         )
         self._sidebar.connect("navigation-selected", self._on_navigation_selected)
         self._sidebar.connect("play-playlist-requested", self._on_sidebar_play_playlist)
         self._sidebar.connect("edit-playlist-requested", self._on_sidebar_edit_playlist)
         self._sidebar.connect("delete-playlist-requested", self._on_sidebar_delete_playlist)
         self._sidebar.connect("library-order-changed", self._on_library_order_changed)
+        self._sidebar.connect(
+            "hidden-library-items-changed", self._on_hidden_library_items_changed
+        )
         self._sidebar.connect("create-folder-requested", self._on_sidebar_create_folder)
         self._sidebar.connect("rename-folder-requested", self._on_sidebar_rename_folder)
         self._sidebar.connect("delete-folder-requested", self._on_sidebar_delete_folder)
@@ -748,6 +752,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             on_show_track_covers_changed=self._on_show_track_covers_changed,
             player=self._player,
             on_open_maintenance=self._open_maintenance_dialog,
+            on_sidebar_changed=self._on_sidebar_prefs_changed,
         )
         dialog.present(self)
 
@@ -1387,6 +1392,17 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
 
     def _on_library_order_changed(self, _sidebar: RondinoSidebar, new_order: list[str]) -> None:
         self._prefs.library_order = new_order
+
+    def _on_hidden_library_items_changed(
+        self, _sidebar: RondinoSidebar, hidden_items: list[str]
+    ) -> None:
+        self._prefs.hidden_library_items = hidden_items
+
+    def _on_sidebar_prefs_changed(
+        self, new_order: list[str], hidden_items: list[str]
+    ) -> None:
+        self._sidebar.set_library_order(new_order, emit_signal=False)
+        self._sidebar.set_hidden_library_items(hidden_items, emit_signal=False)
 
     def _open_playlist(self, playlist: Playlist) -> None:
         origin = self._capture_current_route()

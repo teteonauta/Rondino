@@ -26,8 +26,9 @@ from rondino.audio_effects import (
 )
 from rondino.models import format_duration
 from rondino.player import PlayerController
-from rondino.preferences import STARTUP_VIEW_OPTIONS, PreferencesStore
+from rondino.preferences import DEFAULT_LIBRARY_ORDER, STARTUP_VIEW_OPTIONS, PreferencesStore
 from rondino.scanner import get_music_directory
+from rondino.widgets.sidebar import LIBRARY_ITEMS_META
 
 
 def _format_folder_subtitle(folder_path: str) -> str:
@@ -59,6 +60,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         on_show_track_covers_changed=None,
         player: PlayerController | None = None,
         on_open_maintenance=None,
+        on_sidebar_changed=None,
     ) -> None:
         super().__init__(
             title="Configurações",
@@ -71,7 +73,10 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._on_folders_changed = on_folders_changed
         self._on_show_track_covers_changed = on_show_track_covers_changed
         self._on_open_maintenance = on_open_maintenance
+        self._on_sidebar_changed = on_sidebar_changed
         self._rows: list[Gtk.Widget] = []
+        self._sidebar_item_switches: dict[str, Adw.SwitchRow] = {}
+        self._syncing_sidebar_ui: bool = False
         self._syncing_eq_ui: bool = False
         self._syncing_sleep_ui: bool = False
         self._sleep_signal_id: int = 0
@@ -155,6 +160,41 @@ class PreferencesDialog(Adw.PreferencesDialog):
         appearance_group.add(self._show_covers_row)
         page.add(appearance_group)
 
+        # --- Sidebar customization & restore group ---
+        sidebar_group = Adw.PreferencesGroup(
+            title="Barra Lateral",
+            description="Escolha quais seções da Biblioteca aparecem na barra lateral ou restaure a organização padrão.",
+        )
+
+        self._sidebar_expander = Adw.ExpanderRow(
+            title="Itens da Biblioteca",
+            subtitle="",
+        )
+        hidden_set = set(self._prefs.hidden_library_items)
+        self._sidebar_item_switches = {}
+        for vid in DEFAULT_LIBRARY_ORDER:
+            label, icon_name = LIBRARY_ITEMS_META[vid]
+            sw = Adw.SwitchRow(
+                title=label,
+                active=vid not in hidden_set,
+            )
+            sw.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
+            sw.connect("notify::active", self._on_sidebar_item_toggled, vid)
+            self._sidebar_expander.add_row(sw)
+            self._sidebar_item_switches[vid] = sw
+        sidebar_group.add(self._sidebar_expander)
+
+        restore_row = Adw.ActionRow(
+            title="Restaurar biblioteca padrão",
+            subtitle="Volta à ordem original e exibe todos os itens ocultos na barra lateral",
+        )
+        self._restore_sidebar_btn = Gtk.Button(label="Restaurar", valign=Gtk.Align.CENTER)
+        self._restore_sidebar_btn.connect("clicked", self._on_restore_sidebar_clicked)
+        restore_row.add_suffix(self._restore_sidebar_btn)
+        sidebar_group.add(restore_row)
+        self._sync_sidebar_prefs_ui()
+        page.add(sidebar_group)
+
         # --- Tags & Library Maintenance group ---
         tags_group = Adw.PreferencesGroup(title="Metadados e Manutenção")
         self._write_tags_row = Adw.SwitchRow(
@@ -214,7 +254,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         )
 
         self._gapless_row = Adw.SwitchRow(
-            title="Reprodução sem pausa (Gapless)",
+            title="Reprodução sem pausa",
             subtitle="Emenda faixas consecutivas sem silêncio entre elas",
             active=self._prefs.gapless_playback,
         )
@@ -222,7 +262,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         transitions_group.add(self._gapless_row)
 
         self._crossfade_row = Adw.SwitchRow(
-            title="Crossfade (transição suave)",
+            title="Transição suave",
             subtitle="Mistura o final da faixa atual com o início da próxima",
             active=self._prefs.crossfade_enabled,
         )
@@ -230,7 +270,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         transitions_group.add(self._crossfade_row)
 
         self._crossfade_dur_row = Adw.ActionRow(
-            title="Duração do Crossfade",
+            title="Duração da transição",
             subtitle="Tempo de sobreposição entre as músicas",
         )
         cf_box = Gtk.Box(
@@ -439,13 +479,61 @@ class PreferencesDialog(Adw.PreferencesDialog):
     # Audio Settings Handlers
     # ------------------------------------------------------------------
 
+    def _sync_sidebar_prefs_ui(self) -> None:
+        total = len(DEFAULT_LIBRARY_ORDER)
+        hidden = set(self._prefs.hidden_library_items)
+        visible_count = total - len(hidden)
+        if visible_count == total:
+            self._sidebar_expander.set_subtitle(f"Todos os {total} itens visíveis")
+        elif visible_count == 0:
+            self._sidebar_expander.set_subtitle("Todos os itens ocultos")
+        elif visible_count == 1:
+            self._sidebar_expander.set_subtitle(f"1 de {total} itens visível")
+        else:
+            self._sidebar_expander.set_subtitle(f"{visible_count} de {total} itens visíveis")
+
+        is_default = (
+            self._prefs.library_order == list(DEFAULT_LIBRARY_ORDER) and not hidden
+        )
+        self._restore_sidebar_btn.set_sensitive(not is_default)
+
+    def _on_sidebar_item_toggled(
+        self, row: Adw.SwitchRow, _pspec: object, view_id: str
+    ) -> None:
+        if self._syncing_sidebar_ui:
+            return
+        hidden = set(self._prefs.hidden_library_items)
+        if row.get_active():
+            hidden.discard(view_id)
+        else:
+            hidden.add(view_id)
+        ordered_hidden = [v for v in DEFAULT_LIBRARY_ORDER if v in hidden]
+        self._prefs.hidden_library_items = ordered_hidden
+        self._sync_sidebar_prefs_ui()
+        if self._on_sidebar_changed is not None:
+            self._on_sidebar_changed(self._prefs.library_order, ordered_hidden)
+
+    def _on_restore_sidebar_clicked(self, _btn: Gtk.Button) -> None:
+        default_order = list(DEFAULT_LIBRARY_ORDER)
+        self._prefs.library_order = default_order
+        self._prefs.hidden_library_items = []
+        self._syncing_sidebar_ui = True
+        try:
+            for sw in self._sidebar_item_switches.values():
+                sw.set_active(True)
+        finally:
+            self._syncing_sidebar_ui = False
+        self._sync_sidebar_prefs_ui()
+        if self._on_sidebar_changed is not None:
+            self._on_sidebar_changed(default_order, [])
+
     def _sync_transition_sensitivity(self) -> None:
         cf_on = self._prefs.crossfade_enabled
         self._crossfade_dur_row.set_sensitive(cf_on)
         self._gapless_row.set_sensitive(not cf_on)
         if cf_on:
             self._gapless_row.set_subtitle(
-                "Substituído temporariamente enquanto o Crossfade estiver ligado"
+                "Substituído temporariamente enquanto a transição suave estiver ligada"
             )
         else:
             self._gapless_row.set_subtitle(

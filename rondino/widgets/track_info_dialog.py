@@ -272,10 +272,7 @@ class TrackInfoDialog(Adw.Dialog):
         meta_group.add(self._content_rating_row)
 
         # Star rating selector (0..5 stars)
-        rating_row = Adw.ActionRow(
-            title="Avaliação",
-            subtitle="Clique nas estrelas para avaliar (clique na mesma para limpar)",
-        )
+        rating_row = Adw.ActionRow(title="Avaliação")
         stars_box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=2,
@@ -318,7 +315,7 @@ class TrackInfoDialog(Adw.Dialog):
         meta_group.add(plays_row)
 
         skips_row = Adw.ActionRow(
-            title="Pulos (Skip Count)",
+            title="Pulos",
             subtitle=_format_play_count(self._track.skip_count),
         )
         skips_row.add_css_class("property")

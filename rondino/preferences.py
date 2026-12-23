@@ -73,6 +73,7 @@ class PreferencesStore:
         self._path = config_dir / "preferences.json"
         self._data: dict[str, object] = {
             "library_order": list(DEFAULT_LIBRARY_ORDER),
+            "hidden_library_items": [],
             "zoom_level": "medium",
             "view_zoom_levels": {},
             "albums_sort": "title",
@@ -116,6 +117,13 @@ class PreferencesStore:
                             deduped.append(item)
                     if len(deduped) == len(DEFAULT_LIBRARY_ORDER):
                         self._data["library_order"] = deduped
+                hidden = raw.get("hidden_library_items")
+                if isinstance(hidden, list):
+                    valid_hidden: list[str] = []
+                    for item in hidden:
+                        if item in DEFAULT_LIBRARY_ORDER and item not in valid_hidden:
+                            valid_hidden.append(item)
+                    self._data["hidden_library_items"] = valid_hidden
                 zoom = raw.get("zoom_level")
                 if zoom in ZOOM_LEVELS:
                     self._data["zoom_level"] = zoom
@@ -214,6 +222,23 @@ class PreferencesStore:
     def library_order(self, order: list[str]) -> None:
         if set(order) == set(DEFAULT_LIBRARY_ORDER):
             self._data["library_order"] = list(order)
+            self._save()
+
+    @property
+    def hidden_library_items(self) -> list[str]:
+        val = self._data.get("hidden_library_items")
+        if isinstance(val, list):
+            return [x for x in val if x in DEFAULT_LIBRARY_ORDER]
+        return []
+
+    @hidden_library_items.setter
+    def hidden_library_items(self, items: list[str]) -> None:
+        cleaned: list[str] = []
+        for item in items:
+            if item in DEFAULT_LIBRARY_ORDER and item not in cleaned:
+                cleaned.append(item)
+        if self._data.get("hidden_library_items") != cleaned:
+            self._data["hidden_library_items"] = cleaned
             self._save()
 
     @property
