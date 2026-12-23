@@ -301,6 +301,7 @@ class PlayerController(GObject.Object):
         self._gapless_lock = threading.Lock()
         self._gapless_pending_index: int | None = None
         self._gapless_pending_deck: _AudioDeck | None = None
+        self._gapless_stale_queued: bool = False
 
         # Crossfade state
         self._crossfade_active: bool = False
@@ -830,8 +831,20 @@ class PlayerController(GObject.Object):
     def set_repeat_mode(self, mode: str) -> None:
         if mode not in REPEAT_MODES or mode == self._repeat_mode:
             return
-        self._clear_gapless_pending()
+        with self._gapless_lock:
+            had_pending = (
+                self._gapless_pending_deck is self._active_deck
+                and self._gapless_pending_index is not None
+            )
+            self._gapless_pending_index = None
+            self._gapless_pending_deck = None
+            if had_pending:
+                self._gapless_stale_queued = True
         self._repeat_mode = mode
+        if had_pending and mode == "one" and not self._mock_mode:
+            cur = self.current_track
+            if cur is not None and cur.uri:
+                self._active_deck.set_uri(cur.uri)
         self.emit("repeat-changed", mode)
 
     def cycle_repeat_mode(self) -> str:
@@ -1024,11 +1037,7 @@ class PlayerController(GObject.Object):
             return
 
         if self._repeat_mode == "one":
-            self._played_elapsed = 0.0
-            self._play_counted = False
-            self.seek(self.current_track.start_time if self.current_track else 0.0)
-            if not self._mock_mode:
-                self._active_deck.set_state(Gst.State.PLAYING)
+            self._load_track(self._current_index, autoplay=True)
             return
         next_idx = self._peek_next_index_for_auto_advance()
         if next_idx is not None:
@@ -1107,6 +1116,7 @@ class PlayerController(GObject.Object):
         with self._gapless_lock:
             self._gapless_pending_index = None
             self._gapless_pending_deck = None
+            self._gapless_stale_queued = False
 
     def _start_crossfade(self, next_idx: int, fade_duration: float) -> None:
         next_track = self._queue[next_idx]
@@ -1274,6 +1284,7 @@ class PlayerController(GObject.Object):
             deck is not self._active_deck
             or not self._gapless_enabled
             or self._crossfade_enabled
+            or self._repeat_mode == "one"
             or self._sleep_end_of_track
             or self._scrubbing
             or self._mock_mode
@@ -1304,12 +1315,24 @@ class PlayerController(GObject.Object):
             deck.awaiting_initial_stream_start = False
             return
 
+        should_restart_repeat = False
         with self._gapless_lock:
+            stale = self._gapless_stale_queued
+            self._gapless_stale_queued = False
             if self._gapless_pending_deck is not deck or self._gapless_pending_index is None:
-                return
-            next_idx = self._gapless_pending_index
-            self._gapless_pending_index = None
-            self._gapless_pending_deck = None
+                if stale and self._repeat_mode == "one" and self.current_track is not None:
+                    should_restart_repeat = True
+                else:
+                    return
+            else:
+                next_idx = self._gapless_pending_index
+                self._gapless_pending_index = None
+                self._gapless_pending_deck = None
+
+        if should_restart_repeat:
+            self._mark_current_track_played()
+            self._load_track(self._current_index, autoplay=True)
+            return
 
         if not (0 <= next_idx < len(self._queue)):
             return

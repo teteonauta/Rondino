@@ -106,7 +106,7 @@ class PlaylistsOverview(Gtk.Box):
             smart_btn.set_child(
                 Adw.ButtonContent(
                     icon_name="emblem-system-symbolic",
-                    label="Playlist Inteligente",
+                    label="Nova Playlist Inteligente",
                 )
             )
             smart_btn.connect("clicked", lambda _b: on_create_smart_playlist())

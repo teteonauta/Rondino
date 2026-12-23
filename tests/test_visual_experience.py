@@ -190,5 +190,45 @@ class TestSidebarVisibilityPreferences(unittest.TestCase):
                 self.assertEqual(PreferencesStore().hidden_library_items, [])
 
 
+class TestRepeatOneBehavior(unittest.TestCase):
+    def test_repeat_one_replays_current_track_and_blocks_gapless_advance(self) -> None:
+        player = PlayerController()
+        try:
+            t1 = _make_track("r-1", title="Faixa Um")
+            t1.uri = "file:///tmp/fake1.flac"
+            t2 = _make_track("r-2", title="Faixa Dois")
+            t2.uri = "file:///tmp/fake2.flac"
+
+            player.set_gapless_enabled(True)
+            player.set_queue([t1, t2], start_index=0, autoplay=False)
+            player.set_repeat_mode("one")
+
+            # Gapless about-to-finish must NOT queue the next track when repeat_mode == "one"
+            player._on_deck_about_to_finish(player._active_deck)
+            self.assertIsNone(player._gapless_pending_index)
+
+            # Natural end-of-track must keep current_index on t1 and reset position to start
+            player._position = 179.0
+            player._on_track_finished()
+            self.assertEqual(player.current_track.track_id, "r-1")
+            self.assertEqual(player.position, 0.0)
+
+            # Even if about-to-finish fired BEFORE user enabled repeat_mode == "one",
+            # enabling repeat_mode == "one" marks stale gapless and stream-start stays on t1!
+            player.set_repeat_mode("off")
+            player._active_deck.awaiting_initial_stream_start = False
+            player._on_deck_about_to_finish(player._active_deck)
+            self.assertEqual(player._gapless_pending_index, 1)
+
+            player.set_repeat_mode("one")
+            self.assertIsNone(player._gapless_pending_index)
+            self.assertTrue(player._gapless_stale_queued)
+
+            player._on_deck_stream_start(player._active_deck)
+            self.assertEqual(player.current_track.track_id, "r-1")
+        finally:
+            player.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()
