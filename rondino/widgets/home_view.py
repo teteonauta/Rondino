@@ -27,9 +27,12 @@ from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
 from rondino.widgets.track_menu import TrackContextMenuController
 
-_POSTER_WIDTH = 224
-_POSTER_HEIGHT = 292
-_SHELF_COVER_SIZE = 156
+_HERO_WIDTH = 340
+_HERO_HEIGHT = 192
+_HERO_ART_SIZE = 140
+_SHELF_COVER_SIZE = 168
+_COMPACT_COL_WIDTH = 286
+_COMPACT_COVER_SIZE = 46
 
 
 def _get_user_first_name() -> str:
@@ -91,7 +94,7 @@ def _primary_genre_tokens(genre_str: str) -> list[str]:
 
 
 class _FeaturedPosterCard(Gtk.Box):
-    """Apple Music macOS–style tall rectangular Top Picks card with seamless color-bleed footer."""
+    """Apple Music–style wide editorial Hero card (eyebrow + headline above, luminous blurred banner below)."""
 
     def __init__(
         self,
@@ -113,82 +116,32 @@ class _FeaturedPosterCard(Gtk.Box):
             vexpand=False,
         )
         self._poster_token = 0
+        self._art_token = 0
         self.search_text = (search_text or f"{eyebrow} {title} {subtitle}").casefold()
-        self.add_css_class("home-poster-slot")
+        self.add_css_class("home-hero-slot")
 
-        # Eyebrow clamped strictly to poster width so text never widens the card
-        eyebrow_clamp = Adw.Clamp(
-            maximum_size=_POSTER_WIDTH,
-            tightening_threshold=_POSTER_WIDTH,
+        # Apple Music top header ABOVE the card: uppercase eyebrow + bold title + subtle subtitle
+        header_clamp = Adw.Clamp(
+            maximum_size=_HERO_WIDTH,
+            tightening_threshold=_HERO_WIDTH,
             halign=Gtk.Align.START,
         )
+        header_col = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=1,
+            margin_bottom=8,
+            hexpand=True,
+        )
+
         eyebrow_lbl = Gtk.Label(
-            label=eyebrow,
+            label=eyebrow.upper(),
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
             width_chars=1,
         )
-        eyebrow_lbl.add_css_class("home-poster-eyebrow")
-        eyebrow_clamp.set_child(eyebrow_lbl)
-        self.append(eyebrow_clamp)
+        eyebrow_lbl.add_css_class("home-hero-eyebrow")
 
-        # Rounded rectangular poster container (exact fixed 224×292 px)
-        poster_frame = Gtk.Box(
-            overflow=Gtk.Overflow.HIDDEN,
-            halign=Gtk.Align.START,
-            valign=Gtk.Align.START,
-            hexpand=False,
-            vexpand=False,
-        )
-        poster_frame.add_css_class("home-poster-card")
-        poster_frame.set_size_request(_POSTER_WIDTH, _POSTER_HEIGHT)
-
-        overlay = Gtk.Overlay(
-            halign=Gtk.Align.FILL,
-            valign=Gtk.Align.FILL,
-            hexpand=True,
-            vexpand=True,
-        )
-
-        self._poster_picture = Gtk.Picture(
-            can_shrink=True,
-            content_fit=Gtk.ContentFit.COVER,
-            hexpand=True,
-            vexpand=True,
-        )
-        self._poster_picture.set_size_request(_POSTER_WIDTH, _POSTER_HEIGHT)
-        pic_vclamp = Adw.Clamp(
-            orientation=Gtk.Orientation.VERTICAL,
-            maximum_size=_POSTER_HEIGHT,
-            tightening_threshold=_POSTER_HEIGHT,
-            child=self._poster_picture,
-        )
-        pic_hclamp = Adw.Clamp(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            maximum_size=_POSTER_WIDTH,
-            tightening_threshold=_POSTER_WIDTH,
-            child=pic_vclamp,
-        )
-        overlay.set_child(pic_hclamp)
-
-        # Bottom ambient footer overlay: text on left + circular Play button on right
-        self._footer = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=8,
-            halign=Gtk.Align.FILL,
-            valign=Gtk.Align.END,
-            hexpand=True,
-        )
-        self._footer.add_css_class("home-poster-footer")
-        self._footer.add_css_class("light-text")
-
-        text_col = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=2,
-            hexpand=True,
-            valign=Gtk.Align.END,
-        )
         title_row = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=5,
@@ -199,18 +152,15 @@ class _FeaturedPosterCard(Gtk.Box):
         self._title_lbl = Gtk.Label(
             label=title,
             xalign=0.0,
-            wrap=True,
-            wrap_mode=Pango.WrapMode.WORD_CHAR,
-            lines=2,
             ellipsize=Pango.EllipsizeMode.END,
+            single_line_mode=True,
             width_chars=1,
             hexpand=False,
         )
-        self._title_lbl.add_css_class("home-poster-title")
+        self._title_lbl.add_css_class("home-hero-title")
         title_row.append(self._title_lbl)
         if content_rating in ("explicit", "clean"):
             badge = ContentRatingBadge(content_rating)
-            badge.add_css_class("on-poster")
             title_row.append(badge)
 
         self._sub_lbl = Gtk.Label(
@@ -220,39 +170,93 @@ class _FeaturedPosterCard(Gtk.Box):
             single_line_mode=True,
             width_chars=1,
         )
-        self._sub_lbl.add_css_class("home-poster-subtitle")
+        self._sub_lbl.add_css_class("home-hero-subtitle")
+        self._sub_lbl.add_css_class("dim-label")
 
-        text_col.append(title_row)
-        text_col.append(self._sub_lbl)
-        self._footer.append(text_col)
+        header_col.append(eyebrow_lbl)
+        header_col.append(title_row)
+        header_col.append(self._sub_lbl)
+        header_clamp.set_child(header_col)
+        self.append(header_clamp)
+
+        # Wide 340×192 editorial card with blurred studio backdrop + crisp floating square cover
+        hero_frame = Gtk.Box(
+            overflow=Gtk.Overflow.HIDDEN,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+            hexpand=False,
+            vexpand=False,
+        )
+        hero_frame.add_css_class("home-hero-card")
+        hero_frame.set_size_request(_HERO_WIDTH, _HERO_HEIGHT)
+
+        overlay = Gtk.Overlay(
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.FILL,
+            hexpand=True,
+            vexpand=True,
+        )
+
+        self._bg_picture = Gtk.Picture(
+            can_shrink=True,
+            content_fit=Gtk.ContentFit.COVER,
+            hexpand=True,
+            vexpand=True,
+        )
+        self._bg_picture.set_size_request(_HERO_WIDTH, _HERO_HEIGHT)
+        pic_vclamp = Adw.Clamp(
+            orientation=Gtk.Orientation.VERTICAL,
+            maximum_size=_HERO_HEIGHT,
+            tightening_threshold=_HERO_HEIGHT,
+            child=self._bg_picture,
+        )
+        pic_hclamp = Adw.Clamp(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            maximum_size=_HERO_WIDTH,
+            tightening_threshold=_HERO_WIDTH,
+            child=pic_vclamp,
+        )
+        overlay.set_child(pic_hclamp)
+
+        # Crisp centered square album/playlist cover floating inside the luminous blurred backdrop
+        art_shadow = Gtk.Box(
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            can_target=False,
+        )
+        art_shadow.add_css_class("home-hero-art-shadow")
+        art_frame = Gtk.Box(
+            overflow=Gtk.Overflow.HIDDEN,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+        )
+        art_frame.add_css_class("home-hero-art-frame")
+        art_frame.set_size_request(_HERO_ART_SIZE, _HERO_ART_SIZE)
+        self._art_img = Gtk.Image(pixel_size=_HERO_ART_SIZE)
+        art_frame.append(self._art_img)
+        art_shadow.append(art_frame)
+        overlay.add_overlay(art_shadow)
 
         if on_play is not None:
-            play_btn = Gtk.Button(
+            self._play_btn = Gtk.Button(
                 icon_name="media-playback-start-symbolic",
                 tooltip_text=f"Reproduzir {title}",
                 halign=Gtk.Align.END,
                 valign=Gtk.Align.END,
+                margin_end=12,
+                margin_bottom=12,
             )
-            play_btn.add_css_class("home-poster-play-btn")
-            play_btn.connect("clicked", lambda _b: on_play())
-            self._footer.append(play_btn)
-
-        footer_clamp = Adw.Clamp(
-            maximum_size=_POSTER_WIDTH,
-            tightening_threshold=_POSTER_WIDTH,
-            halign=Gtk.Align.FILL,
-            valign=Gtk.Align.END,
-        )
-        footer_clamp.set_child(self._footer)
-        overlay.add_overlay(footer_clamp)
+            self._play_btn.add_css_class("home-hero-play-btn")
+            self._play_btn.connect("clicked", lambda _b: on_play())
+            overlay.add_overlay(self._play_btn)
 
         click = Gtk.GestureClick.new()
         click.connect("released", lambda _g, _n, _x, _y: on_open())
-        self._poster_picture.add_controller(click)
+        self._bg_picture.add_controller(click)
 
-        text_click = Gtk.GestureClick.new()
-        text_click.connect("released", lambda _g, _n, _x, _y: on_open())
-        text_col.add_controller(text_click)
+        head_click = Gtk.GestureClick.new()
+        head_click.connect("released", lambda _g, _n, _x, _y: on_open())
+        header_col.add_controller(head_click)
 
         if on_right_click is not None:
             rclick = Gtk.GestureClick.new()
@@ -260,29 +264,32 @@ class _FeaturedPosterCard(Gtk.Box):
             rclick.connect("pressed", lambda _g, _n, x, y: on_right_click(self, x, y))
             self.add_controller(rclick)
 
-        poster_frame.append(overlay)
-        self.append(poster_frame)
+        hero_frame.append(overlay)
+        self.append(hero_frame)
 
-    def _apply_poster(self, tex: Gdk.Texture, is_dark_footer: bool, expected: int) -> None:
-        if self._poster_token != expected:
-            return
-        self._poster_picture.set_paintable(tex)
-        if is_dark_footer:
-            self._footer.add_css_class("light-text")
-            self._footer.remove_css_class("dark-text")
-        else:
-            self._footer.add_css_class("dark-text")
-            self._footer.remove_css_class("light-text")
+    def _apply_backdrop(self, tex: Gdk.Texture, expected: int) -> None:
+        if self._poster_token == expected:
+            self._bg_picture.set_paintable(tex)
 
     def load_album_poster(self, album: Album) -> None:
         self._poster_token += 1
         tok = self._poster_token
-        get_playlist_cover_manager().load_featured_poster_async(
+        get_playlist_cover_manager().load_editorial_hero_async(
             image_path=album.cover_path,
-            width=_POSTER_WIDTH * 2,
-            height=_POSTER_HEIGHT * 2,
-            on_ready=lambda tex, dark, t=tok: self._apply_poster(tex, dark, t),
+            width=_HERO_WIDTH * 2,
+            height=_HERO_HEIGHT * 2,
+            on_ready=lambda tex, _dark, t=tok: self._apply_backdrop(tex, t),
         )
+        self._art_token += 1
+        atok = self._art_token
+        initial = load_item_cover_async(
+            album,
+            size=_HERO_ART_SIZE * 2,
+            on_ready=lambda tex, t=atok: self._art_img.set_from_paintable(tex)
+            if self._art_token == t
+            else None,
+        )
+        self._art_img.set_from_paintable(initial)
 
     def update_text(self, title: str, subtitle: str) -> None:
         self._title_lbl.set_label(title)
@@ -292,12 +299,180 @@ class _FeaturedPosterCard(Gtk.Box):
     def load_playlist_poster(self, playlist: Playlist) -> None:
         self._poster_token += 1
         tok = self._poster_token
-        get_playlist_cover_manager().load_featured_poster_async(
+        get_playlist_cover_manager().load_editorial_hero_async(
             playlist=playlist,
-            width=_POSTER_WIDTH * 2,
-            height=_POSTER_HEIGHT * 2,
-            on_ready=lambda tex, dark, t=tok: self._apply_poster(tex, dark, t),
+            width=_HERO_WIDTH * 2,
+            height=_HERO_HEIGHT * 2,
+            on_ready=lambda tex, _dark, t=tok: self._apply_backdrop(tex, t),
         )
+        self._art_token += 1
+        atok = self._art_token
+        get_playlist_cover_manager().load_texture_async(
+            playlist,
+            size=_HERO_ART_SIZE * 2,
+            on_ready=lambda tex, t=atok: self._art_img.set_from_paintable(tex)
+            if self._art_token == t
+            else None,
+        )
+
+
+class _CompactTrackRow(Gtk.Box):
+    """Apple Music–style compact horizontal track row inside a 4-row column."""
+
+    def __init__(
+        self,
+        track: Track,
+        on_play,
+        on_context_menu,
+    ) -> None:
+        super().__init__(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
+        self.track = track
+        self.search_text = f"{track.title} {track.artist} {track.album} {track.genre}".casefold()
+        self._cover_token = 0
+        self.add_css_class("home-compact-track-row")
+
+        cover_overlay = Gtk.Overlay(valign=Gtk.Align.CENTER, halign=Gtk.Align.START)
+        cover_frame = Gtk.Box(
+            overflow=Gtk.Overflow.HIDDEN,
+            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.CENTER,
+        )
+        cover_frame.add_css_class("home-compact-cover")
+        cover_frame.set_size_request(_COMPACT_COVER_SIZE, _COMPACT_COVER_SIZE)
+        self._cover_img = Gtk.Image(pixel_size=_COMPACT_COVER_SIZE)
+        cover_frame.append(self._cover_img)
+        cover_overlay.set_child(cover_frame)
+
+        play_badge = Gtk.Image.new_from_icon_name("media-playback-start-symbolic")
+        play_badge.set_pixel_size(16)
+        play_badge.set_halign(Gtk.Align.CENTER)
+        play_badge.set_valign(Gtk.Align.CENTER)
+        play_badge.add_css_class("home-compact-play-overlay")
+        cover_overlay.add_overlay(play_badge)
+        self.append(cover_overlay)
+
+        text_col = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=1,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
+        title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=5,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
+        t_lbl = Gtk.Label(
+            label=track.title,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            single_line_mode=True,
+            width_chars=1,
+            hexpand=False,
+        )
+        t_lbl.add_css_class("home-compact-title")
+        title_row.append(t_lbl)
+        if track.content_rating in ("explicit", "clean"):
+            title_row.append(ContentRatingBadge(track.content_rating))
+
+        a_lbl = Gtk.Label(
+            label=track.artist,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            single_line_mode=True,
+            width_chars=1,
+            hexpand=True,
+        )
+        a_lbl.add_css_class("caption")
+        a_lbl.add_css_class("dim-label")
+
+        text_col.append(title_row)
+        text_col.append(a_lbl)
+        self.append(text_col)
+
+        more_btn = Gtk.Button(
+            icon_name="view-more-horizontal-symbolic",
+            tooltip_text="Mais opções",
+            valign=Gtk.Align.CENTER,
+        )
+        more_btn.add_css_class("flat")
+        more_btn.add_css_class("circular")
+        more_btn.add_css_class("home-compact-more-btn")
+        more_btn.connect(
+            "clicked",
+            lambda b: on_context_menu(b, b.get_width() / 2.0, b.get_height() / 2.0, track),
+        )
+        self.append(more_btn)
+
+        click = Gtk.GestureClick.new()
+        click.set_button(Gdk.BUTTON_PRIMARY)
+        click.connect("released", lambda _g, _n, _x, _y: on_play(track))
+        cover_overlay.add_controller(click)
+
+        text_click = Gtk.GestureClick.new()
+        text_click.set_button(Gdk.BUTTON_PRIMARY)
+        text_click.connect("released", lambda _g, _n, _x, _y: on_play(track))
+        text_col.add_controller(text_click)
+
+        rclick = Gtk.GestureClick.new()
+        rclick.set_button(Gdk.BUTTON_SECONDARY)
+        rclick.connect("pressed", lambda _g, _n, x, y: on_context_menu(self, x, y, track))
+        self.add_controller(rclick)
+
+        self._load_cover(track)
+
+    def _load_cover(self, track: Track) -> None:
+        self._cover_token += 1
+        tok = self._cover_token
+        initial = load_item_cover_async(
+            track,
+            size=_COMPACT_COVER_SIZE * 2,
+            on_ready=lambda tex, t=tok: self._cover_img.set_from_paintable(tex)
+            if self._cover_token == t
+            else None,
+        )
+        self._cover_img.set_from_paintable(initial)
+
+
+class _CompactTrackColumn(Gtk.Box):
+    """Fixed-width vertical stack of up to 4 compact track rows (Apple Music Home style)."""
+
+    def __init__(self, rows: list[_CompactTrackRow]) -> None:
+        super().__init__(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=0,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+            hexpand=False,
+            vexpand=False,
+        )
+        self.set_size_request(_COMPACT_COL_WIDTH, -1)
+        self.add_css_class("home-compact-col")
+        self._rows = rows
+        self.search_text = " ".join(r.search_text for r in rows)
+
+        clamp = Adw.Clamp(
+            maximum_size=_COMPACT_COL_WIDTH,
+            tightening_threshold=_COMPACT_COL_WIDTH,
+            hexpand=True,
+        )
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True)
+        for idx, row in enumerate(rows):
+            if idx > 0:
+                sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                sep.add_css_class("home-compact-sep")
+                inner.append(sep)
+            inner.append(row)
+        clamp.set_child(inner)
+        self.append(clamp)
 
 
 class _HomeCard(Gtk.Box):
@@ -506,15 +681,40 @@ class _HomeShelf(Gtk.Box):
             hexpand=True,
             valign=Gtk.Align.CENTER,
         )
-        title_lbl = Gtk.Label(
-            label=title,
-            xalign=0.0,
-            ellipsize=Pango.EllipsizeMode.END,
-            single_line_mode=True,
-            width_chars=1,
-        )
-        title_lbl.add_css_class("home-shelf-title")
-        title_col.append(title_lbl)
+        if on_action is not None:
+            title_btn = Gtk.Button(
+                halign=Gtk.Align.START,
+                tooltip_text=action_label or f"Abrir {title}",
+            )
+            title_btn.add_css_class("flat")
+            title_btn.add_css_class("home-shelf-title-btn")
+            t_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
+            title_lbl = Gtk.Label(
+                label=title,
+                xalign=0.0,
+                ellipsize=Pango.EllipsizeMode.END,
+                single_line_mode=True,
+                width_chars=1,
+            )
+            title_lbl.add_css_class("home-shelf-title")
+            chev = Gtk.Image.new_from_icon_name("go-next-symbolic")
+            chev.set_pixel_size(14)
+            chev.add_css_class("dim-label")
+            t_inner.append(title_lbl)
+            t_inner.append(chev)
+            title_btn.set_child(t_inner)
+            title_btn.connect("clicked", lambda _b: on_action())
+            title_col.append(title_btn)
+        else:
+            title_lbl = Gtk.Label(
+                label=title,
+                xalign=0.0,
+                ellipsize=Pango.EllipsizeMode.END,
+                single_line_mode=True,
+                width_chars=1,
+            )
+            title_lbl.add_css_class("home-shelf-title")
+            title_col.append(title_lbl)
 
         if subtitle:
             sub_lbl = Gtk.Label(
@@ -535,13 +735,6 @@ class _HomeShelf(Gtk.Box):
             spacing=4,
             valign=Gtk.Align.CENTER,
         )
-
-        if action_label and on_action is not None:
-            more_btn = Gtk.Button(label=action_label, valign=Gtk.Align.CENTER)
-            more_btn.add_css_class("flat")
-            more_btn.add_css_class("home-shelf-more-btn")
-            more_btn.connect("clicked", lambda _b: on_action())
-            controls.append(more_btn)
 
         self._prev_btn = Gtk.Button(
             icon_name="go-previous-symbolic",
@@ -995,7 +1188,7 @@ class HomeView(Adw.Bin):
             exclude_album_ids=recent_3_album_ids, limit=12
         )
 
-        # 1. Principais Escolhas (Apple Music–style tall rectangular color-bleed poster cards)
+        # 1. Principais Escolhas (Apple Music–style wide editorial hero cards)
         picks_shelf = self._build_top_picks_shelf(
             most_played_albums=most_played_albums,
             rediscovery_albums=rediscovery_albums,
@@ -1007,7 +1200,12 @@ class HomeView(Adw.Bin):
         if recent_played:
             self._append_shelf(self._build_recently_played_shelf(recent_played))
 
-        # 3. Favoritas e Playlists
+        # 3. Músicas em Destaque (Apple Music 4-row multi-column compact tracks shelf!)
+        featured_tracks_shelf = self._build_featured_tracks_shelf()
+        if featured_tracks_shelf is not None:
+            self._append_shelf(featured_tracks_shelf)
+
+        # 4. Favoritas e Playlists
         if self._library.playlists:
             self._append_shelf(self._build_playlists_shelf())
 
@@ -1131,6 +1329,57 @@ class HomeView(Adw.Bin):
                 eyebrow = f"Álbum • {alb.genre.split(';')[0].strip()}" if alb.genre.strip() else "Do seu acervo"
                 _add_album_pick(alb, eyebrow)
 
+        return shelf
+
+    def _build_featured_tracks_shelf(self) -> _HomeShelf | None:
+        """Build Apple Music–style horizontal 4-row multi-column compact tracks carousel."""
+        tracks = list(self._library.tracks)
+        if len(tracks) < 4:
+            return None
+
+        # Rank by favorites, play count, star rating, and recency — deduping albums slightly for variety
+        ranked = sorted(
+            tracks,
+            key=lambda t: (
+                t.play_count > 0,
+                t.play_count,
+                t.is_favorite,
+                t.rating,
+                t.added_order,
+            ),
+            reverse=True,
+        )
+        chosen: list[Track] = []
+        album_counts: dict[str, int] = defaultdict(int)
+        for trk in ranked:
+            if album_counts[trk.album_id] >= 2 and len(ranked) > 16:
+                continue
+            chosen.append(trk)
+            album_counts[trk.album_id] += 1
+            if len(chosen) >= 16:
+                break
+        if len(chosen) < 4:
+            chosen = ranked[:16]
+
+        has_plays = any(t.play_count > 0 for t in chosen)
+        title = "Suas Mais Ouvidas" if has_plays else "Músicas em Destaque"
+        shelf = _HomeShelf(
+            title=title,
+            action_label="Ver todas as músicas",
+            on_action=lambda: self.emit("navigate-view", "songs"),
+            card_spacing=18,
+        )
+        for i in range(0, len(chosen), 4):
+            chunk = chosen[i : i + 4]
+            rows = [
+                _CompactTrackRow(
+                    track=t,
+                    on_play=self._play_track,
+                    on_context_menu=lambda w, x, y, trk: self._track_menu.popup(w, x, y, trk),
+                )
+                for t in chunk
+            ]
+            shelf.append_card(_CompactTrackColumn(rows))
         return shelf
 
     def _build_recently_played_shelf(

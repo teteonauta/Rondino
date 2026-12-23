@@ -1549,6 +1549,128 @@ class PlaylistCoverManager(GObject.Object):
         except RuntimeError:
             return
 
+    @classmethod
+    def _build_hero_backdrop_rgb_bytes(
+        cls,
+        image_path: str,
+        width: int,
+        height: int,
+        fallback_rgb: RGB,
+    ) -> tuple[bytes, bool]:
+        """Compose a lush wide blurred ambient backdrop for Apple Music–style editorial hero cards."""
+        src: Image.Image | None = None
+        if image_path and Path(image_path).is_file():
+            try:
+                with Image.open(image_path) as raw:
+                    src = ImageOps.fit(
+                        raw.convert("RGB"),
+                        (width, height),
+                        method=Image.Resampling.BILINEAR,
+                        centering=(0.5, 0.5),
+                    )
+            except Exception as exc:
+                logger.debug("Falha ao abrir imagem do hero %s: %s", image_path, exc)
+                src = None
+
+        if src is None:
+            palette = build_accent_palette(fallback_rgb)
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+            try:
+                ctx = cairo.Context(surface)
+                _render_background(ctx, float(max(width, height)), palette, "style-aurora")
+                buf = io.BytesIO()
+                surface.write_to_png(buf)
+            finally:
+                surface.finish()
+            buf.seek(0)
+            with Image.open(buf) as gen:
+                src = gen.convert("RGB")
+
+        # Heavy creamy studio blur + subtle dominant-color enrichment
+        blurred = src.filter(ImageFilter.GaussianBlur(radius=38))
+        footer_rgb = cls._sample_footer_rgb(
+            src.resize((min(width, height), min(width, height)), Image.Resampling.BILINEAR),
+            fallback_rgb=fallback_rgb,
+        )
+        tint_layer = Image.new("RGB", (width, height), footer_rgb)
+        blended = Image.blend(blurred, tint_layer, alpha=0.34)
+        avg_norm: RGB = (footer_rgb[0] / 255.0, footer_rgb[1] / 255.0, footer_rgb[2] / 255.0)
+        is_dark = relative_luminance(avg_norm) < 0.44
+        return blended.tobytes(), is_dark
+
+    def load_editorial_hero_async(
+        self,
+        *,
+        playlist: Playlist | None = None,
+        image_path: str = "",
+        width: int = 680,
+        height: int = 384,
+        on_ready: Callable[[Gdk.Texture, bool], None],
+    ) -> None:
+        """Render & cache a wide blurred editorial hero backdrop off the main thread."""
+        if self._shutdown:
+            return
+        accent_rgb = get_system_accent_rgb()
+        spec = self.build_spec(playlist) if playlist is not None else None
+        if spec is not None:
+            custom_mtime = _file_mtime_ns(spec.custom_cover_path) if spec.custom_cover_path else 0
+            cache_key_id = f"hero-pl:{self.get_cache_path(spec).name}:{custom_mtime}"
+        else:
+            img_mtime = _file_mtime_ns(image_path)
+            cache_key_id = f"hero-img:{image_path or _rgb_to_hex(accent_rgb)}:{img_mtime}"
+        hero_key = (cache_key_id, width * 10000 + height)
+        cached = self._poster_cache.get(hero_key)
+        if cached is not None:
+            self._poster_cache.move_to_end(hero_key)
+            on_ready(cached[0], cached[1])
+            return
+
+        def _worker() -> None:
+            if self._shutdown:
+                return
+            try:
+                resolved_path = image_path
+                if spec is not None:
+                    if spec.custom_cover_path and not spec.is_favorites and Path(spec.custom_cover_path).is_file():
+                        resolved_path = spec.custom_cover_path
+                    else:
+                        resolved_path = str(self.ensure_generated_png(spec, cleanup=True))
+                raw_rgb, is_dark = self._build_hero_backdrop_rgb_bytes(
+                    resolved_path, width, height, accent_rgb
+                )
+            except Exception as exc:
+                logger.debug("Falha ao renderizar hero %s: %s", cache_key_id, exc)
+                return
+
+            def _deliver() -> bool:
+                if self._shutdown:
+                    return False
+                try:
+                    gbytes = GLib.Bytes.new(raw_rgb)
+                    tex = Gdk.MemoryTexture.new(
+                        width,
+                        height,
+                        Gdk.MemoryFormat.R8G8B8,
+                        gbytes,
+                        width * 3,
+                    )
+                except Exception as exc:
+                    logger.debug("Falha ao criar textura do hero: %s", exc)
+                    return False
+                self._poster_cache[hero_key] = (tex, is_dark)
+                self._poster_cache.move_to_end(hero_key)
+                while len(self._poster_cache) > self._poster_cache_max:
+                    self._poster_cache.popitem(last=False)
+                on_ready(tex, is_dark)
+                return False
+
+            GLib.idle_add(_deliver, priority=GLib.PRIORITY_LOW)
+
+        try:
+            self._executor.submit(_worker)
+        except RuntimeError:
+            return
+
     def load_track_palette_async(
         self,
         cover_path: str,

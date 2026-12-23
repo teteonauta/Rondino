@@ -1001,6 +1001,9 @@ class PlayerController(GObject.Object):
     def next_track(self) -> None:
         if not self._queue:
             return
+        if self._repeat_mode == "one" and self.current_track is not None:
+            self._load_track(self._current_index, autoplay=True)
+            return
         cur = self.current_track
         if cur is not None and not self._play_counted and self._played_elapsed >= 2.0:
             self.emit("track-skipped", cur)
@@ -1012,6 +1015,9 @@ class PlayerController(GObject.Object):
 
     def previous_track(self) -> None:
         if not self._queue:
+            return
+        if self._repeat_mode == "one" and self.current_track is not None:
+            self._load_track(self._current_index, autoplay=True)
             return
         start_anchor = self.current_track.start_time if self.current_track else 0.0
         if self._position > start_anchor + 3.0 and self.current_track is not None:

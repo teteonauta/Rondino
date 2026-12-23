@@ -213,6 +213,17 @@ class TestRepeatOneBehavior(unittest.TestCase):
             self.assertEqual(player.current_track.track_id, "r-1")
             self.assertEqual(player.position, 0.0)
 
+            # Pressing Next or Previous while repeat_mode == "one" also restarts t1 instead of skipping
+            player._position = 42.0
+            player.next_track()
+            self.assertEqual(player.current_track.track_id, "r-1")
+            self.assertEqual(player.position, 0.0)
+
+            player._position = 1.0
+            player.previous_track()
+            self.assertEqual(player.current_track.track_id, "r-1")
+            self.assertEqual(player.position, 0.0)
+
             # Even if about-to-finish fired BEFORE user enabled repeat_mode == "one",
             # enabling repeat_mode == "one" marks stale gapless and stream-start stays on t1!
             player.set_repeat_mode("off")
