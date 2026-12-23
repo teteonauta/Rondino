@@ -8,8 +8,9 @@ import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gio", "2.0")
+gi.require_version("GObject", "2.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gio, Gtk
+from gi.repository import Adw, Gio, GObject, Gtk
 
 from rondino.audio_effects import (
     CROSSFADE_MAX_SECONDS,
@@ -49,8 +50,8 @@ def _format_db(val: float) -> str:
     return f"{val:+.1f}"
 
 
-class PreferencesDialog(Adw.PreferencesDialog):
-    """Libadwaita PreferencesDialog with Biblioteca and Áudio pages."""
+class PreferencesDialog(Adw.Dialog):
+    """Libadwaita Preferences Dialog with pill ToggleGroup (Biblioteca | Áudio)."""
 
     def __init__(
         self,
@@ -81,8 +82,31 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._syncing_sleep_ui: bool = False
         self._sleep_signal_id: int = 0
 
-        self.add(self._build_library_page())
-        self.add(self._build_audio_page())
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+
+        self._tab_toggle = Adw.ToggleGroup(homogeneous=True)
+        self._tab_toggle.add_css_class("round")
+        self._tab_toggle.add(Adw.Toggle(name="library", label="Biblioteca"))
+        self._tab_toggle.add(Adw.Toggle(name="audio", label="Áudio"))
+        header.set_title_widget(self._tab_toggle)
+        toolbar.add_top_bar(header)
+
+        self._view_stack = Adw.ViewStack()
+        self._view_stack.add_named(self._build_library_page(), "library")
+        self._view_stack.add_named(self._build_audio_page(), "audio")
+
+        self._tab_toggle.bind_property(
+            "active-name",
+            self._view_stack,
+            "visible-child-name",
+            GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
+        )
+        self._tab_toggle.set_active_name("library")
+
+        self._toast_overlay = Adw.ToastOverlay(child=self._view_stack)
+        toolbar.set_content(self._toast_overlay)
+        self.set_child(toolbar)
 
         self._rebuild_folder_rows()
         if self._player is not None:
@@ -94,6 +118,12 @@ class PreferencesDialog(Adw.PreferencesDialog):
                 self._player.sleep_timer_end_of_track,
             )
         self.connect("closed", self._on_closed)
+
+    def add_toast(self, toast: Adw.Toast) -> None:
+        self._toast_overlay.add_toast(toast)
+
+    def set_visible_page_name(self, name: str) -> None:
+        self._tab_toggle.set_active_name(name)
 
     def _on_closed(self, *_args: object) -> None:
         if self._player is not None and self._sleep_signal_id != 0:

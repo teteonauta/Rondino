@@ -17,7 +17,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
-from rondino.cover_generator import RGB
+from rondino.cover_generator import RGB, normalize_surface_palette, tune_surface_color
 from rondino.library import LibraryManager
 from rondino.models import Track, format_duration, format_remaining
 from rondino.player import PlayerController
@@ -26,17 +26,6 @@ from rondino.widgets.content_badge import ContentRatingBadge
 
 
 _BAR_TINT_TRANSITION_SECONDS = 0.65
-
-
-def _clamp_bar_rgb(rgb: RGB, *, is_dark: bool) -> RGB:
-    h, s, v = colorsys.rgb_to_hsv(*rgb)
-    if is_dark:
-        s = min(0.76, max(0.18, s))
-        v = min(0.56, max(0.18, v))
-    else:
-        s = min(0.62, max(0.18, s))
-        v = min(0.74, max(0.38, v))
-    return colorsys.hsv_to_rgb(h, s, v)
 
 
 class _FloatingBarTintLayer(Gtk.Widget):
@@ -49,14 +38,17 @@ class _FloatingBarTintLayer(Gtk.Widget):
 
         self._from_c0: RGB = (0.2, 0.2, 0.2)
         self._from_c1: RGB = (0.2, 0.2, 0.2)
+        self._from_c2: RGB = (0.2, 0.2, 0.2)
         self._from_alpha: float = 0.0
 
         self._to_c0: RGB = (0.2, 0.2, 0.2)
         self._to_c1: RGB = (0.2, 0.2, 0.2)
+        self._to_c2: RGB = (0.2, 0.2, 0.2)
         self._to_alpha: float = 0.0
 
         self._cur_c0: RGB = (0.2, 0.2, 0.2)
         self._cur_c1: RGB = (0.2, 0.2, 0.2)
+        self._cur_c2: RGB = (0.2, 0.2, 0.2)
         self._cur_alpha: float = 0.0
 
         self._progress: float = 1.0
@@ -68,33 +60,39 @@ class _FloatingBarTintLayer(Gtk.Widget):
 
     def set_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
         has_pal = bool(palette and len(palette) >= 2)
-        if has_pal and palette is not None:
-            new_c0 = palette[1]
-            new_c1 = palette[0]
+        if has_pal:
+            norm = normalize_surface_palette(palette)
+            new_c0 = norm[1]  # primary
+            new_c1 = norm[2]  # secondary
+            new_c2 = norm[0]  # base
             new_alpha = 1.0
         else:
             new_c0 = self._cur_c0
             new_c1 = self._cur_c1
+            new_c2 = self._cur_c2
             new_alpha = 0.0
 
         if not animate or not self.get_mapped():
             self._from_c0 = self._to_c0 = self._cur_c0 = new_c0
             self._from_c1 = self._to_c1 = self._cur_c1 = new_c1
+            self._from_c2 = self._to_c2 = self._cur_c2 = new_c2
             self._from_alpha = self._to_alpha = self._cur_alpha = new_alpha
             self._progress = 1.0
             self.queue_draw()
             return
 
-        # If fading in from zero, start directly at the target hue so it doesn't flash grey
         if self._cur_alpha <= 0.01 and new_alpha > 0.0:
             self._from_c0 = new_c0
             self._from_c1 = new_c1
+            self._from_c2 = new_c2
         else:
             self._from_c0 = self._cur_c0
             self._from_c1 = self._cur_c1
+            self._from_c2 = self._cur_c2
         self._from_alpha = self._cur_alpha
         self._to_c0 = new_c0
         self._to_c1 = new_c1
+        self._to_c2 = new_c2
         self._to_alpha = new_alpha
         self._progress = 0.0
         self._sync_tick()
@@ -138,6 +136,11 @@ class _FloatingBarTintLayer(Gtk.Widget):
             self._from_c1[1] + (self._to_c1[1] - self._from_c1[1]) * t,
             self._from_c1[2] + (self._to_c1[2] - self._from_c1[2]) * t,
         )
+        self._cur_c2 = (
+            self._from_c2[0] + (self._to_c2[0] - self._from_c2[0]) * t,
+            self._from_c2[1] + (self._to_c2[1] - self._from_c2[1]) * t,
+            self._from_c2[2] + (self._to_c2[2] - self._from_c2[2]) * t,
+        )
         self._cur_alpha = self._from_alpha + (self._to_alpha - self._from_alpha) * t
         self.queue_draw()
 
@@ -155,14 +158,21 @@ class _FloatingBarTintLayer(Gtk.Widget):
             return
 
         is_dark = self._style_manager.get_dark()
-        pr, pg, pb = _clamp_bar_rgb(self._cur_c0, is_dark=is_dark)
-        dr, dg, db = _clamp_bar_rgb(self._cur_c1, is_dark=is_dark)
+        pr, pg, pb = tune_surface_color(
+            self._cur_c0, is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30
+        )
+        sr, sg, sb = tune_surface_color(
+            self._cur_c1, is_dark=is_dark, sat_mult=1.18, val_cap=0.62, val_floor=0.26
+        )
+        br, bg, bb = tune_surface_color(
+            self._cur_c2, is_dark=is_dark, sat_mult=0.90, val_cap=0.26, val_floor=0.12
+        )
 
         a = self._cur_alpha
         if is_dark:
-            a0, a1, a2 = 0.44 * a, 0.28 * a, 0.14 * a
+            a0, a1, a2 = 0.44 * a, 0.34 * a, 0.28 * a
         else:
-            a0, a1, a2 = 0.18 * a, 0.11 * a, 0.04 * a
+            a0, a1, a2 = 0.28 * a, 0.20 * a, 0.10 * a
 
         rect = Graphene.Rect().init(0.0, 0.0, w, h)
         p0 = Graphene.Point().init(0.0, 0.0)
@@ -172,11 +182,11 @@ class _FloatingBarTintLayer(Gtk.Widget):
         s0.offset = 0.0
         s0.color = Gdk.RGBA(red=pr, green=pg, blue=pb, alpha=a0)
         s1 = Gsk.ColorStop()
-        s1.offset = 0.56
-        s1.color = Gdk.RGBA(red=dr, green=dg, blue=db, alpha=a1)
+        s1.offset = 0.54
+        s1.color = Gdk.RGBA(red=sr, green=sg, blue=sb, alpha=a1)
         s2 = Gsk.ColorStop()
         s2.offset = 1.0
-        s2.color = Gdk.RGBA(red=dr, green=dg, blue=db, alpha=a2)
+        s2.color = Gdk.RGBA(red=br, green=bg, blue=bb, alpha=a2)
         snapshot.append_linear_gradient(rect, p0, p1, [s0, s1, s2])
 
 

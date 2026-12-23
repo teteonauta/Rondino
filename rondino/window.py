@@ -17,7 +17,13 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from rondino import APP_NAME
 from rondino.artwork import shutdown_artwork_pool
-from rondino.cover_generator import RGB, get_playlist_cover_manager
+from rondino.cover_generator import (
+    RGB,
+    get_playlist_cover_manager,
+    normalize_surface_palette,
+    rgb_to_u8,
+    tune_surface_color,
+)
 from rondino.library import LibraryManager
 from rondino.models import Playlist
 from rondino.mpris import MprisService
@@ -479,6 +485,13 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._back_btn.connect("clicked", self._on_header_back_clicked)
         content_header.pack_start(self._back_btn)
 
+        self._now_playing_btn = Gtk.Button(
+            icon_name="audio-headphones-symbolic",
+            tooltip_text="Abrir Tocando Agora",
+        )
+        self._now_playing_btn.connect("clicked", lambda _b: self.open_now_playing(fullscreen=False))
+        content_header.pack_start(self._now_playing_btn)
+
         self._content_title = Adw.WindowTitle(title="Álbuns")
         content_header.set_title_widget(self._content_title)
 
@@ -488,13 +501,6 @@ class RondinoWindow(Adw.ApplicationWindow):
         )
         self._rescan_btn.connect("clicked", lambda _b: self._on_rescan_library())
         content_header.pack_end(self._rescan_btn)
-
-        self._now_playing_btn = Gtk.Button(
-            icon_name="audio-headphones-symbolic",
-            tooltip_text="Abrir Tocando Agora",
-        )
-        self._now_playing_btn.connect("clicked", lambda _b: self.open_now_playing(fullscreen=False))
-        content_header.pack_end(self._now_playing_btn)
 
         content_toolbar.add_top_bar(content_header)
 
@@ -944,30 +950,41 @@ class RondinoWindow(Adw.ApplicationWindow):
         is_dark = self._style_manager.get_dark()
         css_chunks: list[str] = []
 
-        # 1. Playing track tint -> Floating Player Bar (GPU smooth color transition) & Lyrics Drawer
+        # 1. Playing track tint -> Floating Player Bar (GPU) & Lyrics Drawer (unified palette!)
         palette = self._active_tint_palette
-        has_track_tint = bool(palette and len(palette) >= 3)
+        has_track_tint = bool(palette and len(palette) >= 2)
         if has_track_tint and palette is not None:
-            dr, dg, db = self._clamp_tint_rgb(palette[0], is_dark=is_dark)
-            pr, pg, pb = self._clamp_tint_rgb(palette[1], is_dark=is_dark)
-            ar, ag, ab = self._clamp_tint_rgb(palette[2], is_dark=is_dark)
+            norm = normalize_surface_palette(palette)
+            dr, dg, db = rgb_to_u8(
+                tune_surface_color(norm[0], is_dark=is_dark, sat_mult=0.88, val_cap=0.22, val_floor=0.10)
+            )
+            pr, pg, pb = rgb_to_u8(
+                tune_surface_color(norm[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30)
+            )
+            sr, sg, sb = rgb_to_u8(
+                tune_surface_color(norm[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.64, val_floor=0.28)
+            )
+            ar, ag, ab = rgb_to_u8(
+                tune_surface_color(norm[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.60, val_floor=0.26)
+            )
             if is_dark:
                 css_chunks.append(
                     f"""
 .floating-player-bar.has-track-tint {{
-    border-color: rgba({ar}, {ag}, {ab}, 0.30);
+    border-color: rgba({sr}, {sg}, {sb}, 0.34);
 }}
 .right-drawer-surface.lyrics-tinted {{
-    background-color: mix(@window_bg_color, rgb({dr}, {dg}, {db}), 0.42);
+    background-color: mix(@window_bg_color, rgb({dr}, {dg}, {db}), 0.72);
     background-image:
-        radial-gradient(ellipse at 20% 10%, rgba({ar}, {ag}, {ab}, 0.28) 0%, transparent 64%),
+        radial-gradient(ellipse at 22% 14%, rgba({pr}, {pg}, {pb}, 0.42) 0%, transparent 62%),
+        radial-gradient(ellipse at 82% 84%, rgba({sr}, {sg}, {sb}, 0.36) 0%, transparent 64%),
         linear-gradient(
             170deg,
-            rgba({pr}, {pg}, {pb}, 0.40) 0%,
-            rgba({dr}, {dg}, {db}, 0.34) 54%,
+            rgba({ar}, {ag}, {ab}, 0.24) 0%,
+            rgba({dr}, {dg}, {db}, 0.36) 60%,
             rgba({dr}, {dg}, {db}, 0.20) 100%
         );
-    border-left-color: rgba({ar}, {ag}, {ab}, 0.26);
+    border-left-color: rgba({sr}, {sg}, {sb}, 0.28);
 }}
 """
                 )
@@ -975,50 +992,62 @@ class RondinoWindow(Adw.ApplicationWindow):
                 css_chunks.append(
                     f"""
 .floating-player-bar.has-track-tint {{
-    border-color: rgba({pr}, {pg}, {pb}, 0.22);
+    border-color: rgba({pr}, {pg}, {pb}, 0.28);
 }}
 .right-drawer-surface.lyrics-tinted {{
-    background-color: mix(@window_bg_color, rgb({ar}, {ag}, {ab}), 0.10);
+    background-color: mix(@window_bg_color, rgb({dr}, {dg}, {db}), 0.14);
     background-image:
-        radial-gradient(ellipse at 20% 10%, rgba({ar}, {ag}, {ab}, 0.14) 0%, transparent 64%),
+        radial-gradient(ellipse at 22% 14%, rgba({pr}, {pg}, {pb}, 0.24) 0%, transparent 62%),
+        radial-gradient(ellipse at 82% 84%, rgba({sr}, {sg}, {sb}, 0.20) 0%, transparent 64%),
         linear-gradient(
             170deg,
-            rgba({pr}, {pg}, {pb}, 0.15) 0%,
-            rgba({dr}, {dg}, {db}, 0.09) 54%,
-            rgba({dr}, {dg}, {db}, 0.04) 100%
+            rgba({ar}, {ag}, {ab}, 0.14) 0%,
+            rgba({dr}, {dg}, {db}, 0.08) 60%,
+            rgba({dr}, {dg}, {db}, 0.03) 100%
         );
-    border-left-color: rgba({pr}, {pg}, {pb}, 0.20);
+    border-left-color: rgba({pr}, {pg}, {pb}, 0.22);
 }}
 """
                 )
 
-        # 2. Viewed Album Detail tint -> Right Content Pane + soft bottom dissolve behind bar
+        # 2. Viewed Album Detail tint -> Right Content Pane + soft bottom dissolve (unified palette!)
         alb_pal = self._album_tint_palette
-        has_album_tint = bool(alb_pal and len(alb_pal) >= 3)
+        has_album_tint = bool(alb_pal and len(alb_pal) >= 2)
         if has_album_tint and alb_pal is not None:
-            adr, adg, adb = self._clamp_tint_rgb(alb_pal[0], is_dark=is_dark)
-            apr, apg, apb = self._clamp_tint_rgb(alb_pal[1], is_dark=is_dark)
-            aar, aag, aab = self._clamp_tint_rgb(alb_pal[2], is_dark=is_dark)
+            anorm = normalize_surface_palette(alb_pal)
+            adr, adg, adb = rgb_to_u8(
+                tune_surface_color(anorm[0], is_dark=is_dark, sat_mult=0.88, val_cap=0.22, val_floor=0.10)
+            )
+            apr, apg, apb = rgb_to_u8(
+                tune_surface_color(anorm[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30)
+            )
+            asr, asg, asb = rgb_to_u8(
+                tune_surface_color(anorm[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.64, val_floor=0.28)
+            )
+            aar, aag, aab = rgb_to_u8(
+                tune_surface_color(anorm[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.60, val_floor=0.26)
+            )
             if is_dark:
                 css_chunks.append(
                     f"""
 toolbarview.rondino-content-surface.album-detail-tinted {{
-    background-color: mix(@window_bg_color, rgb({adr}, {adg}, {adb}), 0.42);
+    background-color: mix(@window_bg_color, rgb({adr}, {adg}, {adb}), 0.72);
     background-image:
-        radial-gradient(ellipse at 14% 16%, rgba({aar}, {aag}, {aab}, 0.34) 0%, transparent 56%),
+        radial-gradient(ellipse at 18% 18%, rgba({apr}, {apg}, {apb}, 0.44) 0%, transparent 56%),
+        radial-gradient(ellipse at 82% 24%, rgba({asr}, {asg}, {asb}, 0.34) 0%, transparent 58%),
         linear-gradient(
             175deg,
-            rgba({apr}, {apg}, {apb}, 0.44) 0%,
-            rgba({adr}, {adg}, {adb}, 0.30) 40%,
-            rgba({adr}, {adg}, {adb}, 0.15) 100%
+            rgba({aar}, {aag}, {aab}, 0.22) 0%,
+            rgba({adr}, {adg}, {adb}, 0.34) 44%,
+            rgba({adr}, {adg}, {adb}, 0.16) 100%
         );
 }}
 toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
     background-image: linear-gradient(
         to top,
-        rgba({int(round(adr * 0.32))}, {int(round(adg * 0.32))}, {int(round(adb * 0.32))}, 0.82) 0%,
-        rgba({int(round(adr * 0.32))}, {int(round(adg * 0.32))}, {int(round(adb * 0.32))}, 0.42) 48%,
-        rgba({int(round(adr * 0.32))}, {int(round(adg * 0.32))}, {int(round(adb * 0.32))}, 0.0) 100%
+        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.84) 0%,
+        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.42) 48%,
+        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.0) 100%
     );
 }}
 """
@@ -1027,13 +1056,14 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                 css_chunks.append(
                     f"""
 toolbarview.rondino-content-surface.album-detail-tinted {{
-    background-color: mix(@window_bg_color, rgb({aar}, {aag}, {aab}), 0.10);
+    background-color: mix(@window_bg_color, rgb({adr}, {adg}, {adb}), 0.14);
     background-image:
-        radial-gradient(ellipse at 14% 16%, rgba({aar}, {aag}, {aab}, 0.16) 0%, transparent 56%),
+        radial-gradient(ellipse at 18% 18%, rgba({apr}, {apg}, {apb}, 0.24) 0%, transparent 56%),
+        radial-gradient(ellipse at 82% 24%, rgba({asr}, {asg}, {asb}, 0.18) 0%, transparent 58%),
         linear-gradient(
             175deg,
-            rgba({apr}, {apg}, {apb}, 0.17) 0%,
-            rgba({adr}, {adg}, {adb}, 0.08) 42%,
+            rgba({aar}, {aag}, {aab}, 0.14) 0%,
+            rgba({adr}, {adg}, {adb}, 0.08) 44%,
             rgba({adr}, {adg}, {adb}, 0.02) 100%
         );
 }}

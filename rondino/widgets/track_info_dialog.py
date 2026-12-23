@@ -7,8 +7,9 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
+gi.require_version("GObject", "2.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gdk, Gio, Gtk
+from gi.repository import Adw, Gdk, Gio, GObject, Gtk
 
 from rondino.artwork import get_playlist_cover_texture, load_square_image_texture
 from rondino.library import LibraryManager
@@ -81,7 +82,7 @@ class TrackInfoDialog(Adw.Dialog):
 
         toolbar = Adw.ToolbarView()
 
-        # HeaderBar with Cancel | ViewSwitcher (Detalhes / Letra) | Salvar
+        # HeaderBar with Cancel | GNOME pill ToggleGroup (Detalhes / Letra / Opções) | Salvar
         header = Adw.HeaderBar(
             show_start_title_buttons=False,
             show_end_title_buttons=False,
@@ -91,11 +92,11 @@ class TrackInfoDialog(Adw.Dialog):
         header.pack_start(cancel_btn)
 
         self._view_stack = Adw.ViewStack()
-        switcher = Adw.ViewSwitcher(
-            stack=self._view_stack,
-            policy=Adw.ViewSwitcherPolicy.WIDE,
-        )
-        header.set_title_widget(switcher)
+        self._tab_toggle = Adw.ToggleGroup(homogeneous=True)
+        self._tab_toggle.add_css_class("round")
+        for name, lbl in (("details", "Detalhes"), ("lyrics", "Letra"), ("options", "Opções")):
+            self._tab_toggle.add(Adw.Toggle(name=name, label=lbl))
+        header.set_title_widget(self._tab_toggle)
 
         self._save_btn = Gtk.Button(label="Salvar")
         self._save_btn.add_css_class("suggested-action")
@@ -105,28 +106,21 @@ class TrackInfoDialog(Adw.Dialog):
         toolbar.add_top_bar(header)
 
         # Page 1: Detalhes (Capa + Histórico + Metadados editáveis)
-        self._view_stack.add_titled_with_icon(
-            self._build_details_page(),
-            "details",
-            "Detalhes",
-            "dialog-information-symbolic",
-        )
+        self._view_stack.add_named(self._build_details_page(), "details")
 
         # Page 2: Letra (LRC sincronizada ou texto comum)
-        self._view_stack.add_titled_with_icon(
-            self._build_lyrics_page(),
-            "lyrics",
-            "Letra",
-            "rondino-lyrics-symbolic",
-        )
+        self._view_stack.add_named(self._build_lyrics_page(), "lyrics")
 
         # Page 3: Opções de reprodução (estilo iTunes)
-        self._view_stack.add_titled_with_icon(
-            self._build_options_page(),
-            "options",
-            "Opções",
-            "emblem-system-symbolic",
+        self._view_stack.add_named(self._build_options_page(), "options")
+
+        self._tab_toggle.bind_property(
+            "active-name",
+            self._view_stack,
+            "visible-child-name",
+            GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
         )
+        self._tab_toggle.set_active_name("details")
 
         toolbar.set_content(self._view_stack)
         self.set_child(toolbar)

@@ -160,6 +160,78 @@ def relative_luminance(rgb: RGB) -> float:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def normalize_surface_palette(palette: list[RGB] | None) -> list[RGB]:
+    """Build a unified 4-color [base, primary, secondary, accent] palette shared by all tinted surfaces."""
+    if palette and len(palette) >= 2:
+        out = list(palette[:4])
+        while len(out) < 4:
+            out.append(out[-1])
+
+        hsvs = [colorsys.rgb_to_hsv(*c) for c in out]
+        avg_sat = sum(s for _h, s, _v in hsvs) / 4.0
+        if avg_sat < 0.14:
+            acc_h, _as, _av = colorsys.rgb_to_hsv(*get_system_accent_rgb())
+            return [
+                colorsys.hsv_to_rgb(acc_h, 0.16, 0.24),
+                colorsys.hsv_to_rgb((acc_h + 0.04) % 1.0, 0.28, 0.56),
+                colorsys.hsv_to_rgb((acc_h - 0.06) % 1.0, 0.24, 0.48),
+                colorsys.hsv_to_rgb((acc_h + 0.12) % 1.0, 0.22, 0.42),
+            ]
+
+        h0, s0, v0 = hsvs[0]
+        h1, s1, v1 = hsvs[1]
+        h2, s2, v2 = hsvs[2]
+        h3, s3, v3 = hsvs[3]
+        if abs(h1 - h2) < 0.04:
+            h2 = (h2 + 0.09) % 1.0
+        if abs(h3 - h1) < 0.04:
+            h3 = (h3 - 0.08) % 1.0
+        return [
+            colorsys.hsv_to_rgb(h0, s0, v0),
+            colorsys.hsv_to_rgb(h1, s1, v1),
+            colorsys.hsv_to_rgb(h2, s2, v2),
+            colorsys.hsv_to_rgb(h3, s3, v3),
+        ]
+
+    acc = get_system_accent_rgb()
+    h, s, v = colorsys.rgb_to_hsv(*acc)
+    return [
+        colorsys.hsv_to_rgb((h - 0.06) % 1.0, min(0.85, s * 0.85), max(0.26, v * 0.60)),
+        acc,
+        colorsys.hsv_to_rgb((h + 0.10) % 1.0, min(0.92, s * 1.15), max(0.36, v * 0.85)),
+        colorsys.hsv_to_rgb((h + 0.20) % 1.0, min(0.85, s * 0.90), max(0.30, v * 0.70)),
+    ]
+
+
+def tune_surface_color(
+    rgb: RGB,
+    *,
+    is_dark: bool,
+    sat_mult: float = 1.0,
+    val_cap: float = 0.72,
+    val_floor: float = 0.28,
+) -> RGB:
+    """Apply Rondino's unified HSV vibrancy/contrast tuning for Dark & Light GNOME themes."""
+    h, s, v = colorsys.rgb_to_hsv(*rgb)
+    if is_dark:
+        if s >= 0.08:
+            s = min(0.94, max(0.46, s * 1.55 * sat_mult))
+        v = min(val_cap, max(val_floor, v * 0.82))
+    else:
+        if s >= 0.08:
+            s = min(0.72, max(0.30, s * 1.15 * sat_mult))
+        v = min(0.96, max(0.80, 0.84 + v * 0.12))
+    return colorsys.hsv_to_rgb(h, s, v)
+
+
+def rgb_to_u8(rgb: RGB) -> tuple[int, int, int]:
+    return (
+        max(0, min(255, int(round(rgb[0] * 255)))),
+        max(0, min(255, int(round(rgb[1] * 255)))),
+        max(0, min(255, int(round(rgb[2] * 255)))),
+    )
+
+
 def contrast_ratio(l1: float, l2: float) -> float:
     hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
     return (hi + 0.05) / (lo + 0.05)

@@ -23,7 +23,12 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
-from rondino.cover_generator import RGB, get_playlist_cover_manager, get_system_accent_rgb
+from rondino.cover_generator import (
+    RGB,
+    get_playlist_cover_manager,
+    normalize_surface_palette,
+    tune_surface_color,
+)
 from rondino.library import LibraryManager
 from rondino.models import Track, format_duration, format_remaining
 from rondino.player import PlayerController
@@ -48,55 +53,6 @@ def _lerp_rgb(a: RGB, b: RGB, t: float) -> RGB:
     )
 
 
-def _enhance_palette_variety(raw: list[RGB]) -> list[RGB]:
-    """Ensure 4 distinct, harmonious colors so even subtle covers animate vividly."""
-    out = list(raw[:4])
-    while len(out) < 4:
-        out.append(out[-1])
-
-    # Check hue/saturation spread; if very uniform/monochrome, introduce graceful analogous shifts
-    hsvs = [colorsys.rgb_to_hsv(*c) for c in out]
-    avg_sat = sum(s for _h, s, _v in hsvs) / 4.0
-    if avg_sat < 0.14:
-        # Subtle luminous silver/cool-warm shift for monochrome covers
-        acc_h, _as, _av = colorsys.rgb_to_hsv(*get_system_accent_rgb())
-        return [
-            colorsys.hsv_to_rgb(acc_h, 0.16, 0.24),
-            colorsys.hsv_to_rgb((acc_h + 0.04) % 1.0, 0.28, 0.56),
-            colorsys.hsv_to_rgb((acc_h - 0.06) % 1.0, 0.24, 0.48),
-            colorsys.hsv_to_rgb((acc_h + 0.12) % 1.0, 0.22, 0.42),
-        ]
-
-    # Slightly separate hues if two orbs are nearly identical so drifting clouds stay visible
-    h0, s0, v0 = hsvs[0]
-    h1, s1, v1 = hsvs[1]
-    h2, s2, v2 = hsvs[2]
-    h3, s3, v3 = hsvs[3]
-    if abs(h1 - h2) < 0.04:
-        h2 = (h2 + 0.09) % 1.0
-    if abs(h3 - h1) < 0.04:
-        h3 = (h3 - 0.08) % 1.0
-    return [
-        colorsys.hsv_to_rgb(h0, s0, v0),
-        colorsys.hsv_to_rgb(h1, s1, v1),
-        colorsys.hsv_to_rgb(h2, s2, v2),
-        colorsys.hsv_to_rgb(h3, s3, v3),
-    ]
-
-
-def _normalize_palette(palette: list[RGB] | None) -> list[RGB]:
-    if palette and len(palette) >= 2:
-        return _enhance_palette_variety(palette)
-    acc = get_system_accent_rgb()
-    h, s, v = colorsys.rgb_to_hsv(*acc)
-    return [
-        colorsys.hsv_to_rgb((h - 0.06) % 1.0, min(0.85, s * 0.85), max(0.26, v * 0.60)),
-        acc,
-        colorsys.hsv_to_rgb((h + 0.10) % 1.0, min(0.92, s * 1.15), max(0.36, v * 0.85)),
-        colorsys.hsv_to_rgb((h + 0.20) % 1.0, min(0.85, s * 0.90), max(0.30, v * 0.70)),
-    ]
-
-
 def _stage_rgba(
     rgb: RGB,
     *,
@@ -105,17 +61,13 @@ def _stage_rgba(
     val_cap: float = 0.72,
     val_floor: float = 0.28,
 ) -> Gdk.RGBA:
-    h, s, v = colorsys.rgb_to_hsv(*rgb)
-    if is_dark:
-        if s >= 0.08:
-            s = min(0.94, max(0.46, s * 1.55 * sat_mult))
-        v = min(val_cap, max(val_floor, v * 0.82))
-    else:
-        # Vivid-yet-airy GNOME Light-mode ambient clouds
-        if s >= 0.08:
-            s = min(0.72, max(0.30, s * 1.15 * sat_mult))
-        v = min(0.96, max(0.80, 0.84 + v * 0.12))
-    r, g, b = colorsys.hsv_to_rgb(h, s, v)
+    r, g, b = tune_surface_color(
+        rgb,
+        is_dark=is_dark,
+        sat_mult=sat_mult,
+        val_cap=val_cap,
+        val_floor=val_floor,
+    )
     return Gdk.RGBA(red=r, green=g, blue=b, alpha=1.0)
 
 
@@ -124,7 +76,7 @@ class _AnimatedStageBackdrop(Gtk.Widget):
 
     def __init__(self) -> None:
         super().__init__(hexpand=True, vexpand=True, can_target=False)
-        initial = _normalize_palette(None)
+        initial = normalize_surface_palette(None)
         self._from_palette: list[RGB] = list(initial)
         self._to_palette: list[RGB] = list(initial)
         self._cur_palette: list[RGB] = list(initial)
@@ -142,7 +94,7 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         self.connect("unmap", lambda *_a: self.pause_animation())
 
     def set_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
-        target = _normalize_palette(palette)
+        target = normalize_surface_palette(palette)
         if not self._has_initialized_palette or not animate or not self.get_mapped():
             self._has_initialized_palette = True
             self._from_palette = list(target)
@@ -380,14 +332,23 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             margin_end=32,
         )
 
-        # Left column (scales smoothly with size tier!)
+        # Left column strictly clamped so long track/artist names NEVER stretch the scrubber bar
+        self._left_clamp = Adw.Clamp(
+            maximum_size=364,
+            tightening_threshold=364,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            hexpand=False,
+        )
         self._left_col = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=16,
             valign=Gtk.Align.CENTER,
-            halign=Gtk.Align.CENTER,
+            halign=Gtk.Align.FILL,
+            hexpand=True,
             width_request=364,
         )
+        self._left_clamp.set_child(self._left_col)
 
         cover_shadow = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         cover_shadow.add_css_class("stage-cover-shadow")
@@ -408,13 +369,20 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         )
         meta_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
 
-        title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title_line = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            hexpand=True,
+            halign=Gtk.Align.FILL,
+        )
         self._title_lbl = Gtk.Label(
             label="Rondino",
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
             width_chars=1,
+            max_width_chars=24,
+            hexpand=False,
         )
         self._title_lbl.add_css_class("stage-title")
         self._content_badge = ContentRatingBadge()
@@ -424,6 +392,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         self._artist_btn = Gtk.Button(
             halign=Gtk.Align.START,
+            hexpand=False,
             tooltip_text="Abrir álbum na biblioteca",
             sensitive=False,
         )
@@ -436,6 +405,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
             width_chars=1,
+            max_width_chars=34,
         )
         self._artist_lbl.add_css_class("dim-label")
         self._artist_lbl.add_css_class("stage-subtitle")
@@ -580,7 +550,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         vol_row.append(vol_hi)
         self._left_col.append(vol_row)
 
-        body.append(self._left_col)
+        body.append(self._left_clamp)
 
         # Right column: Smooth animated Revealer hosting both Lyrics & native Libadwaita Queue card
         self._side_revealer = Gtk.Revealer(
@@ -702,23 +672,38 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         if effective >= 2:
             self.add_css_class("stage-large")
             cover_px = 412
-            self._left_col.set_size_request(444, -1)
+            col_w = 444
+            self._left_clamp.set_maximum_size(col_w)
+            self._left_clamp.set_tightening_threshold(col_w)
+            self._left_col.set_size_request(col_w, -1)
             self._left_col.set_spacing(18)
+            self._title_lbl.set_max_width_chars(24)
+            self._artist_lbl.set_max_width_chars(38)
             self._side_wrap.set_size_request(560, -1)
             self._side_wrap.set_margin_start(64)
             self._vol_scale.set_size_request(264, -1)
         elif effective == 1:
             cover_px = 316
-            self._left_col.set_size_request(364, -1)
+            col_w = 364
+            self._left_clamp.set_maximum_size(col_w)
+            self._left_clamp.set_tightening_threshold(col_w)
+            self._left_col.set_size_request(col_w, -1)
             self._left_col.set_spacing(15)
+            self._title_lbl.set_max_width_chars(22)
+            self._artist_lbl.set_max_width_chars(34)
             self._side_wrap.set_size_request(448, -1)
             self._side_wrap.set_margin_start(48)
             self._vol_scale.set_size_request(210, -1)
         else:
             self.add_css_class("stage-compact")
             cover_px = 248
-            self._left_col.set_size_request(296, -1)
+            col_w = 296
+            self._left_clamp.set_maximum_size(col_w)
+            self._left_clamp.set_tightening_threshold(col_w)
+            self._left_col.set_size_request(col_w, -1)
             self._left_col.set_spacing(12)
+            self._title_lbl.set_max_width_chars(18)
+            self._artist_lbl.set_max_width_chars(28)
             self._side_wrap.set_size_request(344, -1)
             self._side_wrap.set_margin_start(28)
             self._vol_scale.set_size_request(176, -1)
