@@ -31,7 +31,9 @@ from rondino.player import PlayerController
 from rondino.preferences import PreferencesStore, ZOOM_LEVELS
 from rondino.widgets.albums_view import AlbumsView
 from rondino.widgets.artists_view import ArtistsView
+from rondino.widgets.audio_quality_badge import AudioQualityBadge
 from rondino.widgets.composers_view import ComposersView
+from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import dismiss_active_context_menu
 from rondino.widgets.floating_player import FloatingPlayerBar
 from rondino.widgets.genres_view import GenresView
@@ -87,8 +89,12 @@ class RondinoWindow(Adw.ApplicationWindow):
             )
         }
         self._library = LibraryManager(
-            music_dirs=[Path(p) for p in self._prefs.music_folders]
+            music_dirs=[Path(p) for p in self._prefs.music_folders],
+            auto_sync_on_startup=self._prefs.auto_scan_on_startup,
         )
+        AudioQualityBadge.set_global_enabled(self._prefs.show_audio_quality_badges)
+        ContentRatingBadge.set_global_enabled(self._prefs.show_content_rating_badges)
+        self._session_restored: bool = False
         self._syncing_drawer = False
         self._navigating_programmatically = False
         self._search_debounce_id: int = 0
@@ -239,6 +245,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             player=self._player,
             library=self._library,
         )
+        self._fullscreen_view.set_backdrop_animated(self._prefs.animated_stage_backdrop)
         self._fullscreen_view.connect("exit-requested", lambda _v: self.close_now_playing())
         self._fullscreen_view.connect("fullscreen-toggled", lambda _v: self.toggle_os_fullscreen())
         self._fullscreen_view.connect("navigate-album", self._on_stage_navigate_album)
@@ -274,6 +281,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         # Initial landing view (configurable in Configurações; defaults to 'recent')
         self._sidebar.select_item(self._prefs.startup_view)
         self._sync_zoom_controls()
+        self._try_restore_playback_session()
 
     # ------------------------------------------------------------------
     # Sidebar Pane (GNOME HIG: Search left, Title center, Hamburger right)
@@ -759,8 +767,42 @@ class RondinoWindow(Adw.ApplicationWindow):
             player=self._player,
             on_open_maintenance=self._open_maintenance_dialog,
             on_sidebar_changed=self._on_sidebar_prefs_changed,
+            on_visual_prefs_changed=self._on_visual_prefs_changed,
         )
         dialog.present(self)
+
+    def _on_visual_prefs_changed(self) -> None:
+        AudioQualityBadge.set_global_enabled(self._prefs.show_audio_quality_badges)
+        ContentRatingBadge.set_global_enabled(self._prefs.show_content_rating_badges)
+        if hasattr(self, "_fullscreen_view"):
+            self._fullscreen_view.set_backdrop_animated(self._prefs.animated_stage_backdrop)
+
+    def _try_restore_playback_session(self) -> None:
+        if self._session_restored or not self._prefs.restore_session_on_startup:
+            return
+        if not self._library.tracks:
+            return
+        self._session_restored = True
+        sess = self._prefs.load_playback_session()
+        if not sess:
+            return
+        uris = sess.get("uris")
+        if not isinstance(uris, list) or not uris:
+            return
+        by_uri = {t.uri: t for t in self._library.tracks if t.uri}
+        restored = [by_uri[u] for u in uris if isinstance(u, str) and u in by_uri]
+        if not restored:
+            return
+        raw_idx = sess.get("index", 0)
+        idx = int(raw_idx) if isinstance(raw_idx, int) else 0
+        idx = max(0, min(len(restored) - 1, idx))
+        rep = sess.get("repeat", "off")
+        if isinstance(rep, str):
+            self._player.set_repeat_mode(rep)
+        self._player.set_queue(restored, start_index=idx, autoplay=False)
+        pos = sess.get("position", 0.0)
+        if isinstance(pos, (int, float)) and pos > 1.0:
+            self._player.seek(float(pos))
 
     def _open_maintenance_dialog(self) -> None:
         dialog = LibraryMaintenanceDialog(
@@ -800,6 +842,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         )
         self._recent_view.set_albums(recent_albums)
         self._albums_view.set_albums(list(self._library.albums))
+        if not self._session_restored and self._player.current_track is None:
+            self._try_restore_playback_session()
 
     def _connect_table_signals(self, table: SongsTable) -> None:
         table.connect("navigate-album", lambda _t, aid: self.navigate_to_album(aid))
@@ -859,9 +903,27 @@ class RondinoWindow(Adw.ApplicationWindow):
     ) -> None:
         if track is not None:
             self._library.record_recent_playback(track=track)
+            if (
+                self._prefs.desktop_notifications
+                and self._player.is_playing
+                and (self._in_background or not self.is_active())
+            ):
+                self._send_track_notification(track)
         self._refresh_track_tint(track)
         if self._in_background:
             self._update_background_portal_status()
+
+    def _send_track_notification(self, track) -> None:
+        app = self.get_application()
+        if app is None:
+            return
+        try:
+            notif = Gio.Notification.new(track.title)
+            body = f"{track.artist} — {track.album}" if track.album else track.artist
+            notif.set_body(body)
+            app.send_notification("rondino-now-playing", notif)
+        except Exception:
+            pass
 
     def _on_player_state_changed(self, _player: PlayerController, _is_playing: bool) -> None:
         if self._in_background:
@@ -1933,6 +1995,23 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         if self._is_shutdown:
             return
         self._is_shutdown = True
+        if self._prefs.restore_session_on_startup:
+            q = self._player.queue
+            cur_idx = self._player.current_index
+            uris: list[str] = []
+            mapped_idx = 0
+            for idx, trk in enumerate(q):
+                if trk.uri:
+                    if idx == cur_idx:
+                        mapped_idx = len(uris)
+                    uris.append(trk.uri)
+            self._prefs.save_playback_session(
+                uris=uris,
+                current_index=mapped_idx,
+                position=self._player.position,
+                shuffle=self._player.shuffle,
+                repeat_mode=self._player.repeat_mode,
+            )
         if self._search_debounce_id != 0:
             GLib.source_remove(self._search_debounce_id)
             self._search_debounce_id = 0

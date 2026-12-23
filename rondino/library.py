@@ -72,7 +72,12 @@ class LibraryManager(GObject.Object):
         "play-history-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
-    def __init__(self, music_dirs: list[Path] | None = None) -> None:
+    def __init__(
+        self,
+        music_dirs: list[Path] | None = None,
+        *,
+        auto_sync_on_startup: bool = True,
+    ) -> None:
         super().__init__()
         self._music_dirs: list[Path] = (
             [Path(d).expanduser() for d in music_dirs]
@@ -101,12 +106,13 @@ class LibraryManager(GObject.Object):
         self._initial_scan_completed: bool = False
 
         # Instant startup from disk index (zero blocking GStreamer calls);
-        # then reconcile disk changes in a background thread.
+        # optionally reconcile disk changes in a background thread.
         cached = load_cached_library(self._music_dirs)
         if cached is not None:
             self._initial_scan_completed = True
             self._apply_scan_result(cached, initial=True)
-            self._start_background_sync(force_reload=False)
+            if auto_sync_on_startup:
+                self._start_background_sync(force_reload=False)
         else:
             # First-ever run: initialize empty playlists immediately so the window
             # appears instantly, then populate as soon as the background scan finishes.
@@ -1493,17 +1499,22 @@ class LibraryManager(GObject.Object):
         """Find tracks/URIs referenced in the library, playlists, or metadata whose file is missing."""
         missing_sources: dict[str, set[str]] = defaultdict(set)
         uri_labels: dict[str, str] = {}
+        exists_cache: dict[str, bool] = {}
 
         def _check_uri(uri: str, source: str, label: str = "") -> None:
             if not uri or not uri.startswith("file://"):
                 return
-            p = uri_to_local_path(uri)
-            if p is None or not p.is_file():
+            exists = exists_cache.get(uri)
+            if exists is None:
+                p = uri_to_local_path(uri)
+                exists = bool(p is not None and p.is_file())
+                exists_cache[uri] = exists
+            if not exists:
                 missing_sources[uri].add(source)
                 if label and uri not in uri_labels:
                     uri_labels[uri] = label
 
-        for trk in self.tracks:
+        for trk in list(self.tracks):
             _check_uri(trk.uri, "Biblioteca", f"{trk.title} — {trk.artist}")
 
         saved = self._read_playlists_state()
@@ -1527,7 +1538,7 @@ class LibraryManager(GObject.Object):
         for key, label in meta_sections:
             mapping = self._meta_store.get(key)
             if isinstance(mapping, dict):
-                for uri, val in mapping.items():
+                for uri, val in list(mapping.items()):
                     if isinstance(uri, str):
                         trk_label = ""
                         if key == "tracks" and isinstance(val, dict):

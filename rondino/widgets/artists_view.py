@@ -67,6 +67,11 @@ class ArtistsView(Adw.BreakpointBin):
         self._context_artist: str = ""
         self._track_rows: list[tuple[Track, Gtk.Image, Gtk.Label]] = []
         self._artist_map: dict[str, tuple[list[Album], list[Track]]] = {}
+        self._sorted_artist_names: list[str] = []
+        self._artist_rows_by_name: dict[str, Gtk.ListBoxRow] = {}
+        self._pending_artist_names: list[str] = []
+        self._pending_artist_cursor: int = 0
+        self._list_render_token: int = 0
         self._list_dirty: bool = True
         self._pending_keep_artist: str = ""
         self._detail_avatar_token: int = 0
@@ -366,14 +371,146 @@ class ArtistsView(Adw.BreakpointBin):
             load_item_cover_async(fallback_album, size=size, on_ready=_on_fb)
         )
 
-    def _rebuild_artists_list(self, keep_artist: str = "") -> None:
-        self._list_dirty = False
-        # Clear existing rows
+    def _build_artist_row(self, name: str, token: int) -> Gtk.ListBoxRow:
+        artist_albums, artist_tracks = self._artist_map[name]
+        row = Gtk.ListBoxRow()
+        row.artist_name = name  # type: ignore[attr-defined]
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+            margin_top=5,
+            margin_bottom=5,
+        )
+        avatar_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
+        avatar_frame.add_css_class("artist-avatar")
+        avatar_frame.set_size_request(38, 38)
+        pic = Gtk.Image(pixel_size=38)
+        self._load_artist_avatar_async(
+            name,
+            artist_albums[0],
+            pic,
+            size=76,
+            is_valid=lambda t=token: self._list_render_token == t,
+        )
+        avatar_frame.append(pic)
+        box.append(avatar_frame)
+
+        text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
+        name_lbl = Gtk.Label(
+            label=name,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            single_line_mode=True,
+            width_chars=1,
+        )
+        alb_word = "álbum" if len(artist_albums) == 1 else "álbuns"
+        trk_word = "faixa" if len(artist_tracks) == 1 else "faixas"
+        sub_lbl = Gtk.Label(
+            label=f"{len(artist_albums)} {alb_word} • {len(artist_tracks)} {trk_word}",
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            single_line_mode=True,
+            width_chars=1,
+        )
+        sub_lbl.add_css_class("caption")
+        sub_lbl.add_css_class("dim-label")
+        text_col.append(name_lbl)
+        text_col.append(sub_lbl)
+        box.append(text_col)
+        row.set_child(box)
+        return row
+
+    def _matches_artist_query(self, name: str) -> bool:
+        q = self._query
+        if not q:
+            return True
+        if q in name.casefold():
+            return True
+        albs, trks = self._artist_map.get(name, ([], []))
+        return any(q in a.title.casefold() for a in albs) or any(
+            q in t.title.casefold() for t in trks
+        )
+
+    def _populate_artist_rows(self, names: list[str], keep_artist: str = "") -> None:
+        self._list_render_token += 1
+        token = self._list_render_token
+        self._artist_rows_by_name.clear()
+        self._pending_artist_names = names
+        self._pending_artist_cursor = 0
+
         child = self._listbox.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
             self._listbox.remove(child)
             child = nxt
+
+        if not names:
+            self._selected_artist = ""
+            self._detail_name.set_label("Nenhum artista")
+            self._detail_meta.set_label(
+                "Nenhum resultado encontrado"
+                if self._query
+                else f"Adicione músicas em {self._library.music_dir}"
+            )
+            self._detail_desc.set_visible(False)
+            self._edit_artist_btn.set_visible(False)
+            self._detail_avatar_btn.set_can_target(False)
+            self._track_rows.clear()
+            c = self._albums_container.get_first_child()
+            while c is not None:
+                nxt = c.get_next_sibling()
+                self._albums_container.remove(c)
+                c = nxt
+            return
+
+        # Render the first viewport synchronously (<= 48 rows) for instant responsiveness,
+        # and ensure keep_artist is materialized if it sits near the top.
+        initial_count = 48
+        if keep_artist:
+            try:
+                keep_idx = names.index(keep_artist)
+                if keep_idx < 160:
+                    initial_count = max(initial_count, keep_idx + 1)
+            except ValueError:
+                keep_idx = -1
+        else:
+            keep_idx = -1
+
+        self._append_artist_rows_slice(min(len(names), initial_count), token)
+
+        target_row = self._artist_rows_by_name.get(keep_artist) if keep_artist else None
+        if target_row is None and keep_idx >= initial_count:
+            # Materialize rows up to keep_artist only when explicitly requested
+            self._append_artist_rows_slice(keep_idx + 1, token)
+            target_row = self._artist_rows_by_name.get(keep_artist)
+        if target_row is None:
+            target_row = self._listbox.get_row_at_index(0)
+
+        if target_row is not None:
+            self._listbox.select_row(target_row)
+            self._edit_artist_btn.set_visible(True)
+            self._detail_avatar_btn.set_can_target(True)
+
+        if self._pending_artist_cursor < len(self._pending_artist_names):
+            GLib.idle_add(self._stream_artist_rows_batch, token, priority=GLib.PRIORITY_LOW)
+
+    def _append_artist_rows_slice(self, end_idx: int, token: int) -> None:
+        end_idx = min(end_idx, len(self._pending_artist_names))
+        while self._pending_artist_cursor < end_idx:
+            name = self._pending_artist_names[self._pending_artist_cursor]
+            self._pending_artist_cursor += 1
+            row = self._build_artist_row(name, token)
+            self._artist_rows_by_name[name] = row
+            self._listbox.append(row)
+
+    def _stream_artist_rows_batch(self, token: int) -> bool:
+        if token != self._list_render_token:
+            return False
+        self._append_artist_rows_slice(self._pending_artist_cursor + 48, token)
+        return self._pending_artist_cursor < len(self._pending_artist_names)
+
+    def _rebuild_artists_list(self, keep_artist: str = "") -> None:
+        self._list_dirty = False
 
         by_artist: dict[str, list[Album]] = defaultdict(list)
         for album in self._library.albums:
@@ -398,79 +535,22 @@ class ArtistsView(Adw.BreakpointBin):
         else:
             sorted_names = sorted(by_artist.keys(), key=natural_sort_key)
 
-        self._artists_meta.set_label(
-            f"{len(sorted_names)} {'artista' if len(sorted_names) == 1 else 'artistas'}"
-        )
-
-        target_row: Gtk.ListBoxRow | None = None
         for name in sorted_names:
             artist_albums = sorted(by_artist[name], key=lambda a: a.year, reverse=True)
             artist_tracks = [t for alb in artist_albums for t in alb.tracks]
             self._artist_map[name] = (artist_albums, artist_tracks)
 
-            row = Gtk.ListBoxRow()
-            row.artist_name = name  # type: ignore[attr-defined]
-            box = Gtk.Box(
-                orientation=Gtk.Orientation.HORIZONTAL,
-                spacing=10,
-                margin_top=5,
-                margin_bottom=5,
-            )
-            avatar_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
-            avatar_frame.add_css_class("artist-avatar")
-            avatar_frame.set_size_request(38, 38)
-            pic = Gtk.Image(pixel_size=38)
-            self._load_artist_avatar_async(name, artist_albums[0], pic, size=76)
-            avatar_frame.append(pic)
-            box.append(avatar_frame)
+        self._sorted_artist_names = sorted_names
+        self._artists_meta.set_label(
+            f"{len(sorted_names)} {'artista' if len(sorted_names) == 1 else 'artistas'}"
+        )
 
-            text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
-            name_lbl = Gtk.Label(
-                label=name,
-                xalign=0.0,
-                ellipsize=Pango.EllipsizeMode.END,
-                single_line_mode=True,
-                width_chars=1,
-            )
-            alb_word = "álbum" if len(artist_albums) == 1 else "álbuns"
-            trk_word = "faixa" if len(artist_tracks) == 1 else "faixas"
-            sub_lbl = Gtk.Label(
-                label=f"{len(artist_albums)} {alb_word} • {len(artist_tracks)} {trk_word}",
-                xalign=0.0,
-                ellipsize=Pango.EllipsizeMode.END,
-                single_line_mode=True,
-                width_chars=1,
-            )
-            sub_lbl.add_css_class("caption")
-            sub_lbl.add_css_class("dim-label")
-            text_col.append(name_lbl)
-            text_col.append(sub_lbl)
-            box.append(text_col)
-            row.set_child(box)
-            self._listbox.append(row)
-
-            if keep_artist and name == keep_artist:
-                target_row = row
-
-        if target_row is None:
-            target_row = self._listbox.get_row_at_index(0)
-        if target_row is not None:
-            self._listbox.select_row(target_row)
-            self._edit_artist_btn.set_visible(True)
-            self._detail_avatar_btn.set_can_target(True)
-        else:
-            self._selected_artist = ""
-            self._detail_name.set_label("Nenhum artista")
-            self._detail_meta.set_label(f"Adicione músicas em {self._library.music_dir}")
-            self._detail_desc.set_visible(False)
-            self._edit_artist_btn.set_visible(False)
-            self._detail_avatar_btn.set_can_target(False)
-            self._track_rows.clear()
-            c = self._albums_container.get_first_child()
-            while c is not None:
-                nxt = c.get_next_sibling()
-                self._albums_container.remove(c)
-                c = nxt
+        visible_names = (
+            [n for n in sorted_names if self._matches_artist_query(n)]
+            if self._query
+            else sorted_names
+        )
+        self._populate_artist_rows(visible_names, keep_artist=keep_artist)
 
     @GObject.Property(type=bool, default=False)
     def collapsed(self) -> bool:
@@ -493,16 +573,16 @@ class ArtistsView(Adw.BreakpointBin):
     def select_artist(self, artist_name: str) -> bool:
         if self._list_dirty:
             self._rebuild_artists_list(keep_artist=artist_name)
-        idx = 0
-        row = self._listbox.get_row_at_index(idx)
-        while row is not None:
-            if getattr(row, "artist_name", "") == artist_name:
-                self._listbox.select_row(row)
-                if self._collapsed:
-                    self._nav_split.set_show_content(True)
-                return True
-            idx += 1
-            row = self._listbox.get_row_at_index(idx)
+        row = self._artist_rows_by_name.get(artist_name)
+        if row is None and artist_name in self._pending_artist_names:
+            idx = self._pending_artist_names.index(artist_name)
+            self._append_artist_rows_slice(idx + 1, self._list_render_token)
+            row = self._artist_rows_by_name.get(artist_name)
+        if row is not None:
+            self._listbox.select_row(row)
+            if self._collapsed:
+                self._nav_split.set_show_content(True)
+            return True
         return False
 
     def set_sort_mode(self, mode: str) -> None:
@@ -525,9 +605,12 @@ class ArtistsView(Adw.BreakpointBin):
         self._query = normalized
         if self._list_dirty:
             return
-        self._listbox.invalidate_filter()
-        if self._selected_artist:
-            self._render_artist_albums(self._selected_artist)
+        visible_names = (
+            [n for n in self._sorted_artist_names if self._matches_artist_query(n)]
+            if self._query
+            else self._sorted_artist_names
+        )
+        self._populate_artist_rows(visible_names, keep_artist=self._selected_artist)
 
     def _filter_artist_row(self, row: Gtk.ListBoxRow) -> bool:
         if not self._query:

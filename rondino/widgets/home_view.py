@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime
+import heapq
 import os
 import pwd
 
@@ -27,9 +28,8 @@ from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
 from rondino.widgets.track_menu import TrackContextMenuController
 
-_HERO_WIDTH = 340
-_HERO_HEIGHT = 192
-_HERO_ART_SIZE = 140
+_HERO_WIDTH = 376
+_HERO_HEIGHT = 188
 _SHELF_COVER_SIZE = 168
 _COMPACT_COL_WIDTH = 286
 _COMPACT_COVER_SIZE = 46
@@ -94,7 +94,11 @@ def _primary_genre_tokens(genre_str: str) -> list[str]:
 
 
 class _FeaturedPosterCard(Gtk.Box):
-    """Apple Music–style wide editorial Hero card (eyebrow + headline above, luminous blurred banner below)."""
+    """Apple Music–style wide full-bleed Split Editorial Hero card.
+
+    Left half: full-height edge-to-edge album/playlist artwork (zero floating box).
+    Right half: seamless horizontal color-bleed with crisp editorial typography & Shuffle/Play buttons.
+    """
 
     def __init__(
         self,
@@ -103,8 +107,10 @@ class _FeaturedPosterCard(Gtk.Box):
         subtitle: str,
         on_open,
         on_play=None,
+        on_shuffle=None,
         on_right_click=None,
         content_rating: str | None = None,
+        meta_caption: str = "",
         search_text: str = "",
     ) -> None:
         super().__init__(
@@ -116,70 +122,25 @@ class _FeaturedPosterCard(Gtk.Box):
             vexpand=False,
         )
         self._poster_token = 0
-        self._art_token = 0
         self.search_text = (search_text or f"{eyebrow} {title} {subtitle}").casefold()
         self.add_css_class("home-hero-slot")
 
-        # Apple Music top header ABOVE the card: uppercase eyebrow + bold title + subtle subtitle
-        header_clamp = Adw.Clamp(
-            maximum_size=_HERO_WIDTH,
-            tightening_threshold=_HERO_WIDTH,
-            halign=Gtk.Align.START,
-        )
-        header_col = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=1,
-            margin_bottom=8,
-            hexpand=True,
-        )
-
+        # Clean uppercase editorial eyebrow above the card (just like Apple Music Home)
         eyebrow_lbl = Gtk.Label(
             label=eyebrow.upper(),
             xalign=0.0,
+            halign=Gtk.Align.FILL,
+            hexpand=True,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
-            width_chars=1,
+            max_width_chars=40,
+            margin_bottom=6,
+            margin_start=2,
         )
         eyebrow_lbl.add_css_class("home-hero-eyebrow")
+        self.append(eyebrow_lbl)
 
-        title_row = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=5,
-            halign=Gtk.Align.FILL,
-            valign=Gtk.Align.CENTER,
-            hexpand=True,
-        )
-        self._title_lbl = Gtk.Label(
-            label=title,
-            xalign=0.0,
-            ellipsize=Pango.EllipsizeMode.END,
-            single_line_mode=True,
-            width_chars=1,
-            hexpand=False,
-        )
-        self._title_lbl.add_css_class("home-hero-title")
-        title_row.append(self._title_lbl)
-        if content_rating in ("explicit", "clean"):
-            badge = ContentRatingBadge(content_rating)
-            title_row.append(badge)
-
-        self._sub_lbl = Gtk.Label(
-            label=subtitle,
-            xalign=0.0,
-            ellipsize=Pango.EllipsizeMode.END,
-            single_line_mode=True,
-            width_chars=1,
-        )
-        self._sub_lbl.add_css_class("home-hero-subtitle")
-        self._sub_lbl.add_css_class("dim-label")
-
-        header_col.append(eyebrow_lbl)
-        header_col.append(title_row)
-        header_col.append(self._sub_lbl)
-        header_clamp.set_child(header_col)
-        self.append(header_clamp)
-
-        # Wide 340×192 editorial card with blurred studio backdrop + crisp floating square cover
+        # Wide 376×188 full-bleed split editorial card
         hero_frame = Gtk.Box(
             overflow=Gtk.Overflow.HIDDEN,
             halign=Gtk.Align.START,
@@ -218,45 +179,124 @@ class _FeaturedPosterCard(Gtk.Box):
         )
         overlay.set_child(pic_hclamp)
 
-        # Crisp centered square album/playlist cover floating inside the luminous blurred backdrop
-        art_shadow = Gtk.Box(
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.CENTER,
-            can_target=False,
+        # Right-hand editorial content panel over the seamless color-bleed
+        right_panel_w = _HERO_WIDTH - _HERO_HEIGHT
+        self._panel = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=4,
+            halign=Gtk.Align.END,
+            valign=Gtk.Align.FILL,
+            hexpand=False,
+            vexpand=True,
+            width_request=right_panel_w,
         )
-        art_shadow.add_css_class("home-hero-art-shadow")
-        art_frame = Gtk.Box(
-            overflow=Gtk.Overflow.HIDDEN,
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.CENTER,
-        )
-        art_frame.add_css_class("home-hero-art-frame")
-        art_frame.set_size_request(_HERO_ART_SIZE, _HERO_ART_SIZE)
-        self._art_img = Gtk.Image(pixel_size=_HERO_ART_SIZE)
-        art_frame.append(self._art_img)
-        art_shadow.append(art_frame)
-        overlay.add_overlay(art_shadow)
+        self._panel.add_css_class("home-hero-panel")
+        self._panel.add_css_class("light-text")
 
-        if on_play is not None:
-            self._play_btn = Gtk.Button(
-                icon_name="media-playback-start-symbolic",
-                tooltip_text=f"Reproduzir {title}",
+        text_col = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=3,
+            vexpand=True,
+            valign=Gtk.Align.CENTER,
+        )
+        title_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=5,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
+        self._title_lbl = Gtk.Label(
+            label=title,
+            xalign=0.0,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+            lines=2,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=18,
+            hexpand=False,
+        )
+        self._title_lbl.add_css_class("home-hero-card-title")
+        title_row.append(self._title_lbl)
+        if content_rating in ("explicit", "clean"):
+            badge = ContentRatingBadge(content_rating)
+            badge.add_css_class("on-poster")
+            title_row.append(badge)
+
+        self._sub_lbl = Gtk.Label(
+            label=subtitle,
+            xalign=0.0,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+            lines=2,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=22,
+        )
+        self._sub_lbl.add_css_class("home-hero-card-subtitle")
+
+        text_col.append(title_row)
+        text_col.append(self._sub_lbl)
+        if meta_caption:
+            cap_lbl = Gtk.Label(
+                label=meta_caption,
+                xalign=0.0,
+                ellipsize=Pango.EllipsizeMode.END,
+                single_line_mode=True,
+                width_chars=1,
+                max_width_chars=24,
+                margin_top=2,
+            )
+            cap_lbl.add_css_class("home-hero-card-meta")
+            text_col.append(cap_lbl)
+
+        self._panel.append(text_col)
+
+        # Hover action buttons: Shuffle + Play cleanly docked at bottom-right
+        if on_play is not None or on_shuffle is not None:
+            btn_row = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=6,
                 halign=Gtk.Align.END,
                 valign=Gtk.Align.END,
-                margin_end=12,
-                margin_bottom=12,
             )
-            self._play_btn.add_css_class("home-hero-play-btn")
-            self._play_btn.connect("clicked", lambda _b: on_play())
-            overlay.add_overlay(self._play_btn)
+            btn_row.add_css_class("home-hero-actions")
+            if on_shuffle is not None:
+                shuf_btn = Gtk.Button(
+                    icon_name="media-playlist-shuffle-symbolic",
+                    tooltip_text=f"Reproduzir {title} em ordem aleatória",
+                )
+                shuf_btn.add_css_class("home-hero-action-btn")
+                shuf_btn.connect("clicked", lambda _b: on_shuffle())
+                btn_row.append(shuf_btn)
+            if on_play is not None:
+                play_btn = Gtk.Button(
+                    icon_name="media-playback-start-symbolic",
+                    tooltip_text=f"Reproduzir {title}",
+                )
+                play_btn.add_css_class("home-hero-action-btn")
+                play_btn.add_css_class("primary-play")
+                play_btn.connect("clicked", lambda _b: on_play())
+                btn_row.append(play_btn)
+            self._panel.append(btn_row)
+
+        panel_clamp = Adw.Clamp(
+            maximum_size=right_panel_w,
+            tightening_threshold=right_panel_w,
+            halign=Gtk.Align.END,
+            valign=Gtk.Align.FILL,
+        )
+        panel_clamp.set_child(self._panel)
+        overlay.add_overlay(panel_clamp)
 
         click = Gtk.GestureClick.new()
         click.connect("released", lambda _g, _n, _x, _y: on_open())
         self._bg_picture.add_controller(click)
 
-        head_click = Gtk.GestureClick.new()
-        head_click.connect("released", lambda _g, _n, _x, _y: on_open())
-        header_col.add_controller(head_click)
+        text_click = Gtk.GestureClick.new()
+        text_click.connect("released", lambda _g, _n, _x, _y: on_open())
+        text_col.add_controller(text_click)
 
         if on_right_click is not None:
             rclick = Gtk.GestureClick.new()
@@ -267,9 +307,16 @@ class _FeaturedPosterCard(Gtk.Box):
         hero_frame.append(overlay)
         self.append(hero_frame)
 
-    def _apply_backdrop(self, tex: Gdk.Texture, expected: int) -> None:
-        if self._poster_token == expected:
-            self._bg_picture.set_paintable(tex)
+    def _apply_hero(self, tex: Gdk.Texture, is_dark_panel: bool, expected: int) -> None:
+        if self._poster_token != expected:
+            return
+        self._bg_picture.set_paintable(tex)
+        if is_dark_panel:
+            self._panel.add_css_class("light-text")
+            self._panel.remove_css_class("dark-text")
+        else:
+            self._panel.add_css_class("dark-text")
+            self._panel.remove_css_class("light-text")
 
     def load_album_poster(self, album: Album) -> None:
         self._poster_token += 1
@@ -278,18 +325,8 @@ class _FeaturedPosterCard(Gtk.Box):
             image_path=album.cover_path,
             width=_HERO_WIDTH * 2,
             height=_HERO_HEIGHT * 2,
-            on_ready=lambda tex, _dark, t=tok: self._apply_backdrop(tex, t),
+            on_ready=lambda tex, dark, t=tok: self._apply_hero(tex, dark, t),
         )
-        self._art_token += 1
-        atok = self._art_token
-        initial = load_item_cover_async(
-            album,
-            size=_HERO_ART_SIZE * 2,
-            on_ready=lambda tex, t=atok: self._art_img.set_from_paintable(tex)
-            if self._art_token == t
-            else None,
-        )
-        self._art_img.set_from_paintable(initial)
 
     def update_text(self, title: str, subtitle: str) -> None:
         self._title_lbl.set_label(title)
@@ -303,16 +340,7 @@ class _FeaturedPosterCard(Gtk.Box):
             playlist=playlist,
             width=_HERO_WIDTH * 2,
             height=_HERO_HEIGHT * 2,
-            on_ready=lambda tex, _dark, t=tok: self._apply_backdrop(tex, t),
-        )
-        self._art_token += 1
-        atok = self._art_token
-        get_playlist_cover_manager().load_texture_async(
-            playlist,
-            size=_HERO_ART_SIZE * 2,
-            on_ready=lambda tex, t=atok: self._art_img.set_from_paintable(tex)
-            if self._art_token == t
-            else None,
+            on_ready=lambda tex, dark, t=tok: self._apply_hero(tex, dark, t),
         )
 
 
@@ -485,6 +513,7 @@ class _HomeCard(Gtk.Box):
         cover_size: int,
         on_open,
         on_play=None,
+        on_shuffle=None,
         on_right_click=None,
         content_rating: str | None = None,
         search_text: str = "",
@@ -523,16 +552,32 @@ class _HomeCard(Gtk.Box):
         cover_frame.append(self._cover_img)
         overlay.set_child(cover_frame)
 
-        if on_play is not None:
-            play_btn = Gtk.Button(
-                icon_name="media-playback-start-symbolic",
-                tooltip_text=f"Reproduzir {title}",
+        if on_play is not None or on_shuffle is not None:
+            action_row = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=6,
                 halign=Gtk.Align.END,
                 valign=Gtk.Align.END,
+                margin_end=8,
+                margin_bottom=8,
             )
-            play_btn.add_css_class("album-play-overlay-btn")
-            play_btn.connect("clicked", lambda _b: on_play())
-            overlay.add_overlay(play_btn)
+            if on_shuffle is not None:
+                shuf_btn = Gtk.Button(
+                    icon_name="media-playlist-shuffle-symbolic",
+                    tooltip_text=f"Reproduzir {title} em ordem aleatória",
+                )
+                shuf_btn.add_css_class("home-card-overlay-btn")
+                shuf_btn.connect("clicked", lambda _b: on_shuffle())
+                action_row.append(shuf_btn)
+            if on_play is not None:
+                play_btn = Gtk.Button(
+                    icon_name="media-playback-start-symbolic",
+                    tooltip_text=f"Reproduzir {title}",
+                )
+                play_btn.add_css_class("home-card-overlay-btn")
+                play_btn.connect("clicked", lambda _b: on_play())
+                action_row.append(play_btn)
+            overlay.add_overlay(action_row)
 
         open_gesture = Gtk.GestureClick.new()
         open_gesture.connect("released", lambda _g, _n, _x, _y: on_open())
@@ -1337,8 +1382,9 @@ class HomeView(Adw.Bin):
         if len(tracks) < 4:
             return None
 
-        # Rank by favorites, play count, star rating, and recency — deduping albums slightly for variety
-        ranked = sorted(
+        # Use heapq.nlargest (O(N log K)) instead of sorting all N tracks so 20k+ libraries stay instant!
+        top_candidates = heapq.nlargest(
+            64,
             tracks,
             key=lambda t: (
                 t.play_count > 0,
@@ -1347,19 +1393,18 @@ class HomeView(Adw.Bin):
                 t.rating,
                 t.added_order,
             ),
-            reverse=True,
         )
         chosen: list[Track] = []
         album_counts: dict[str, int] = defaultdict(int)
-        for trk in ranked:
-            if album_counts[trk.album_id] >= 2 and len(ranked) > 16:
+        for trk in top_candidates:
+            if album_counts[trk.album_id] >= 2 and len(top_candidates) > 16:
                 continue
             chosen.append(trk)
             album_counts[trk.album_id] += 1
             if len(chosen) >= 16:
                 break
         if len(chosen) < 4:
-            chosen = ranked[:16]
+            chosen = top_candidates[:16]
 
         has_plays = any(t.play_count > 0 for t in chosen)
         title = "Suas Mais Ouvidas" if has_plays else "Músicas em Destaque"
@@ -1618,6 +1663,7 @@ class HomeView(Adw.Bin):
                 cover_size=_SHELF_COVER_SIZE,
                 on_open=lambda g=gname: self.emit("navigate-genre", g),
                 on_play=lambda ts=trks: self._play_tracks(ts),
+                on_shuffle=lambda ts=trks: self._player.play_shuffled(ts),
                 on_right_click=lambda w, x, y, g=gname, ts=trks: self._on_genre_right_click(w, g, ts, x, y),
                 search_text=gname,
             )
@@ -1633,12 +1679,20 @@ class HomeView(Adw.Bin):
         sub_parts = [album.artist]
         if album.year > 0:
             sub_parts.append(str(album.year))
+        t_word = "faixa" if len(album.tracks) == 1 else "faixas"
+        meta_parts = [f"{len(album.tracks)} {t_word}"]
+        if album.quality_tier == "hi-res":
+            meta_parts.append("Hi-Res Lossless")
+        elif album.quality_tier == "lossless":
+            meta_parts.append("Lossless")
         card = _FeaturedPosterCard(
             eyebrow=eyebrow,
             title=album.title,
             subtitle=" • ".join(sub_parts),
+            meta_caption=" • ".join(meta_parts),
             on_open=lambda aid=album.album_id: self.emit("navigate-album", aid),
             on_play=lambda a=album: self._play_album(a),
+            on_shuffle=(lambda a=album: self._player.play_shuffled(a.tracks)) if album.tracks else None,
             on_right_click=lambda w, x, y, a=album: self._on_album_right_click(w, a, x, y),
             content_rating=album.content_rating,
             search_text=f"{eyebrow} {album.title} {album.artist} {album.genre} {album.year}",
@@ -1654,6 +1708,7 @@ class HomeView(Adw.Bin):
             subtitle=sub,
             on_open=lambda pl=playlist: self.emit("navigate-playlist", pl),
             on_play=(lambda pl=playlist: self._play_playlist(pl)) if playlist.tracks else None,
+            on_shuffle=(lambda pl=playlist: self._shuffle_playlist(pl)) if playlist.tracks else None,
             on_right_click=lambda w, x, y, pl=playlist: self._on_playlist_right_click(w, pl, x, y),
             search_text=f"{eyebrow} {playlist.name} {playlist.description} {sub}",
         )
@@ -1668,6 +1723,7 @@ class HomeView(Adw.Bin):
             cover_size=cover_size,
             on_open=lambda aid=album.album_id: self.emit("navigate-album", aid),
             on_play=lambda a=album: self._play_album(a),
+            on_shuffle=(lambda a=album: self._player.play_shuffled(a.tracks)) if album.tracks else None,
             on_right_click=lambda w, x, y, a=album: self._on_album_right_click(w, a, x, y),
             content_rating=album.content_rating,
             search_text=f"{album.title} {album.artist} {album.genre} {album.year}",
@@ -1683,12 +1739,18 @@ class HomeView(Adw.Bin):
             cover_size=cover_size,
             on_open=lambda pl=playlist: self.emit("navigate-playlist", pl),
             on_play=(lambda pl=playlist: self._play_playlist(pl)) if playlist.tracks else None,
+            on_shuffle=(lambda pl=playlist: self._shuffle_playlist(pl)) if playlist.tracks else None,
             on_right_click=lambda w, x, y, pl=playlist: self._on_playlist_right_click(w, pl, x, y),
             search_text=f"{playlist.name} {playlist.description} {sub}",
         )
         card.load_playlist_cover(playlist)
         self._playlist_cards[playlist.playlist_id].append((False, card))
         return card
+
+    def _shuffle_playlist(self, playlist: Playlist) -> None:
+        if playlist.tracks:
+            self._player.play_shuffled(playlist.tracks)
+            self._library.record_recent_playback(playlist=playlist)
 
     def _make_track_card(self, track: Track, cover_size: int) -> _HomeCard:
         card = _HomeCard(
@@ -1732,14 +1794,12 @@ class HomeView(Adw.Bin):
     def _on_album_right_click(self, widget: Gtk.Widget, album: Album, x: float, y: float) -> None:
         self._ctx_album = album
         menu = Gio.Menu()
-        play_sec = Gio.Menu()
-        play_sec.append("Reproduzir Álbum", "home-alb.play")
-        play_sec.append("Ordem Aleatória", "home-alb.shuffle")
-        play_sec.append("Reproduzir a Seguir", "home-alb.play-next")
-        play_sec.append("Reproduzir por Último", "home-alb.play-later")
-        menu.append_section(None, play_sec)
-
         if album.tracks:
+            queue_sec = Gio.Menu()
+            queue_sec.append("Reproduzir a Seguir", "home-alb.play-next")
+            queue_sec.append("Reproduzir por Último", "home-alb.play-later")
+            menu.append_section(None, queue_sec)
+
             lib_sec = Gio.Menu()
             all_fav = all(t.is_favorite for t in album.tracks)
             lib_sec.append(
@@ -1764,7 +1824,7 @@ class HomeView(Adw.Bin):
             menu.append_section(None, lib_sec)
 
         nav_sec = Gio.Menu()
-        nav_sec.append("Abrir Álbum", "home-alb.open")
+        nav_sec.append("Ir para o Álbum", "home-alb.open")
         nav_sec.append("Ir para o Artista", "home-alb.go-artist")
         menu.append_section(None, nav_sec)
 
@@ -1782,12 +1842,10 @@ class HomeView(Adw.Bin):
         self._ctx_playlist = playlist
         menu = Gio.Menu()
         if playlist.tracks:
-            play_sec = Gio.Menu()
-            play_sec.append("Reproduzir Playlist", "home-pl.play")
-            play_sec.append("Ordem Aleatória", "home-pl.shuffle")
-            play_sec.append("Reproduzir a Seguir", "home-pl.play-next")
-            play_sec.append("Reproduzir por Último", "home-pl.play-later")
-            menu.append_section(None, play_sec)
+            queue_sec = Gio.Menu()
+            queue_sec.append("Reproduzir a Seguir", "home-pl.play-next")
+            queue_sec.append("Reproduzir por Último", "home-pl.play-later")
+            menu.append_section(None, queue_sec)
 
         nav_sec = Gio.Menu()
         nav_sec.append("Abrir Playlist", "home-pl.open")
@@ -1815,12 +1873,10 @@ class HomeView(Adw.Bin):
     ) -> None:
         self._ctx_genre = (genre_name, list(tracks))
         menu = Gio.Menu()
-        play_sec = Gio.Menu()
-        play_sec.append(f'Reproduzir "{genre_name}"', "home-genre.play")
-        play_sec.append("Ordem Aleatória", "home-genre.shuffle")
-        play_sec.append("Reproduzir a Seguir", "home-genre.play-next")
-        play_sec.append("Reproduzir por Último", "home-genre.play-later")
-        menu.append_section(None, play_sec)
+        queue_sec = Gio.Menu()
+        queue_sec.append("Reproduzir a Seguir", "home-genre.play-next")
+        queue_sec.append("Reproduzir por Último", "home-genre.play-later")
+        menu.append_section(None, queue_sec)
 
         nav_sec = Gio.Menu()
         nav_sec.append("Explorar Gênero", "home-genre.open")

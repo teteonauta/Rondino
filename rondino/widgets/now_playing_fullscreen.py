@@ -84,6 +84,7 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         self._has_initialized_palette: bool = False
         self._phase: float = 0.7
         self._playing: bool = False
+        self._animated: bool = True
         self._tick_id: int = 0
         self._last_time_us: int = 0
 
@@ -114,23 +115,28 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         self._playing = bool(playing)
         self._sync_tick()
 
+    def set_animated(self, animated: bool) -> None:
+        self._animated = bool(animated)
+        self._sync_tick()
+
     def pause_animation(self) -> None:
         if self._tick_id != 0:
             self.remove_tick_callback(self._tick_id)
             self._tick_id = 0
         self._last_time_us = 0
 
+    def _needs_tick(self) -> bool:
+        return self.get_mapped() and (self._animated or self._transition_t < 1.0)
+
     def _sync_tick(self) -> None:
-        # Animate smoothly whenever the Now Playing view is visible on screen
-        # (livelier flow while playing, gentle calm drift while paused; 0% CPU when hidden/unmapped!)
-        if self.get_mapped() and self._tick_id == 0:
+        if self._needs_tick() and self._tick_id == 0:
             self._last_time_us = GLib.get_monotonic_time()
             self._tick_id = self.add_tick_callback(self._on_tick)
-        elif not self.get_mapped():
+        elif not self._needs_tick():
             self.pause_animation()
 
     def _on_tick(self, _widget: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
-        if not self.get_mapped():
+        if not self._needs_tick():
             self._tick_id = 0
             return GLib.SOURCE_REMOVE
 
@@ -140,8 +146,9 @@ class _AnimatedStageBackdrop(Gtk.Widget):
             dt = max(0.0, min(0.1, (now_us - self._last_time_us) / 1_000_000.0))
         self._last_time_us = now_us
 
-        speed = 0.62 if self._playing else 0.20
-        self._phase = (self._phase + dt * speed) % (math.tau * 100.0)
+        if self._animated:
+            speed = 0.62 if self._playing else 0.20
+            self._phase = (self._phase + dt * speed) % (math.tau * 100.0)
 
         if self._transition_t < 1.0:
             self._transition_t = min(1.0, self._transition_t + dt / _COLOR_TRANSITION_SECONDS)
@@ -152,6 +159,9 @@ class _AnimatedStageBackdrop(Gtk.Widget):
             ]
 
         self.queue_draw()
+        if not self._needs_tick():
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
     def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
@@ -727,6 +737,9 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             self._fullscreen_btn.set_tooltip_text("Tela Cheia (F11)")
             self._header.set_show_end_title_buttons(True)
         self._apply_stage_tier(self._size_tier)
+
+    def set_backdrop_animated(self, enabled: bool) -> None:
+        self._backdrop.set_animated(enabled)
 
     def pause_animations(self) -> None:
         self._backdrop.pause_animation()

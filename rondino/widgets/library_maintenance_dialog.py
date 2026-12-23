@@ -3,17 +3,36 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gio, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
 from rondino.library import LibraryManager
 from rondino.models import Track
 from rondino.tag_writer import uri_to_local_path
+
+
+def _make_loading_page(text: str) -> Gtk.Widget:
+    box = Gtk.Box(
+        orientation=Gtk.Orientation.VERTICAL,
+        spacing=12,
+        halign=Gtk.Align.CENTER,
+        valign=Gtk.Align.CENTER,
+        vexpand=True,
+        hexpand=True,
+    )
+    spinner = Adw.Spinner(width_request=32, height_request=32)
+    lbl = Gtk.Label(label=text)
+    lbl.add_css_class("dim-label")
+    box.append(spinner)
+    box.append(lbl)
+    return box
 
 
 def _format_file_meta(track: Track) -> str:
@@ -56,23 +75,32 @@ class LibraryMaintenanceDialog(Adw.Dialog):
         self._parent = parent
         self._library = library
         self._on_toast = on_toast
+        self._scan_token: int = 0
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
 
         self._view_stack = Adw.ViewStack()
-        switcher = Adw.ViewSwitcher(
-            stack=self._view_stack,
-            policy=Adw.ViewSwitcherPolicy.WIDE,
-        )
-        header.set_title_widget(switcher)
 
-        refresh_btn = Gtk.Button(
+        self._tab_group = Adw.ToggleGroup(homogeneous=True)
+        self._tab_group.add_css_class("round")
+        self._tab_group.add(Adw.Toggle(name="duplicates", label="Duplicadas"))
+        self._tab_group.add(Adw.Toggle(name="missing", label="Arquivos Faltando"))
+        self._tab_group.set_active_name("duplicates")
+        self._tab_group.connect(
+            "notify::active-name",
+            lambda grp, _p: self._view_stack.set_visible_child_name(
+                grp.get_active_name() or "duplicates"
+            ),
+        )
+        header.set_title_widget(self._tab_group)
+
+        self._refresh_btn = Gtk.Button(
             icon_name="view-refresh-symbolic",
             tooltip_text="Verificar novamente",
         )
-        refresh_btn.connect("clicked", lambda _b: self._reload_all())
-        header.pack_start(refresh_btn)
+        self._refresh_btn.connect("clicked", lambda _b: self._reload_all())
+        header.pack_start(self._refresh_btn)
 
         toolbar.add_top_bar(header)
 
@@ -93,6 +121,10 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             vexpand=True,
             child=dup_clamp,
         )
+        self._dup_stack.add_named(
+            _make_loading_page("Procurando músicas duplicadas…"),
+            "loading",
+        )
         self._dup_stack.add_named(dup_scroll, "list")
         self._dup_stack.add_named(
             Adw.StatusPage(
@@ -102,12 +134,7 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             ),
             "empty",
         )
-        self._view_stack.add_titled_with_icon(
-            self._dup_stack,
-            "duplicates",
-            "Duplicadas",
-            "edit-copy-symbolic",
-        )
+        self._view_stack.add_named(self._dup_stack, "duplicates")
 
         # Page 2: Arquivos Faltando
         self._miss_stack = Gtk.Stack(vexpand=True, hexpand=True)
@@ -126,6 +153,10 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             vexpand=True,
             child=miss_clamp,
         )
+        self._miss_stack.add_named(
+            _make_loading_page("Verificando arquivos no disco…"),
+            "loading",
+        )
         self._miss_stack.add_named(miss_scroll, "list")
         self._miss_stack.add_named(
             Adw.StatusPage(
@@ -135,17 +166,16 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             ),
             "empty",
         )
-        self._view_stack.add_titled_with_icon(
-            self._miss_stack,
-            "missing",
-            "Arquivos Faltando",
-            "dialog-warning-symbolic",
-        )
+        self._view_stack.add_named(self._miss_stack, "missing")
 
         toolbar.set_content(self._view_stack)
         self.set_child(toolbar)
 
+        self.connect("closed", self._on_closed)
         self._reload_all()
+
+    def _on_closed(self, _dlg: Adw.Dialog) -> None:
+        self._scan_token += 1
 
     def _emit_toast(self, msg: str) -> None:
         if self._on_toast is not None:
@@ -160,12 +190,44 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             child = nxt
 
     def _reload_all(self) -> None:
-        self._populate_duplicates()
-        self._populate_missing()
+        self._scan_token += 1
+        token = self._scan_token
+        self._refresh_btn.set_sensitive(False)
+        self._dup_stack.set_visible_child_name("loading")
+        self._miss_stack.set_visible_child_name("loading")
 
-    def _populate_duplicates(self) -> None:
+        def _worker() -> None:
+            try:
+                dup_groups = self._library.find_duplicate_tracks()
+            except Exception:
+                dup_groups = []
+            try:
+                missing_entries = self._library.find_missing_entries()
+            except Exception:
+                missing_entries = []
+            GLib.idle_add(self._apply_scan_results, token, dup_groups, missing_entries)
+
+        threading.Thread(
+            target=_worker,
+            name="rondino-maintenance-scan",
+            daemon=True,
+        ).start()
+
+    def _apply_scan_results(
+        self,
+        token: int,
+        dup_groups: list[list[Track]],
+        missing_entries: list[dict[str, object]],
+    ) -> bool:
+        if token != self._scan_token:
+            return False
+        self._refresh_btn.set_sensitive(True)
+        self._populate_duplicates(dup_groups)
+        self._populate_missing(missing_entries)
+        return False
+
+    def _populate_duplicates(self, groups: list[list[Track]]) -> None:
         self._clear_box(self._dup_box)
-        groups = self._library.find_duplicate_tracks()
         if not groups:
             self._dup_stack.set_visible_child_name("empty")
             return
@@ -183,7 +245,7 @@ class LibraryMaintenanceDialog(Adw.Dialog):
         summary.add_css_class("dim-label")
         self._dup_box.append(summary)
 
-        for grp in groups:
+        for grp in groups[:200]:
             first = grp[0]
             pref_grp = Adw.PreferencesGroup(
                 title=f"{first.title} — {first.artist}",
@@ -222,9 +284,8 @@ class LibraryMaintenanceDialog(Adw.Dialog):
 
             self._dup_box.append(pref_grp)
 
-    def _populate_missing(self) -> None:
+    def _populate_missing(self, missing: list[dict[str, object]]) -> None:
         self._clear_box(self._miss_box)
-        missing = self._library.find_missing_entries()
         if not missing:
             self._miss_stack.set_visible_child_name("empty")
             return
@@ -241,7 +302,7 @@ class LibraryMaintenanceDialog(Adw.Dialog):
         clean_all_btn.connect("clicked", self._on_clean_all_missing)
         group.set_header_suffix(clean_all_btn)
 
-        for entry in missing:
+        for entry in missing[:300]:
             uri = str(entry["uri"])
             label = str(entry["label"])
             path_str = str(entry["path"])
@@ -261,6 +322,16 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             rm_btn.connect("clicked", lambda _b, u=uri: self._on_clean_single_missing(u))
             row.add_suffix(rm_btn)
             group.add(row)
+
+        if len(missing) > 300:
+            more_lbl = Gtk.Label(
+                label=f"Mostrando os primeiros 300 de {len(missing)} itens. Clique em “Limpar Tudo” para remover todos de uma vez.",
+                xalign=0.0,
+                wrap=True,
+            )
+            more_lbl.add_css_class("caption")
+            more_lbl.add_css_class("dim-label")
+            self._miss_box.append(more_lbl)
 
         self._miss_box.append(group)
 

@@ -87,6 +87,12 @@ class PreferencesStore:
             "write_tags_to_files": True,
             "startup_view": "recent",
             "background_playback": False,
+            "restore_session_on_startup": True,
+            "auto_scan_on_startup": True,
+            "desktop_notifications": False,
+            "animated_stage_backdrop": True,
+            "show_audio_quality_badges": True,
+            "show_content_rating_badges": True,
             "gapless_playback": True,
             "crossfade_enabled": False,
             "crossfade_seconds": 4,
@@ -172,6 +178,16 @@ class PreferencesStore:
                     self._data["startup_view"] = startup
                 if isinstance(raw.get("background_playback"), bool):
                     self._data["background_playback"] = raw["background_playback"]
+                for bkey in (
+                    "restore_session_on_startup",
+                    "auto_scan_on_startup",
+                    "desktop_notifications",
+                    "animated_stage_backdrop",
+                    "show_audio_quality_badges",
+                    "show_content_rating_badges",
+                ):
+                    if isinstance(raw.get(bkey), bool):
+                        self._data[bkey] = raw[bkey]
                 if isinstance(raw.get("gapless_playback"), bool):
                     self._data["gapless_playback"] = raw["gapless_playback"]
                 if isinstance(raw.get("crossfade_enabled"), bool):
@@ -504,3 +520,123 @@ class PreferencesStore:
         if self._data.get("eq_bands") != norm:
             self._data["eq_bands"] = norm
             self._save()
+
+    @property
+    def restore_session_on_startup(self) -> bool:
+        return bool(self._data.get("restore_session_on_startup", True))
+
+    @restore_session_on_startup.setter
+    def restore_session_on_startup(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("restore_session_on_startup") != flag:
+            self._data["restore_session_on_startup"] = flag
+            self._save()
+
+    @property
+    def auto_scan_on_startup(self) -> bool:
+        return bool(self._data.get("auto_scan_on_startup", True))
+
+    @auto_scan_on_startup.setter
+    def auto_scan_on_startup(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("auto_scan_on_startup") != flag:
+            self._data["auto_scan_on_startup"] = flag
+            self._save()
+
+    @property
+    def desktop_notifications(self) -> bool:
+        return bool(self._data.get("desktop_notifications", False))
+
+    @desktop_notifications.setter
+    def desktop_notifications(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("desktop_notifications") != flag:
+            self._data["desktop_notifications"] = flag
+            self._save()
+
+    @property
+    def animated_stage_backdrop(self) -> bool:
+        return bool(self._data.get("animated_stage_backdrop", True))
+
+    @animated_stage_backdrop.setter
+    def animated_stage_backdrop(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("animated_stage_backdrop") != flag:
+            self._data["animated_stage_backdrop"] = flag
+            self._save()
+
+    @property
+    def show_audio_quality_badges(self) -> bool:
+        return bool(self._data.get("show_audio_quality_badges", True))
+
+    @show_audio_quality_badges.setter
+    def show_audio_quality_badges(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("show_audio_quality_badges") != flag:
+            self._data["show_audio_quality_badges"] = flag
+            self._save()
+
+    @property
+    def show_content_rating_badges(self) -> bool:
+        return bool(self._data.get("show_content_rating_badges", True))
+
+    @show_content_rating_badges.setter
+    def show_content_rating_badges(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("show_content_rating_badges") != flag:
+            self._data["show_content_rating_badges"] = flag
+            self._save()
+
+    @property
+    def _session_path(self) -> Path:
+        return self._path.with_name("session.json")
+
+    def save_playback_session(
+        self,
+        *,
+        uris: list[str],
+        current_index: int,
+        position: float,
+        shuffle: bool,
+        repeat_mode: str,
+    ) -> None:
+        """Atomically persist active playback queue window (capped at 500 tracks) for fast resume."""
+        if not uris or current_index < 0 or current_index >= len(uris):
+            try:
+                self._session_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        # Cap saved queue window around current_index so massive 20k+ queues serialize in <2ms
+        start = max(0, current_index - 50)
+        end = min(len(uris), start + 500)
+        payload = {
+            "uris": uris[start:end],
+            "index": current_index - start,
+            "position": max(0.0, float(position)),
+            "shuffle": bool(shuffle),
+            "repeat": str(repeat_mode),
+        }
+        tmp_path = self._session_path.with_name(
+            f".{self._session_path.name}.{threading.get_ident()}.tmp"
+        )
+        try:
+            self._session_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_path, self._session_path)
+        except OSError:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def load_playback_session(self) -> dict[str, object] | None:
+        if not self._session_path.is_file():
+            return None
+        try:
+            raw = json.loads(self._session_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("uris"), list):
+                return raw
+        except Exception:
+            pass
+        return None

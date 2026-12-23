@@ -741,7 +741,7 @@ button.home-shelf-title-btn {
     padding: 4px 18px 8px 18px;
 }
 
-/* Apple Music–style wide editorial Hero card (eyebrow + headline above, luminous banner below) */
+/* Apple Music–style wide full-bleed Split Editorial Hero card */
 .home-hero-slot {
     padding: 4px;
     border-radius: 16px;
@@ -755,59 +755,131 @@ button.home-shelf-title-btn {
     opacity: 0.56;
 }
 
-.home-hero-title {
-    font-size: 1.02em;
-    font-weight: 700;
-}
-
-.home-hero-subtitle {
-    font-size: 0.86em;
-}
-
 .home-hero-card {
     border-radius: 14px;
-    border: 1px solid alpha(@window_fg_color, 0.12);
+    border: 1px solid alpha(@window_fg_color, 0.10);
     background-color: @card_bg_color;
-    transition: border-color 140ms ease;
+    box-shadow: 0 4px 16px alpha(black, 0.14);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .home-hero-slot:hover .home-hero-card {
-    border-color: alpha(@window_fg_color, 0.24);
+    border-color: alpha(@window_fg_color, 0.22);
+    box-shadow: 0 8px 22px alpha(black, 0.22);
 }
 
-.home-hero-art-shadow {
-    border-radius: 10px;
-    box-shadow: 0 10px 26px alpha(black, 0.36);
+.home-hero-panel {
+    padding: 14px 14px 12px 12px;
 }
 
-.home-hero-art-frame {
-    border-radius: 10px;
-    border: 1px solid alpha(#ffffff, 0.16);
+.home-hero-card-title {
+    font-size: 1.06em;
+    font-weight: 800;
+    line-height: 1.18;
 }
 
-.home-hero-play-btn {
-    min-width: 38px;
-    min-height: 38px;
-    padding: 0;
-    border-radius: 999px;
-    background-color: alpha(@card_bg_color, 0.90);
-    color: @window_fg_color;
-    border: 1px solid alpha(@window_fg_color, 0.14);
-    box-shadow: 0 4px 12px alpha(black, 0.24);
+.home-hero-card-subtitle {
+    font-size: 0.84em;
+    font-weight: 500;
+    opacity: 0.86;
+}
+
+.home-hero-card-meta {
+    font-size: 0.75em;
+    font-weight: 600;
+    opacity: 0.68;
+}
+
+.home-hero-panel.light-text .home-hero-card-title,
+.home-hero-panel.light-text .home-hero-card-subtitle,
+.home-hero-panel.light-text .home-hero-card-meta {
+    color: #ffffff;
+}
+
+.home-hero-panel.light-text label.content-rating-badge.on-poster {
+    background-color: alpha(#ffffff, 0.22);
+    color: #ffffff;
+}
+
+.home-hero-panel.dark-text .home-hero-card-title,
+.home-hero-panel.dark-text .home-hero-card-subtitle,
+.home-hero-panel.dark-text .home-hero-card-meta {
+    color: #161616;
+}
+
+.home-hero-panel.dark-text label.content-rating-badge.on-poster {
+    background-color: alpha(#000000, 0.14);
+    color: #161616;
+}
+
+.home-hero-actions {
     opacity: 0.0;
-    transition: opacity 140ms ease, background-color 140ms ease;
+    transition: opacity 140ms ease;
 }
 
-.home-hero-slot:hover .home-hero-play-btn,
-.home-hero-play-btn:hover,
-.home-hero-play-btn:focus {
+.home-hero-slot:hover .home-hero-actions {
     opacity: 1.0;
 }
 
-.home-hero-play-btn:hover {
+.home-hero-action-btn {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: alpha(#ffffff, 0.22);
+    color: #ffffff;
+    border: 1px solid alpha(#ffffff, 0.18);
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.home-hero-action-btn.primary-play {
+    background-color: alpha(#ffffff, 0.32);
+}
+
+.home-hero-panel.dark-text .home-hero-action-btn {
+    background-color: alpha(#000000, 0.14);
+    color: #161616;
+    border-color: alpha(#000000, 0.12);
+}
+
+.home-hero-panel.dark-text .home-hero-action-btn.primary-play {
+    background-color: alpha(#000000, 0.22);
+}
+
+.home-hero-action-btn:hover {
+    background-color: #ffffff;
+    color: #161616;
+    border-color: transparent;
+}
+
+.home-hero-panel.dark-text .home-hero-action-btn:hover {
+    background-color: #161616;
+    color: #ffffff;
+}
+
+/* Dual hover overlay buttons (Shuffle + Play) on square Home cards */
+.home-card-overlay-btn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: alpha(@card_bg_color, 0.92);
+    color: @window_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.12);
+    opacity: 0.0;
+    transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.album-card:hover .home-card-overlay-btn,
+.home-card-overlay-btn:hover,
+.home-card-overlay-btn:focus-visible {
+    opacity: 1.0;
+    box-shadow: 0 2px 6px alpha(black, 0.24);
+}
+
+.home-card-overlay-btn:hover {
     background-color: @window_fg_color;
     color: @window_bg_color;
-    border-color: transparent;
 }
 
 /* Apple Music–style 4-row multi-column compact track grid */

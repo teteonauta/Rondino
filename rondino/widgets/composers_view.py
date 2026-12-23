@@ -68,6 +68,11 @@ class ComposersView(Adw.BreakpointBin):
         self._selected_composer: str = ""
         self._track_rows: list[tuple[Track, Gtk.Image, Gtk.Label]] = []
         self._composer_map: dict[str, tuple[list[tuple[Album, list[Track]]], list[Track]]] = {}
+        self._sorted_composer_names: list[str] = []
+        self._composer_rows_by_name: dict[str, Gtk.ListBoxRow] = {}
+        self._pending_composer_names: list[str] = []
+        self._pending_composer_cursor: int = 0
+        self._list_render_token: int = 0
         self._list_dirty: bool = True
         self._albums_render_token: int = 0
 
@@ -287,12 +292,18 @@ class ComposersView(Adw.BreakpointBin):
         if normalized == self._query:
             return
         self._query = normalized
-        self._listbox.invalidate_filter()
+        if self._list_dirty:
+            return
+        visible_names = (
+            [c for c in self._sorted_composer_names if self._matches_composer_query(c)]
+            if self._query
+            else self._sorted_composer_names
+        )
+        self._populate_composer_rows(visible_names, keep_composer=self._selected_composer)
 
-    def _filter_composer_row(self, row: Gtk.ListBoxRow) -> bool:
+    def _matches_composer_query(self, name: str) -> bool:
         if not self._query:
             return True
-        name: str = getattr(row, "composer_name", "")
         if self._query in name.casefold():
             return True
         _, trks = self._composer_map.get(name, ([], []))
@@ -303,13 +314,131 @@ class ComposersView(Adw.BreakpointBin):
             for t in trks
         )
 
-    def _rebuild_composers_list(self, keep_composer: str = "") -> None:
-        self._list_dirty = False
+    def _filter_composer_row(self, row: Gtk.ListBoxRow) -> bool:
+        if not self._query:
+            return True
+        name: str = getattr(row, "composer_name", "")
+        return self._matches_composer_query(name)
+
+    def _build_composer_row(self, cname: str, avatar_size: int) -> Gtk.ListBoxRow:
+        albs, trks = self._composer_map[cname]
+        row = Gtk.ListBoxRow()
+        row.composer_name = cname  # type: ignore[attr-defined]
+
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+            margin_top=5,
+            margin_bottom=5,
+            margin_start=6,
+            margin_end=6,
+        )
+        avatar = Adw.Avatar(size=avatar_size, text=cname, show_initials=True)
+        if cname == UNKNOWN_COMPOSER_LABEL:
+            avatar.set_icon_name("document-edit-symbolic")
+            avatar.set_show_initials(False)
+        box.append(avatar)
+
+        text_col = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=1,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
+        name_lbl = Gtk.Label(
+            label=cname,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            single_line_mode=True,
+            width_chars=1,
+        )
+        name_lbl.add_css_class("track-row-title")
+
+        ac = len(albs)
+        tc = len(trks)
+        sub_lbl = Gtk.Label(
+            label=f"{ac} {'álbum' if ac == 1 else 'álbuns'} • {tc} {'faixa' if tc == 1 else 'faixas'}",
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            single_line_mode=True,
+            width_chars=1,
+        )
+        sub_lbl.add_css_class("caption")
+        sub_lbl.add_css_class("dim-label")
+        text_col.append(name_lbl)
+        text_col.append(sub_lbl)
+        box.append(text_col)
+        row.set_child(box)
+        return row
+
+    def _populate_composer_rows(self, names: list[str], keep_composer: str = "") -> None:
+        self._list_render_token += 1
+        token = self._list_render_token
+        self._composer_rows_by_name.clear()
+        self._pending_composer_names = names
+        self._pending_composer_cursor = 0
+
         child = self._listbox.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
             self._listbox.remove(child)
             child = nxt
+
+        if not names:
+            self._selected_composer = ""
+            self._detail_name.set_label("Nenhum compositor")
+            self._detail_meta.set_label("")
+            self._clear_albums_container()
+            return
+
+        avatar_size = {"small": 28, "medium": 36, "large": 44}.get(self._zoom_level, 36)
+        initial_count = 48
+        if keep_composer:
+            try:
+                keep_idx = names.index(keep_composer)
+                if keep_idx < 160:
+                    initial_count = max(initial_count, keep_idx + 1)
+            except ValueError:
+                keep_idx = -1
+        else:
+            keep_idx = -1
+
+        self._append_composer_rows_slice(min(len(names), initial_count), avatar_size)
+
+        target = self._composer_rows_by_name.get(keep_composer) if keep_composer else None
+        if target is None and keep_idx >= initial_count:
+            self._append_composer_rows_slice(keep_idx + 1, avatar_size)
+            target = self._composer_rows_by_name.get(keep_composer)
+        if target is None:
+            target = self._listbox.get_row_at_index(0)
+        if target is not None:
+            self._listbox.select_row(target)
+
+        if self._pending_composer_cursor < len(self._pending_composer_names):
+            GLib.idle_add(
+                self._stream_composer_rows_batch,
+                token,
+                avatar_size,
+                priority=GLib.PRIORITY_LOW,
+            )
+
+    def _append_composer_rows_slice(self, end_idx: int, avatar_size: int) -> None:
+        end_idx = min(end_idx, len(self._pending_composer_names))
+        while self._pending_composer_cursor < end_idx:
+            cname = self._pending_composer_names[self._pending_composer_cursor]
+            self._pending_composer_cursor += 1
+            row = self._build_composer_row(cname, avatar_size)
+            self._composer_rows_by_name[cname] = row
+            self._listbox.append(row)
+
+    def _stream_composer_rows_batch(self, token: int, avatar_size: int) -> bool:
+        if token != self._list_render_token:
+            return False
+        self._append_composer_rows_slice(self._pending_composer_cursor + 48, avatar_size)
+        return self._pending_composer_cursor < len(self._pending_composer_names)
+
+    def _rebuild_composers_list(self, keep_composer: str = "") -> None:
+        self._list_dirty = False
 
         tracks_by_comp: dict[str, list[Track]] = defaultdict(list)
         for trk in self._library.tracks:
@@ -336,7 +465,6 @@ class ComposersView(Adw.BreakpointBin):
 
         names = list(self._composer_map.keys())
         if self._sort_mode == "name-desc":
-            names.sort(key=lambda c: (c == UNKNOWN_COMPOSER_LABEL, natural_sort_key(c)), reverse=False)
             named = [c for c in names if c != UNKNOWN_COMPOSER_LABEL]
             named.sort(key=natural_sort_key, reverse=True)
             names = named + ([UNKNOWN_COMPOSER_LABEL] if UNKNOWN_COMPOSER_LABEL in self._composer_map else [])
@@ -359,78 +487,15 @@ class ComposersView(Adw.BreakpointBin):
         else:
             names.sort(key=lambda c: (c == UNKNOWN_COMPOSER_LABEL, natural_sort_key(c)))
 
+        self._sorted_composer_names = names
         real_count = sum(1 for c in names if c != UNKNOWN_COMPOSER_LABEL)
         word = "compositor" if real_count == 1 else "compositores"
         self._composers_meta.set_label(f"{real_count} {word}")
 
-        selected_row: Gtk.ListBoxRow | None = None
-        first_row: Gtk.ListBoxRow | None = None
-        avatar_size = {"small": 28, "medium": 36, "large": 44}.get(self._zoom_level, 36)
-
-        for cname in names:
-            albs, trks = self._composer_map[cname]
-            row = Gtk.ListBoxRow()
-            row.composer_name = cname  # type: ignore[attr-defined]
-
-            box = Gtk.Box(
-                orientation=Gtk.Orientation.HORIZONTAL,
-                spacing=10,
-                margin_top=5,
-                margin_bottom=5,
-                margin_start=6,
-                margin_end=6,
-            )
-            avatar = Adw.Avatar(size=avatar_size, text=cname, show_initials=True)
-            if cname == UNKNOWN_COMPOSER_LABEL:
-                avatar.set_icon_name("document-edit-symbolic")
-                avatar.set_show_initials(False)
-            box.append(avatar)
-
-            text_col = Gtk.Box(
-                orientation=Gtk.Orientation.VERTICAL,
-                spacing=1,
-                valign=Gtk.Align.CENTER,
-                hexpand=True,
-            )
-            name_lbl = Gtk.Label(
-                label=cname,
-                xalign=0.0,
-                ellipsize=Pango.EllipsizeMode.END,
-                single_line_mode=True,
-                width_chars=1,
-            )
-            name_lbl.add_css_class("track-row-title")
-
-            ac = len(albs)
-            tc = len(trks)
-            sub_lbl = Gtk.Label(
-                label=f"{ac} {'álbum' if ac == 1 else 'álbuns'} • {tc} {'faixa' if tc == 1 else 'faixas'}",
-                xalign=0.0,
-                ellipsize=Pango.EllipsizeMode.END,
-                single_line_mode=True,
-                width_chars=1,
-            )
-            sub_lbl.add_css_class("caption")
-            sub_lbl.add_css_class("dim-label")
-            text_col.append(name_lbl)
-            text_col.append(sub_lbl)
-            box.append(text_col)
-            row.set_child(box)
-            self._listbox.append(row)
-
-            if first_row is None:
-                first_row = row
-            if keep_composer and cname == keep_composer:
-                selected_row = row
-
-        target = selected_row or first_row
-        if target is not None:
-            self._listbox.select_row(target)
-        else:
-            self._selected_composer = ""
-            self._detail_name.set_label("Nenhum compositor")
-            self._detail_meta.set_label("")
-            self._clear_albums_container()
+        visible_names = (
+            [c for c in names if self._matches_composer_query(c)] if self._query else names
+        )
+        self._populate_composer_rows(visible_names, keep_composer=keep_composer)
 
     def _on_composer_selected(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
         if row is None:

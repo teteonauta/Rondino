@@ -1550,6 +1550,42 @@ class PlaylistCoverManager(GObject.Object):
             return
 
     @classmethod
+    def _sample_right_edge_rgb(cls, sq_img: Image.Image, fallback_rgb: RGB) -> tuple[int, int, int]:
+        """Extract a rich ambient editorial color from the cover's right-hand band."""
+        w, h = sq_img.size
+        strip = sq_img.crop((int(w * 0.68), 0, w, h)).resize((24, 48), Image.Resampling.BILINEAR)
+        q_strip = strip.quantize(colors=6, method=Image.Quantize.MEDIANCUT)
+        pal = q_strip.getpalette() or []
+        counts = q_strip.getcolors() or []
+
+        best_rgb: RGB | None = None
+        best_score = -1.0
+        total = max(1, sum(c for c, _ in counts))
+        for cnt, idx in counts:
+            base = idx * 3
+            if base + 2 >= len(pal):
+                continue
+            r, g, b = pal[base] / 255.0, pal[base + 1] / 255.0, pal[base + 2] / 255.0
+            _h, s, v = colorsys.rgb_to_hsv(r, g, b)
+            score = (cnt / total) ** 0.6 * (0.45 + s * 1.25) * (0.35 + min(v, 0.85))
+            if score > best_score:
+                best_score = score
+                best_rgb = (r, g, b)
+
+        if best_rgb is None:
+            best_rgb = fallback_rgb
+
+        hue, sat, val = colorsys.rgb_to_hsv(*best_rgb)
+        if sat > 0.10:
+            sat = min(0.90, sat * 1.12)
+        if val > 0.54:
+            val = 0.30 + (val - 0.54) * 0.28
+        elif val < 0.14:
+            val = 0.16
+        r, g, b = colorsys.hsv_to_rgb(hue, sat, val)
+        return (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+
+    @classmethod
     def _build_hero_backdrop_rgb_bytes(
         cls,
         image_path: str,
@@ -1557,67 +1593,112 @@ class PlaylistCoverManager(GObject.Object):
         height: int,
         fallback_rgb: RGB,
     ) -> tuple[bytes, bool]:
-        """Compose a lush wide blurred ambient backdrop for Apple Music–style editorial hero cards."""
-        src: Image.Image | None = None
+        """Compose a wide full-bleed Apple Music split editorial card.
+
+        Left `height x height`: razor-sharp edge-to-edge album/playlist artwork (zero cropping).
+        Right `width - height`: seamless horizontal color-bleed melting out of the artwork's
+        right edge into a rich tinted editorial typography surface.
+        """
+        sq_img: Image.Image | None = None
         if image_path and Path(image_path).is_file():
             try:
                 with Image.open(image_path) as raw:
-                    src = ImageOps.fit(
+                    sq_img = ImageOps.fit(
                         raw.convert("RGB"),
-                        (width, height),
-                        method=Image.Resampling.BILINEAR,
+                        (height, height),
+                        method=Image.Resampling.LANCZOS,
                         centering=(0.5, 0.5),
                     )
             except Exception as exc:
                 logger.debug("Falha ao abrir imagem do hero %s: %s", image_path, exc)
-                src = None
+                sq_img = None
 
-        if src is None:
+        if sq_img is None:
             palette = build_accent_palette(fallback_rgb)
-            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, height, height)
             try:
                 ctx = cairo.Context(surface)
-                _render_background(ctx, float(max(width, height)), palette, "style-aurora")
+                _render_background(ctx, float(height), palette, "style-aurora")
                 buf = io.BytesIO()
                 surface.write_to_png(buf)
             finally:
                 surface.finish()
             buf.seek(0)
             with Image.open(buf) as gen:
-                src = gen.convert("RGB")
+                sq_img = gen.convert("RGB")
 
-        # Heavy creamy studio blur + subtle dominant-color enrichment
-        blurred = src.filter(ImageFilter.GaussianBlur(radius=38))
-        footer_rgb = cls._sample_footer_rgb(
-            src.resize((min(width, height), min(width, height)), Image.Resampling.BILINEAR),
-            fallback_rgb=fallback_rgb,
+        panel_rgb = cls._sample_right_edge_rgb(sq_img, fallback_rgb=fallback_rgb)
+        panel_norm: RGB = (panel_rgb[0] / 255.0, panel_rgb[1] / 255.0, panel_rgb[2] / 255.0)
+        is_dark_panel = relative_luminance(panel_norm) < 0.42
+
+        canvas = Image.new("RGB", (width, height), panel_rgb)
+        canvas.paste(sq_img, (0, 0))
+
+        # Mirror & heavily blur the right band of the cover horizontally so it melts into the panel
+        right_w = max(1, width - height)
+        bleed_src_w = min(height, max(64, int(height * 0.36)))
+        right_strip = sq_img.crop((height - bleed_src_w, 0, height, height))
+        mirrored = ImageOps.mirror(right_strip).resize((right_w, height), Image.Resampling.BILINEAR)
+        canvas.paste(mirrored, (height, 0))
+
+        blur_start = max(0, int(height * 0.72))
+        span = max(1, width - blur_start)
+        seam_x = height - blur_start
+
+        blur_region = canvas.crop((blur_start, 0, width, height)).filter(
+            ImageFilter.GaussianBlur(radius=28)
         )
-        tint_layer = Image.new("RGB", (width, height), footer_rgb)
-        blended = Image.blend(blurred, tint_layer, alpha=0.34)
-        avg_norm: RGB = (footer_rgb[0] / 255.0, footer_rgb[1] / 255.0, footer_rgb[2] / 255.0)
-        is_dark = relative_luminance(avg_norm) < 0.44
-        return blended.tobytes(), is_dark
+
+        # Horizontal alpha feather mask (0% at blur_start -> smooth melt across seam -> 100% on right)
+        mask_1d = Image.new("L", (span, 1), 0)
+        mpx = mask_1d.load()
+        for x in range(span):
+            if x < seam_x:
+                t = x / max(1, seam_x)
+                a = int(round((t * t) * 238))
+            else:
+                a = 255
+            mpx[x, 0] = max(0, min(255, a))
+        blur_mask = mask_1d.resize((span, height), Image.Resampling.NEAREST)
+        canvas.paste(blur_region, (blur_start, 0), blur_mask)
+
+        # Smooth dominant-color tint wash over the right panel for guaranteed crisp typography
+        tint_layer = Image.new("RGB", (span, height), panel_rgb)
+        tint_1d = Image.new("L", (span, 1), 0)
+        tpx = tint_1d.load()
+        for x in range(span):
+            if x < seam_x:
+                t = x / max(1, seam_x)
+                a = int(round((t ** 1.7) * 195))
+            else:
+                t2 = (x - seam_x) / max(1, span - seam_x)
+                a = int(round(195 + t2 * 45))
+            tpx[x, 0] = max(0, min(255, a))
+        tint_mask = tint_1d.resize((span, height), Image.Resampling.NEAREST)
+        canvas.paste(tint_layer, (blur_start, 0), tint_mask)
+
+        return canvas.tobytes(), is_dark_panel
 
     def load_editorial_hero_async(
         self,
         *,
         playlist: Playlist | None = None,
         image_path: str = "",
-        width: int = 680,
-        height: int = 384,
+        width: int = 752,
+        height: int = 376,
         on_ready: Callable[[Gdk.Texture, bool], None],
     ) -> None:
-        """Render & cache a wide blurred editorial hero backdrop off the main thread."""
+        """Render & cache a wide full-bleed split editorial hero card off the main thread."""
         if self._shutdown:
             return
         accent_rgb = get_system_accent_rgb()
         spec = self.build_spec(playlist) if playlist is not None else None
         if spec is not None:
             custom_mtime = _file_mtime_ns(spec.custom_cover_path) if spec.custom_cover_path else 0
-            cache_key_id = f"hero-pl:{self.get_cache_path(spec).name}:{custom_mtime}"
+            cache_key_id = f"hero2-pl:{self.get_cache_path(spec).name}:{custom_mtime}"
         else:
             img_mtime = _file_mtime_ns(image_path)
-            cache_key_id = f"hero-img:{image_path or _rgb_to_hex(accent_rgb)}:{img_mtime}"
+            cache_key_id = f"hero2-img:{image_path or _rgb_to_hex(accent_rgb)}:{img_mtime}"
         hero_key = (cache_key_id, width * 10000 + height)
         cached = self._poster_cache.get(hero_key)
         if cached is not None:
