@@ -387,7 +387,7 @@ class _CompactTrackRow(Gtk.Box):
 
         text_col = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=1,
+            spacing=2,
             valign=Gtk.Align.CENTER,
             hexpand=True,
         )
@@ -401,8 +401,9 @@ class _CompactTrackRow(Gtk.Box):
         t_lbl = Gtk.Label(
             label=track.title,
             xalign=0.0,
+            valign=Gtk.Align.CENTER,
             ellipsize=Pango.EllipsizeMode.END,
-            single_line_mode=True,
+            lines=1,
             width_chars=1,
             hexpand=False,
         )
@@ -414,13 +415,15 @@ class _CompactTrackRow(Gtk.Box):
         a_lbl = Gtk.Label(
             label=track.artist,
             xalign=0.0,
+            valign=Gtk.Align.CENTER,
             ellipsize=Pango.EllipsizeMode.END,
-            single_line_mode=True,
+            lines=1,
             width_chars=1,
             hexpand=True,
         )
         a_lbl.add_css_class("caption")
         a_lbl.add_css_class("dim-label")
+        a_lbl.add_css_class("home-compact-artist")
 
         text_col.append(title_row)
         text_col.append(a_lbl)
@@ -618,7 +621,7 @@ class _HomeCard(Gtk.Box):
             xalign=0.0,
             halign=Gtk.Align.FILL,
             ellipsize=Pango.EllipsizeMode.END,
-            single_line_mode=True,
+            lines=1,
             width_chars=1,
             hexpand=False,
         )
@@ -634,7 +637,7 @@ class _HomeCard(Gtk.Box):
             xalign=0.0,
             halign=Gtk.Align.FILL,
             ellipsize=Pango.EllipsizeMode.END,
-            single_line_mode=True,
+            lines=1,
             width_chars=1,
             hexpand=True,
         )
