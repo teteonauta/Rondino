@@ -16,13 +16,17 @@ from rondino.models import Track, natural_sort_key
 # Field, Operator, and Sort Registries (shared by evaluator & UI)
 # ------------------------------------------------------------------
 
-# (field_id, label, field_type)  where field_type in {"text", "number", "duration", "date", "bool"}
+# (field_id, label, field_type)  where field_type in {"text", "number", "duration", "date", "bool", "quality"}
 SMART_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("artist", "Artista", "text"),
     ("title", "Título", "text"),
     ("album", "Álbum", "text"),
     ("genre", "Gênero", "text"),
     ("composer", "Compositor", "text"),
+    ("audio_quality", "Qualidade do Áudio", "quality"),
+    ("audio_codec", "Formato / Codec", "text"),
+    ("bit_depth", "Profundidade de Bits", "number"),
+    ("sample_rate", "Taxa de Amostragem (Hz)", "number"),
     ("year", "Ano", "number"),
     ("rating", "Avaliação (0–5 estrelas)", "number"),
     ("play_count", "Reproduções", "number"),
@@ -31,6 +35,14 @@ SMART_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("added_order", "Data de Adição", "date"),
     ("is_favorite", "Favorita", "bool"),
 )
+
+AUDIO_QUALITY_CHOICES: tuple[tuple[str, str], ...] = (
+    ("any_lossless", "Lossless (todos)"),
+    ("hi-res", "Hi-Res Lossless"),
+    ("lossless_standard", "Lossless padrão (CD)"),
+    ("lossy", "Comprimido (MP3 / AAC / Ogg)"),
+)
+VALID_AUDIO_QUALITY_IDS: frozenset[str] = frozenset(qid for qid, _lbl in AUDIO_QUALITY_CHOICES)
 
 SMART_FIELD_TYPES: dict[str, str] = {fid: ftype for fid, _lbl, ftype in SMART_FIELDS}
 SMART_FIELD_LABELS: dict[str, str] = {fid: lbl for fid, lbl, _ftype in SMART_FIELDS}
@@ -70,11 +82,16 @@ OPERATORS_BY_TYPE: dict[str, tuple[tuple[str, str], ...]] = {
         ("is_true", "é verdadeira"),
         ("is_false", "é falsa"),
     ),
+    "quality": (
+        ("is", "é"),
+        ("is_not", "não é"),
+    ),
 }
 
 SMART_SORT_MODES: tuple[tuple[str, str], ...] = (
     ("recent", "Adicionadas Recentemente"),
     ("highest-rated", "Melhor Avaliadas"),
+    ("quality-desc", "Qualidade de Áudio (Maior)"),
     ("most-played", "Mais Tocadas"),
     ("least-played", "Menos Tocadas"),
     ("most-skipped", "Mais Puladas"),
@@ -358,6 +375,20 @@ def evaluate_rule(track: Track, rule: SmartRule, now_ts: float | None = None) ->
         flag = bool(getattr(track, rule.field, False))
         return flag if rule.operator == "is_true" else (not flag)
 
+    if ftype == "quality":
+        target = str(rule.value or "any_lossless").strip().lower()
+        tier = track.quality_tier
+        if target == "hi-res":
+            matched = tier == "hi-res"
+        elif target == "lossless_standard":
+            matched = tier == "lossless"
+        elif target == "lossy":
+            matched = not bool(track.is_lossless)
+        else:
+            # "any_lossless" (includes both CD Lossless and Hi-Res Lossless)
+            matched = bool(track.is_lossless)
+        return matched if rule.operator == "is" else (not matched)
+
     return False
 
 
@@ -371,6 +402,18 @@ def _sort_tracks(tracks: list[Track], sort_by: str, seed_key: str = "") -> list[
         return sorted(tracks, key=lambda t: (-t.added_order, natural_sort_key(t.title)))
     if sort_by == "highest-rated":
         return sorted(tracks, key=lambda t: (-t.rating, -t.play_count, natural_sort_key(t.title)))
+    if sort_by == "quality-desc":
+        tier_rank = {"hi-res": 2, "lossless": 1}
+        return sorted(
+            tracks,
+            key=lambda t: (
+                -tier_rank.get(t.quality_tier, 0),
+                -t.bit_depth,
+                -t.sample_rate,
+                -t.bitrate,
+                natural_sort_key(t.title),
+            ),
+        )
     if sort_by == "most-played":
         return sorted(tracks, key=lambda t: (-t.play_count, natural_sort_key(t.title)))
     if sort_by == "least-played":

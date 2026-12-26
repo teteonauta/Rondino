@@ -78,22 +78,35 @@ class PlaylistsOverview(Gtk.Box):
         del_act.connect("activate", lambda *_a: self._ctx_delete())
         self._action_group.add_action(del_act)
 
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        header = Adw.WrapBox(
+            child_spacing=12,
+            line_spacing=10,
+            align=0.0,
+        )
         header.add_css_class("content-view-header")
 
         title_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        title_lbl = Gtk.Label(label="Todas as Playlists", xalign=0.0)
+        title_lbl = Gtk.Label(
+            label="Todas as Playlists",
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+        )
         title_lbl.add_css_class("title-2")
-        self._meta_lbl = Gtk.Label(xalign=0.0)
+        self._meta_lbl = Gtk.Label(
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+        )
         self._meta_lbl.add_css_class("caption")
         self._meta_lbl.add_css_class("dim-label")
         title_col.append(title_lbl)
         title_col.append(self._meta_lbl)
         header.append(title_col)
 
-        btn_row = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=8,
+        btn_row = Adw.WrapBox(
+            child_spacing=8,
+            line_spacing=6,
             valign=Gtk.Align.CENTER,
         )
 

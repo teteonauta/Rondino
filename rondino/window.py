@@ -254,6 +254,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._stage_stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             transition_duration=220,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )

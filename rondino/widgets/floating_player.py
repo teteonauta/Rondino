@@ -288,9 +288,9 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._bar.append(end_slot)
 
         # Self-contained breakpoints based on the bar's own allocated width:
-        #   <= 650sp: compact scrubber (fits inside 540px+ windows & 848px split pane)
-        #   <= 528sp: ultra-compact (for tiling WMs < 540px; hides timestamps & shuffle/repeat)
-        for max_w, tier in ((650, 1), (528, 2)):
+        #   <= 760sp: compact scrubber (prevents any width overflow in 600–740px windows)
+        #   <= 560sp: ultra-compact (for narrow / tiling windows; hides timestamps & shuffle/repeat)
+        for max_w, tier in ((760, 1), (560, 2)):
             bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {max_w}sp"))
             bp.add_setter(self, "compact-tier", tier)
             self.add_breakpoint(bp)

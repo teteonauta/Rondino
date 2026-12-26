@@ -21,6 +21,7 @@ from rondino.cover_generator import (
 from rondino.library import LibraryManager
 from rondino.models import Playlist, Track
 from rondino.smart_playlists import (
+    AUDIO_QUALITY_CHOICES,
     OPERATORS_BY_TYPE,
     SMART_FIELDS,
     SMART_FIELD_TYPES,
@@ -96,6 +97,8 @@ class _RuleRowWidget(Gtk.ListBoxRow):
         self._entry_b: Gtk.Entry | None = None
         self._spin_a: Gtk.SpinButton | None = None
         self._spin_b: Gtk.SpinButton | None = None
+        self._choice_dd: Gtk.DropDown | None = None
+        self._choice_ids: list[str] = []
 
         self._load_rule(rule)
 
@@ -140,6 +143,8 @@ class _RuleRowWidget(Gtk.ListBoxRow):
         self._entry_b = None
         self._spin_a = None
         self._spin_b = None
+        self._choice_dd = None
+        self._choice_ids = []
         child = self._value_box.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -158,6 +163,18 @@ class _RuleRowWidget(Gtk.ListBoxRow):
 
         self._value_box.set_visible(True)
 
+        if ftype == "quality":
+            self._choice_ids = [qid for qid, _lbl in AUDIO_QUALITY_CHOICES]
+            dd = Gtk.DropDown.new_from_strings([lbl for _qid, lbl in AUDIO_QUALITY_CHOICES])
+            dd.set_hexpand(True)
+            cur_val = str(val_a or "any_lossless").strip().lower()
+            idx = self._choice_ids.index(cur_val) if cur_val in self._choice_ids else 0
+            dd.set_selected(idx)
+            dd.connect("notify::selected", self._emit_changed)
+            self._value_box.append(dd)
+            self._choice_dd = dd
+            return
+
         if ftype == "text":
             entry = Gtk.Entry(
                 text=str(val_a or ""),
@@ -172,10 +189,20 @@ class _RuleRowWidget(Gtk.ListBoxRow):
         if ftype == "number":
             is_year = field_id == "year"
             is_rating = field_id == "rating"
+            step = 1.0
+            page = 10.0
             if is_year:
                 lo, hi, default_a = 0, 2100, date.today().year
             elif is_rating:
                 lo, hi, default_a = 0, 5, 4
+                page = 1.0
+            elif field_id == "bit_depth":
+                lo, hi, default_a = 0, 64, 24
+                page = 8.0
+            elif field_id == "sample_rate":
+                lo, hi, default_a = 0, 768000, 48000
+                step = 1000.0
+                page = 44100.0
             elif field_id == "skip_count":
                 lo, hi, default_a = 0, 999999, 0
             else:
@@ -186,8 +213,8 @@ class _RuleRowWidget(Gtk.ListBoxRow):
                     value=float(num_a if num_a is not None else default_a),
                     lower=float(lo),
                     upper=float(hi),
-                    step_increment=1.0,
-                    page_increment=1.0 if is_rating else 10.0,
+                    step_increment=step,
+                    page_increment=page,
                 ),
                 numeric=True,
                 hexpand=True,
@@ -206,6 +233,10 @@ class _RuleRowWidget(Gtk.ListBoxRow):
                     default_b = date.today().year
                 elif is_rating:
                     default_b = 5
+                elif field_id == "bit_depth":
+                    default_b = 32
+                elif field_id == "sample_rate":
+                    default_b = 192000
                 else:
                     default_b = max(default_a + 5, 10)
                 spin_b = Gtk.SpinButton(
@@ -213,8 +244,8 @@ class _RuleRowWidget(Gtk.ListBoxRow):
                         value=float(num_b if num_b is not None else default_b),
                         lower=float(lo),
                         upper=float(hi),
-                        step_increment=1.0,
-                        page_increment=1.0 if is_rating else 10.0,
+                        step_increment=step,
+                        page_increment=page,
                     ),
                     numeric=True,
                     hexpand=True,
@@ -292,6 +323,7 @@ class _RuleRowWidget(Gtk.ListBoxRow):
             "album": "Ex.: Greatest Hits…",
             "genre": "Ex.: Rock, Pop, Jazz…",
             "composer": "Nome do compositor…",
+            "audio_codec": "Ex.: FLAC, ALAC, WAV, MP3…",
         }
         return placeholders.get(field_id, "Valor…")
 
@@ -333,6 +365,10 @@ class _RuleRowWidget(Gtk.ListBoxRow):
         ftype = SMART_FIELD_TYPES.get(fid, "text")
         if ftype == "bool":
             return SmartRule(field=fid, operator=op, value=True)
+        if ftype == "quality" and self._choice_dd is not None:
+            idx = self._choice_dd.get_selected()
+            choice = self._choice_ids[idx] if 0 <= idx < len(self._choice_ids) else "any_lossless"
+            return SmartRule(field=fid, operator=op, value=choice)
         if self._spin_a is not None:
             val_a: object = self._spin_a.get_value_as_int()
             val_b: object = self._spin_b.get_value_as_int() if self._spin_b is not None else ""

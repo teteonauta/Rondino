@@ -258,8 +258,8 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
     def __init__(self, player: PlayerController, library: LibraryManager) -> None:
         super().__init__(
-            width_request=520,
-            height_request=420,
+            width_request=360,
+            height_request=380,
             vexpand=True,
             hexpand=True,
         )
@@ -274,7 +274,9 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._active_side_panel: str = "lyrics"  # "lyrics" | "queue" | ""
         self._side_opacity_anim: Adw.TimedAnimation | None = None
         self._is_fullscreen: bool = False
-        self._size_tier: int = 2  # 0=compact, 1=standard, 2=large (maximized/fullscreen)
+        self._header_hide_timer_id: int = 0
+        self._pointer_in_top_zone: bool = False
+        self._size_tier: int = 2  # -1=narrow, 0=compact, 1=standard, 2=large (maximized/fullscreen)
         self._cover_px: int = 316
 
         overlay = Gtk.Overlay(vexpand=True, hexpand=True)
@@ -283,9 +285,22 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._backdrop = _AnimatedStageBackdrop()
         overlay.set_child(self._backdrop)
 
-        # Native Libadwaita ToolbarView + transparent Adw.HeaderBar for real GNOME look & window buttons
-        toolbar = Adw.ToolbarView(vexpand=True, hexpand=True)
+        # Native Libadwaita ToolbarView + transparent Adw.HeaderBar for real GNOME look & window buttons.
+        # extend_content_to_top_edge=True keeps the stage dead-center while the header slides in/out in fullscreen!
+        toolbar = Adw.ToolbarView(
+            vexpand=True,
+            hexpand=True,
+            extend_content_to_top_edge=True,
+            reveal_top_bars=True,
+        )
         toolbar.add_css_class("stage-toolbar")
+        self._toolbar = toolbar
+
+        # Track mouse movement at the top edge in fullscreen to smoothly reveal/hide the header bar
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", self._on_stage_pointer_motion)
+        motion.connect("leave", self._on_stage_pointer_leave)
+        self.add_controller(motion)
 
         self._header = Adw.HeaderBar(
             show_start_title_buttons=False,
@@ -336,11 +351,12 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             hexpand=True,
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
-            margin_top=14,
+            margin_top=52,
             margin_bottom=30,
             margin_start=32,
             margin_end=32,
         )
+        self._body = body
 
         # Left column strictly clamped so long track/artist names NEVER stretch the scrubber bar
         self._left_clamp = Adw.Clamp(
@@ -637,8 +653,9 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         # Responsive breakpoints:
         #   >= 1320sp (maximized / fullscreen): large cinema scale (tier 2)
         #   <= 1319sp (standard windowed ~1140px): standard scale (tier 1)
-        #   <= 880sp  (compact window): compact scale (tier 0)
-        for max_w, tier in ((1319, 1), (880, 0)):
+        #   <= 880sp  (compact half-screen ~672px): compact scale (tier 0)
+        #   <= 610sp  (very narrow window): ultra-compact scale (tier -1)
+        for max_w, tier in ((1319, 1), (880, 0), (610, -1)):
             bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {max_w}sp"))
             bp.add_setter(self, "stage-tier", tier)
             self.add_breakpoint(bp)
@@ -679,10 +696,15 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self.remove_css_class("stage-compact")
         self.remove_css_class("stage-large")
 
+        top_margin = 28 if self._is_fullscreen else 52
+        self._body.set_margin_top(top_margin)
+
         if effective >= 2:
             self.add_css_class("stage-large")
             cover_px = 412
             col_w = 444
+            self._body.set_margin_start(32)
+            self._body.set_margin_end(32)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
@@ -695,6 +717,8 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         elif effective == 1:
             cover_px = 316
             col_w = 364
+            self._body.set_margin_start(28)
+            self._body.set_margin_end(28)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
@@ -704,19 +728,36 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             self._side_wrap.set_size_request(448, -1)
             self._side_wrap.set_margin_start(48)
             self._vol_scale.set_size_request(210, -1)
-        else:
+        elif effective == 0:
             self.add_css_class("stage-compact")
-            cover_px = 248
-            col_w = 296
+            cover_px = 224
+            col_w = 256
+            self._body.set_margin_start(16)
+            self._body.set_margin_end(16)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
             self._left_col.set_spacing(12)
-            self._title_lbl.set_max_width_chars(18)
-            self._artist_lbl.set_max_width_chars(28)
-            self._side_wrap.set_size_request(344, -1)
-            self._side_wrap.set_margin_start(28)
-            self._vol_scale.set_size_request(176, -1)
+            self._title_lbl.set_max_width_chars(17)
+            self._artist_lbl.set_max_width_chars(24)
+            self._side_wrap.set_size_request(272, -1)
+            self._side_wrap.set_margin_start(18)
+            self._vol_scale.set_size_request(164, -1)
+        else:
+            self.add_css_class("stage-compact")
+            cover_px = 196
+            col_w = 232
+            self._body.set_margin_start(12)
+            self._body.set_margin_end(12)
+            self._left_clamp.set_maximum_size(col_w)
+            self._left_clamp.set_tightening_threshold(col_w)
+            self._left_col.set_size_request(col_w, -1)
+            self._left_col.set_spacing(10)
+            self._title_lbl.set_max_width_chars(15)
+            self._artist_lbl.set_max_width_chars(20)
+            self._side_wrap.set_size_request(216, -1)
+            self._side_wrap.set_margin_start(12)
+            self._vol_scale.set_size_request(148, -1)
 
         if cover_px != self._cover_px:
             self._cover_px = cover_px
@@ -726,22 +767,71 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             if cur is not None:
                 self._load_cover_async(cur)
 
+    def _cancel_header_hide_timer(self) -> None:
+        if self._header_hide_timer_id != 0:
+            GLib.source_remove(self._header_hide_timer_id)
+            self._header_hide_timer_id = 0
+
+    def _show_fullscreen_header(self) -> None:
+        self._cancel_header_hide_timer()
+        if not self._toolbar.get_reveal_top_bars():
+            self._toolbar.set_reveal_top_bars(True)
+
+    def _schedule_fullscreen_header_hide(self, delay_ms: int = 1100) -> None:
+        self._cancel_header_hide_timer()
+        if not self._is_fullscreen or self._pointer_in_top_zone:
+            return
+
+        def _do_hide() -> bool:
+            self._header_hide_timer_id = 0
+            if self._is_fullscreen and not self._pointer_in_top_zone:
+                self._toolbar.set_reveal_top_bars(False)
+            return False
+
+        self._header_hide_timer_id = GLib.timeout_add(delay_ms, _do_hide)
+
+    def _on_stage_pointer_motion(
+        self, _ctrl: Gtk.EventControllerMotion, _x: float, y: float
+    ) -> None:
+        if not self._is_fullscreen:
+            return
+        if y <= 68.0:
+            self._pointer_in_top_zone = True
+            self._show_fullscreen_header()
+        elif y > 92.0:
+            self._pointer_in_top_zone = False
+            if self._toolbar.get_reveal_top_bars() and self._header_hide_timer_id == 0:
+                self._schedule_fullscreen_header_hide(1100)
+
+    def _on_stage_pointer_leave(self, _ctrl: Gtk.EventControllerMotion) -> None:
+        self._pointer_in_top_zone = False
+        if self._is_fullscreen and self._toolbar.get_reveal_top_bars():
+            self._schedule_fullscreen_header_hide(650)
+
     def set_fullscreen_active(self, active: bool) -> None:
         self._is_fullscreen = bool(active)
+        self._pointer_in_top_zone = False
+        self._cancel_header_hide_timer()
         if active:
+            self.add_css_class("is-fullscreen")
             self._fullscreen_btn.set_icon_name("view-restore-symbolic")
             self._fullscreen_btn.set_tooltip_text("Sair da Tela Cheia (F11)")
             self._header.set_show_end_title_buttons(False)
+            self._toolbar.set_reveal_top_bars(True)
+            self._schedule_fullscreen_header_hide(1250)
         else:
+            self.remove_css_class("is-fullscreen")
             self._fullscreen_btn.set_icon_name("view-fullscreen-symbolic")
             self._fullscreen_btn.set_tooltip_text("Tela Cheia (F11)")
             self._header.set_show_end_title_buttons(True)
+            self._toolbar.set_reveal_top_bars(True)
         self._apply_stage_tier(self._size_tier)
 
     def set_backdrop_animated(self, enabled: bool) -> None:
         self._backdrop.set_animated(enabled)
 
     def pause_animations(self) -> None:
+        self._cancel_header_hide_timer()
         self._backdrop.pause_animation()
         self._lyrics_panel.pause_animations()
         if self._side_opacity_anim is not None:

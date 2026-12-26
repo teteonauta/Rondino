@@ -1091,6 +1091,15 @@ toolbarview.stage-toolbar headerbar {
     box-shadow: none;
 }
 
+.fullscreen-stage.is-fullscreen toolbarview.stage-toolbar headerbar {
+    background-image: linear-gradient(
+        to bottom,
+        alpha(@window_bg_color, 0.52) 0%,
+        alpha(@window_bg_color, 0.22) 68%,
+        alpha(@window_bg_color, 0.0) 100%
+    );
+}
+
 .stage-cover-shadow {
     border-radius: 14px;
     box-shadow: 0 14px 36px alpha(black, 0.28),

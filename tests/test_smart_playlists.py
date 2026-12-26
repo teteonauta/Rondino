@@ -57,6 +57,56 @@ class TestSmartPlaylists(unittest.TestCase):
         r2 = [t.track_id for t in evaluate_smart_playlist(spec, self.tracks, seed_key="pl-smart-1")]
         self.assertEqual(r1, r2)
 
+    def test_audio_quality_rules_and_sorting(self) -> None:
+        q_tracks = [
+            Track("mp3", "Lossy Song", "A", "Alb", "a1", 200, audio_codec="MP3", bitrate=320000, sample_rate=44100, is_lossless=False),
+            Track("cd", "CD FLAC", "A", "Alb", "a1", 200, audio_codec="FLAC", bit_depth=16, sample_rate=44100, is_lossless=True),
+            Track("hires", "Hi-Res ALAC", "A", "Alb", "a1", 200, audio_codec="ALAC", bit_depth=24, sample_rate=96000, is_lossless=True),
+        ]
+
+        # Any lossless (includes both CD Lossless and Hi-Res Lossless)
+        spec_all_lossless = SmartPlaylistSpec.from_dict(
+            {
+                "match_mode": "all",
+                "rules": [{"field": "audio_quality", "operator": "is", "value": "any_lossless"}],
+                "sort_by": "quality-desc",
+            }
+        )
+        self.assertEqual([t.track_id for t in evaluate_smart_playlist(spec_all_lossless, q_tracks)], ["hires", "cd"])
+
+        # Hi-Res only
+        spec_hires = SmartPlaylistSpec(
+            rules=[SmartRule(field="audio_quality", operator="is", value="hi-res")]
+        )
+        self.assertEqual([t.track_id for t in evaluate_smart_playlist(spec_hires, q_tracks)], ["hires"])
+
+        # Standard CD Lossless only
+        spec_cd = SmartPlaylistSpec(
+            rules=[SmartRule(field="audio_quality", operator="is", value="lossless_standard")]
+        )
+        self.assertEqual([t.track_id for t in evaluate_smart_playlist(spec_cd, q_tracks)], ["cd"])
+
+        # Lossy only + is_not
+        spec_lossy = SmartPlaylistSpec(
+            rules=[SmartRule(field="audio_quality", operator="is", value="lossy")]
+        )
+        self.assertEqual([t.track_id for t in evaluate_smart_playlist(spec_lossy, q_tracks)], ["mp3"])
+
+        spec_not_hires = SmartPlaylistSpec(
+            rules=[SmartRule(field="audio_quality", operator="is_not", value="hi-res")]
+        )
+        self.assertEqual({t.track_id for t in evaluate_smart_playlist(spec_not_hires, q_tracks)}, {"mp3", "cd"})
+
+        # Codec + bit_depth + sample_rate rules
+        spec_tech = SmartPlaylistSpec(
+            rules=[
+                SmartRule(field="audio_codec", operator="equals", value="alac"),
+                SmartRule(field="bit_depth", operator="at_least", value=24),
+                SmartRule(field="sample_rate", operator="greater_than", value=48000),
+            ]
+        )
+        self.assertEqual([t.track_id for t in evaluate_smart_playlist(spec_tech, q_tracks)], ["hires"])
+
 
 if __name__ == "__main__":
     unittest.main()
