@@ -15,7 +15,7 @@ gi.require_version("GObject", "2.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
-from rondino import APP_NAME
+from rondino import APP_ID, APP_NAME
 from rondino.artwork import shutdown_artwork_pool
 from rondino.cover_generator import (
     RGB,
