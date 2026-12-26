@@ -66,6 +66,27 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                 finally:
                     lib.shutdown()
 
+    def test_load_external_audio_paths_matches_existing_library_track(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
+                lib = LibraryManager(
+                    music_dirs=[Path(tmp) / "empty"],
+                    auto_sync_on_startup=False,
+                )
+                try:
+                    audio_file = Path(tmp) / "my song.mp3"
+                    audio_file.write_bytes(b"fake")
+                    trk = Track("t1", "My Song", "Artist", "Alb", "alb-1", 180, uri=audio_file.as_uri())
+                    lib.tracks = [trk]
+                    lib.albums = group_tracks_into_albums(lib.tracks)
+                    lib._rebuild_lookups()
+
+                    resolved = lib.load_external_audio_paths([audio_file])
+                    self.assertEqual(len(resolved), 1)
+                    self.assertIs(resolved[0], trk)
+                finally:
+                    lib.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

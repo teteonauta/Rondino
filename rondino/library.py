@@ -1775,6 +1775,22 @@ class LibraryManager(GObject.Object):
                 self.emit("track-updated", trk)
         return len(live_tracks)
 
+    def get_track_by_uri(self, uri: str) -> Track | None:
+        """Look up a live library track by its file URI (falling back to normalized local path)."""
+        if not uri:
+            return None
+        hit = self._tracks_by_uri.get(uri)
+        if hit is not None:
+            return hit
+        target_path = uri_to_local_path(uri)
+        if target_path is None:
+            return None
+        try:
+            norm = target_path.resolve().as_uri()
+        except OSError:
+            return None
+        return self._tracks_by_uri.get(norm)
+
     def load_external_audio_paths(self, paths: list[Path]) -> list[Track]:
         """Resolve local audio files or folders into playable Track objects."""
         from rondino.scanner import AUDIO_EXTENSIONS, discover_audio_file

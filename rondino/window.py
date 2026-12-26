@@ -279,8 +279,13 @@ class RondinoWindow(Adw.ApplicationWindow):
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
 
-        # Drag-and-drop external audio files, folders, or M3U/M3U8 playlists onto the window
+        # Drag-and-drop external audio files, folders, or M3U/M3U8 playlists onto the window.
+        # Uses CAPTURE phase restricted to FileList/File payloads so inner widgets never swallow
+        # external drops while internal queue/playlist/sidebar drags remain untouched.
         drop_target = Gtk.DropTarget.new(Gdk.FileList.__gtype__, Gdk.DragAction.COPY)
+        drop_target.set_gtypes([Gdk.FileList.__gtype__, Gio.File.__gtype__])
+        drop_target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        drop_target.connect("accept", self._on_files_drop_accept)
         drop_target.connect("drop", self._on_files_dropped)
         self.add_controller(drop_target)
 
@@ -1903,11 +1908,22 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
     # External Files (Open-With, Drag & Drop), M3U Import & Replay Stats
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _on_files_drop_accept(_target: Gtk.DropTarget, drop: Gdk.Drop) -> bool:
+        formats = drop.get_formats()
+        return formats.contain_gtype(Gdk.FileList.__gtype__) or formats.contain_gtype(
+            Gio.File.__gtype__
+        )
+
     def _on_files_dropped(self, _target: Gtk.DropTarget, value: object, _x: float, _y: float) -> bool:
-        if not isinstance(value, Gdk.FileList):
-            return False
-        files = value.get_files()
-        paths = [Path(f.get_path()) for f in files if f is not None and f.get_path()]
+        paths: list[Path] = []
+        if isinstance(value, Gdk.FileList):
+            for f in value.get_files():
+                if f is not None and f.get_path():
+                    paths.append(Path(f.get_path()))
+        elif isinstance(value, Gio.File):
+            if value.get_path():
+                paths.append(Path(value.get_path()))
         if not paths:
             return False
         self.open_external_paths(paths)

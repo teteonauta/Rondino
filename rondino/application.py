@@ -80,7 +80,13 @@ class RondinoApplication(Adw.Application):
         if self._window is None:
             self._window = RondinoWindow(application=self)
         self._window.restore_from_background()
-        paths = [Path(f.get_path()) for f in files if f is not None and f.get_path()]
+        paths: list[Path] = []
+        for f in files:
+            if f is None:
+                continue
+            local = f.get_path()
+            if local:
+                paths.append(Path(local))
         if paths:
             self._window.open_external_paths(paths)
 

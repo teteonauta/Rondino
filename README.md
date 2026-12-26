@@ -5,7 +5,7 @@
 <h1 align="center">Rondino</h1>
 
 <p align="center">
-  Player de música local para GNOME construído com GTK 4, Libadwaita e GStreamer.
+  Player de música local para GNOME feito com GTK 4, Libadwaita e GStreamer.
 </p>
 
 <p align="center">
@@ -21,36 +21,34 @@
 
 ---
 
-## Visão Geral
+## Sobre
 
-O **Rondino** é um reprodutor e gerenciador de biblioteca musical local projetado para se integrar de forma nativa ao ambiente **GNOME** (tema claro, tema escuro, cor de destaque do sistema, gestos, MPRIS2 e notificações). Ele reúne recursos avançados de organização de acervo e reprodução de áudio em uma interface limpa e responsiva, otimizada tanto para bibliotecas pequenas quanto para acervos com dezenas de milhares de faixas.
+O **Rondino** é um player e organizador de músicas locais pensado para o GNOME. Ele combina gerenciamento completo de biblioteca, reprodução de alta fidelidade e integração nativa com o sistema em uma interface limpa e responsiva.
 
 ---
 
-## Principais Recursos
+## Recursos
 
-### Motor de Áudio
-- **Reprodução sem pausa (Gapless)** com dois decks GStreamer independentes.
-- **Transição suave (Crossfade)** ajustável de 1 a 12 segundos com curva de potência igual.
-- **Normalização de volume (ReplayGain)** com suporte a modo por faixa ou por álbum e limitador suave para evitar distorção.
-- **Equalizador gráfico de 10 bandas** em tempo real (29 Hz a 15 kHz) com presets prontos e ajuste manual.
-- **Temporizador de sono** por contagem regressiva (com fade-out gradual) ou ao fim da faixa atual.
-- **Detecção automática de qualidade de áudio**: identifica arquivos **Lossless** e **Hi-Res Lossless** (codec, taxa de amostragem e profundidade de bits).
+### Áudio
+- **Reprodução sem pausa (Gapless)** e **transição suave (Crossfade)** ajustável entre faixas.
+- **Normalização de volume (ReplayGain)** por faixa ou por álbum.
+- **Equalizador de 10 bandas** em tempo real com presets prontos.
+- **Temporizador de sono** por tempo ou ao fim da música atual.
+- **Identificação de áudio Lossless e Hi-Res** (codec, taxa de amostragem e profundidade de bits).
 
-### Organização de Biblioteca
-- **Tela Início dinâmica**: destaques editoriais, tocados recentemente, suas mais ouvidas, playlists, adicionadas recentemente, descobertas do acervo e gêneros.
-- **Navegação completa**: *Início*, *Adicionadas Recentemente*, *Artistas*, *Álbuns*, *Músicas*, *Gêneros*, *Compositores* e *Playlists*, com reordenação e ocultação de seções na barra lateral.
-- **Playlists Inteligentes**: regras combináveis (*todas* ou *qualquer uma*) por artista, título, álbum, gênero, compositor, **qualidade de áudio (Lossless / Hi-Res)**, formato/codec, bits, taxa de amostragem, avaliação (0–5 estrelas), reproduções, pulos, duração, ano, data de adição e favoritas.
+### Biblioteca e Playlists
+- **Tela Início** com destaques, tocados recentemente, mais ouvidas, playlists e gêneros.
+- **Navegação completa** por *Álbuns*, *Artistas*, *Músicas*, *Gêneros*, *Compositores* e *Playlists*, com barra lateral personalizável.
+- **Playlists Inteligentes** com regras por artista, gênero, ano, avaliação (1–5 estrelas), reproduções, pulos, qualidade de áudio e formato.
 - **Pastas de Playlists** e **importação/exportação `.m3u` / `.m3u8`**.
-- **Edição individual e em lote**: altere metadados, capas (com histórico), letras e opções por faixa (horário de início/fim, lembrar posição e pular no aleatório), com gravação opcional de tags diretamente nos arquivos no disco.
-- **Manutenção da Biblioteca**: localiza músicas duplicadas (com envio seguro para a Lixeira) e limpa referências órfãs de arquivos removidos ou movidos.
-- **Resumo de Audição**: estatísticas locais com tempo estimado ouvido, perfil de qualidade do acervo e listas de artistas, álbuns e músicas mais tocadas.
+- **Edição individual e em lote** de metadados, capas, letras e opções por faixa, com gravação direta nas tags dos arquivos.
+- **Manutenção da Biblioteca** para encontrar faixas duplicadas e limpar referências de arquivos removidos.
+- **Resumo de Audição** com estatísticas locais do acervo e das músicas mais tocadas.
 
-### Tocando Agora, Letras e Integração com o Desktop
-- **Modo Tocando Agora (janela e tela cheia)**: fundo animado extraído da paleta real da capa — incluindo paletas monocromáticas para álbuns em preto e branco —, barra superior retrátil em tela cheia, fila **A Seguir** com reordenação por arrastar e soltar e histórico recente da sessão.
-- **Letras sincronizadas (`.lrc`) e em texto**: leitura de letras embutidas ou arquivos `.lrc` na pasta, além de busca sob demanda via **LRCLIB**.
-- **Integração completa com o GNOME**: controles de mídia MPRIS2 (painel superior e tela de bloqueio), reprodução em segundo plano opcional, notificações ao trocar de faixa, abertura direta de arquivos pelo gerenciador de arquivos e arrastar e soltar na janela.
-- **Configurações pesquisáveis**: busca instantânea entre todas as opções de *Biblioteca* e *Áudio*.
+### Tocando Agora e Desktop
+- **Modo Tocando Agora** em janela ou tela cheia, com fundo dinâmico baseado na capa do álbum, fila *A Seguir* reordenável e histórico recente.
+- **Letras sincronizadas (`.lrc`) e em texto**, com busca via LRCLIB.
+- **Integração com o GNOME**: tema claro/escuro, cor de destaque do sistema, MPRIS2, notificações, abrir arquivos pelo gerenciador de arquivos e arrastar e soltar na janela.
 
 ---
 
@@ -64,9 +62,9 @@ O **Rondino** é um reprodutor e gerenciador de biblioteca musical local projeta
 | :---: | :---: |
 | ![Detalhe do Álbum](docs/screenshots/03-album-detail.png) | ![Artistas](docs/screenshots/08-artists.png) |
 
-| Configurações (Biblioteca) | Configurações (Áudio e Equalizador) |
+| Configurações | Áudio e Equalizador |
 | :---: | :---: |
-| ![Configurações de Biblioteca](docs/screenshots/04-preferences.png) | ![Configurações de Áudio](docs/screenshots/05-audio-eq.png) |
+| ![Configurações](docs/screenshots/04-preferences.png) | ![Áudio e Equalizador](docs/screenshots/05-audio-eq.png) |
 
 | Playlists Inteligentes | Resumo de Audição |
 | :---: | :---: |
@@ -76,25 +74,25 @@ O **Rondino** é um reprodutor e gerenciador de biblioteca musical local projeta
 
 ## Instalação
 
-Baixe o pacote correspondente à sua distribuição na página de [Releases](https://github.com/teteonauta/Rondino/releases):
+Baixe o instalador na página de [Releases](https://github.com/teteonauta/Rondino/releases):
 
-### Flatpak (qualquer distribuição Linux)
+### Flatpak
 ```bash
 flatpak install rondino-1.0.0-beta.1-x86_64.flatpak
 flatpak run io.github.teteonauta.Rondino
 ```
 
-### Fedora / distribuições RPM
+### Fedora / RPM
 ```bash
 sudo dnf install ./rondino-1.0.0~beta1-1.noarch.rpm
 ```
 
-### Ubuntu / Debian / distribuições DEB
+### Ubuntu / Debian / DEB
 ```bash
 sudo apt install ./rondino_1.0.0~beta1-1_all.deb
 ```
 
-### Executar a partir do código-fonte
+### Código-fonte
 
 No Fedora:
 ```bash
@@ -118,37 +116,35 @@ Execute localmente com:
 
 ## Atalhos de Teclado
 
-Pressione `Ctrl + ?` dentro do aplicativo para abrir a janela nativa de atalhos.
+Pressione `Ctrl + ?` no aplicativo para ver todos os atalhos.
 
 | Atalho | Ação |
 | :--- | :--- |
 | `Espaço` | Reproduzir / Pausar |
 | `Ctrl + →` / `Ctrl + ←` | Próxima faixa / Faixa anterior |
-| `F11` | Entrar / sair da Tela Cheia em *Tocando Agora* |
-| `Ctrl + F` | Buscar na biblioteca (ou nas Configurações) |
-| `Ctrl + L` | Abrir / fechar Letras |
-| `Ctrl + U` | Abrir / fechar fila *A Seguir* |
+| `F11` | Tela cheia em *Tocando Agora* |
+| `Ctrl + F` | Buscar |
+| `Ctrl + L` | Letras |
+| `Ctrl + U` | Fila *A Seguir* |
 | `Ctrl + N` | Nova playlist |
 | `Ctrl + ,` | Configurações |
 | `Ctrl + ?` | Atalhos de teclado |
 | `F5` / `Ctrl + R` | Atualizar biblioteca |
-| `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Ajustar tamanho das capas |
+| `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Tamanho das capas |
 | `Ctrl + W` / `Ctrl + Q` | Fechar janela / Sair |
 
 ---
 
-## Desenvolvimento e Testes
-
-A suíte automatizada cobre motor de áudio, leitura de classificação de conteúdo, playlists inteligentes, escrita de tags, importação/exportação M3U, edição em lote e teste de estresse com bibliotecas de 20.000 faixas:
+## Testes e Empacotamento (branch `rondino-testing`)
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-Os scripts e manifestos de empacotamento (`.rpm`, `.deb` e `.flatpak`) estão organizados em [`packaging/`](packaging/).
+Os scripts de empacotamento (`.rpm`, `.deb` e `.flatpak`) estão em [`packaging/`](packaging/).
 
 ---
 
 ## Licença
 
-Distribuído sob a licença **GNU General Public License v3.0 ou posterior (GPL-3.0-or-later)**. Veja o arquivo [LICENSE](LICENSE) para mais detalhes.
+Distribuído sob a licença **GNU General Public License v3.0 ou posterior (GPL-3.0-or-later)**. Veja [LICENSE](LICENSE).
