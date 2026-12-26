@@ -135,16 +135,6 @@ Pressione `Ctrl + ?` no aplicativo para ver todos os atalhos.
 
 ---
 
-## Testes e Empacotamento (branch `rondino-testing`)
-
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-Os scripts de empacotamento (`.rpm`, `.deb` e `.flatpak`) estão em [`packaging/`](packaging/).
-
----
-
 ## Licença
 
 Distribuído sob a licença **GNU General Public License v3.0 ou posterior (GPL-3.0-or-later)**. Veja [LICENSE](LICENSE).
