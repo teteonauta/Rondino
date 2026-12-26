@@ -241,5 +241,41 @@ class TestRepeatOneBehavior(unittest.TestCase):
             player.shutdown()
 
 
+class TestGrayscalePaletteExtraction(unittest.TestCase):
+    def test_grayscale_cover_extracts_monochrome_palette(self) -> None:
+        import colorsys
+        from PIL import Image
+        from rondino.cover_generator import (
+            extract_palette_from_covers,
+            normalize_surface_palette,
+            tune_surface_color,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bw_path = Path(tmp) / "bw_cover.png"
+            img = Image.new("RGB", (64, 64))
+            px = img.load()
+            for y in range(64):
+                for x in range(64):
+                    g = 35 if x < 20 else (128 if x < 44 else 210)
+                    px[x, y] = (g, g, g)
+            img.save(bw_path)
+
+            pal = extract_palette_from_covers((str(bw_path),))
+            self.assertIsNotNone(pal)
+            assert pal is not None
+            self.assertEqual(len(pal), 4)
+
+            norm = normalize_surface_palette(pal)
+            self.assertEqual(len(norm), 4)
+            # Every extracted & tuned color must remain neutral grayscale (not generic blue accent!)
+            for c in norm:
+                _h, s, _v = colorsys.rgb_to_hsv(*c)
+                self.assertLess(s, 0.10)
+                tuned_dark = tune_surface_color(c, is_dark=True)
+                _hd, sd, _vd = colorsys.rgb_to_hsv(*tuned_dark)
+                self.assertLess(sd, 0.11)
+
+
 if __name__ == "__main__":
     unittest.main()

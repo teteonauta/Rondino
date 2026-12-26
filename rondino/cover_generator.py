@@ -170,12 +170,22 @@ def normalize_surface_palette(palette: list[RGB] | None) -> list[RGB]:
         hsvs = [colorsys.rgb_to_hsv(*c) for c in out]
         avg_sat = sum(s for _h, s, _v in hsvs) / 4.0
         if avg_sat < 0.14:
-            acc_h, _as, _av = colorsys.rgb_to_hsv(*get_system_accent_rgb())
+            # Preserve true monochrome / grayscale / silver tones extracted from B&W covers
+            # instead of falling back to the generic system accent color!
+            weighted_h = sum(h * s for h, s, _v in hsvs)
+            total_s = sum(s for _h, s, _v in hsvs)
+            base_h = (weighted_h / total_s) if total_s > 0.005 else 0.0
+            tint_s = min(0.07, avg_sat)
+            lums = sorted(v for _h, _s, v in hsvs)
+            v0 = min(0.24, max(0.10, lums[0] * 0.72))
+            v1 = min(0.56, max(0.32, lums[1] * 0.95 + 0.08))
+            v2 = min(0.68, max(0.42, lums[2] * 0.95 + 0.10))
+            v3 = min(0.78, max(0.50, lums[3] * 0.95 + 0.10))
             return [
-                colorsys.hsv_to_rgb(acc_h, 0.16, 0.24),
-                colorsys.hsv_to_rgb((acc_h + 0.04) % 1.0, 0.28, 0.56),
-                colorsys.hsv_to_rgb((acc_h - 0.06) % 1.0, 0.24, 0.48),
-                colorsys.hsv_to_rgb((acc_h + 0.12) % 1.0, 0.22, 0.42),
+                colorsys.hsv_to_rgb(base_h, tint_s * 0.7, v0),
+                colorsys.hsv_to_rgb(base_h, tint_s, v1),
+                colorsys.hsv_to_rgb(base_h, tint_s * 0.85, v2),
+                colorsys.hsv_to_rgb(base_h, tint_s * 0.65, v3),
             ]
 
         h0, s0, v0 = hsvs[0]
@@ -214,11 +224,11 @@ def tune_surface_color(
     """Apply Rondino's unified HSV vibrancy/contrast tuning for Dark & Light GNOME themes."""
     h, s, v = colorsys.rgb_to_hsv(*rgb)
     if is_dark:
-        if s >= 0.08:
+        if s >= 0.11:
             s = min(0.94, max(0.46, s * 1.55 * sat_mult))
         v = min(val_cap, max(val_floor, v * 0.82))
     else:
-        if s >= 0.08:
+        if s >= 0.11:
             s = min(0.72, max(0.30, s * 1.15 * sat_mult))
         v = min(0.96, max(0.80, 0.84 + v * 0.12))
     return colorsys.hsv_to_rgb(h, s, v)
@@ -325,6 +335,9 @@ def _extract_palette_cached(keyed_paths: tuple[tuple[str, int], ...]) -> tuple[R
     """Cached immutable dominant palette extractor keyed by (path, mtime_ns)."""
     cover_paths = tuple(p for p, _mt in keyed_paths)
     scored: list[tuple[float, RGB]] = []
+    neutral_scored: list[tuple[float, RGB]] = []
+    chromatic_weight_total = 0.0
+    total_images = 0
     seen_files: set[str] = set()
 
     for path_str in cover_paths:
@@ -341,6 +354,7 @@ def _extract_palette_cached(keyed_paths: tuple[tuple[str, int], ...]) -> tuple[R
                 raw_palette = quantized.getpalette() or []
                 counts = quantized.getcolors() or []
                 total_px = max(1, sum(c for c, _ in counts))
+                total_images += 1
 
                 for count, idx in counts:
                     base = idx * 3
@@ -350,12 +364,18 @@ def _extract_palette_cached(keyed_paths: tuple[tuple[str, int], ...]) -> tuple[R
                     g = raw_palette[base + 1] / 255.0
                     b = raw_palette[base + 2] / 255.0
                     h, s, v = colorsys.rgb_to_hsv(r, g, b)
+                    weight = count / total_px
+
+                    # Collect neutral grayscale / silver / charcoal tones for B&W album covers
+                    if 0.05 <= v <= 0.94:
+                        neutral_val_score = 1.0 - abs(v - 0.50) * 0.70
+                        neutral_scored.append(((weight ** 0.55) * max(0.30, neutral_val_score), (r, g, b)))
 
                     # Reject pure black, overly dark muddy shades, dead grays, and washed-out whites
                     if v < 0.14 or (v > 0.94 and s < 0.14) or s < 0.14:
                         continue
 
-                    weight = count / total_px
+                    chromatic_weight_total += weight
                     # Favor vivid saturation and mid-bright studio vibrancy
                     sat_score = 0.35 + (s ** 1.35) * 1.8
                     val_score = 1.0 - abs(v - 0.62) * 0.85
@@ -365,8 +385,36 @@ def _extract_palette_cached(keyed_paths: tuple[tuple[str, int], ...]) -> tuple[R
             logger.debug("Falha ao extrair paleta de %s: %s", p, exc)
             continue
 
-    if not scored:
-        return None
+    avg_chromatic_share = chromatic_weight_total / max(1, total_images)
+    if not scored or avg_chromatic_share < 0.035:
+        # Monochrome / grayscale / B&W cover: extract authentic charcoal-to-silver tones
+        if not neutral_scored:
+            return None
+        neutral_scored.sort(key=lambda item: item[0], reverse=True)
+        mono_chosen: list[RGB] = []
+        for _sc, rgb in neutral_scored:
+            if all(abs(relative_luminance(rgb) - relative_luminance(prev)) >= 0.08 for prev in mono_chosen):
+                h, s, v = colorsys.rgb_to_hsv(*rgb)
+                mono_chosen.append(colorsys.hsv_to_rgb(h, min(s, 0.07), v))
+                if len(mono_chosen) == 4:
+                    break
+        if not mono_chosen:
+            mono_chosen.append(neutral_scored[0][1])
+        # Anchor subtle tonal steps around the cover's dominant gray
+        h0, s0, v0 = colorsys.rgb_to_hsv(*mono_chosen[0])
+        tint_s = min(s0, 0.06)
+        fallback_vals = (
+            max(0.14, min(0.24, v0 * 0.45)),
+            max(0.32, min(0.54, v0 * 0.88 + 0.06)),
+            max(0.46, min(0.68, v0 * 1.05 + 0.12)),
+            max(0.58, min(0.80, v0 * 1.18 + 0.18)),
+        )
+        idx_fb = 0
+        while len(mono_chosen) < 4:
+            mono_chosen.append(colorsys.hsv_to_rgb(h0, tint_s, fallback_vals[idx_fb % 4]))
+            idx_fb += 1
+        mono_chosen.sort(key=relative_luminance)
+        return tuple(mono_chosen[:4])
 
     scored.sort(key=lambda item: item[0], reverse=True)
 
