@@ -87,6 +87,35 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                 finally:
                     lib.shutdown()
 
+    def test_retrospectiva_personalized_mixes_generation(self) -> None:
+        from rondino.widgets.retrospectiva_view import build_personalized_mixes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
+                lib = LibraryManager(
+                    music_dirs=[Path(tmp) / "empty"],
+                    auto_sync_on_startup=False,
+                )
+                try:
+                    lib.tracks = [
+                        Track("1", "Hit 1", "Art A", "Alb 1", "a1", 200, genre="Pop", play_count=10, rating=5, is_favorite=True, is_lossless=True, bit_depth=24, sample_rate=96000),
+                        Track("2", "Hit 2", "Art B", "Alb 2", "a2", 210, genre="Pop", play_count=6, rating=4),
+                        Track("3", "Hit 3", "Art C", "Alb 3", "a3", 190, genre="Pop", play_count=3),
+                        Track("4", "Quiet 1", "Art D", "Alb 4", "a4", 220, genre="Rock", play_count=0),
+                    ]
+                    lib.albums = group_tracks_into_albums(lib.tracks)
+                    lib._rebuild_lookups()
+
+                    mixes = build_personalized_mixes(lib)
+                    titles = [m.title for m in mixes]
+                    self.assertIn("Em Alta", titles)
+                    self.assertIn("Essenciais", titles)
+                    self.assertIn("Para Reouvir", titles)
+                    self.assertIn("Mix Pop", titles)
+                    self.assertIn("Som Puro", titles)
+                finally:
+                    lib.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

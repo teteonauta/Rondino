@@ -953,6 +953,165 @@ button.home-compact-more-btn:focus {
 }
 
 /* ==========================================================================
+ * Retrospectiva View (Editorial GNOME HIG Insights, Podium & Custom Mixes)
+ * ========================================================================== */
+
+.retro-root {
+    padding: 18px 0 116px 0;
+}
+
+.retro-hero-header {
+    padding: 0 22px;
+}
+
+.retro-kpi-grid {
+    padding: 0 22px;
+}
+
+.retro-kpi-card {
+    padding: 14px 16px;
+    border-radius: 14px;
+}
+
+.retro-kpi-eyebrow {
+    font-size: 0.72em;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    opacity: 0.62;
+}
+
+.retro-mix-eyebrow {
+    font-size: 0.68em;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    opacity: 0.56;
+}
+
+.retro-mix-title {
+    font-size: 0.98em;
+    font-weight: 700;
+}
+
+.retro-artist-card {
+    padding: 12px 12px 14px 12px;
+    border-radius: 16px;
+    transition: background-color 140ms ease;
+}
+
+.retro-artist-card:hover {
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+.retro-artist-card.is-top-rank {
+    border: 1px solid alpha(@accent_bg_color, 0.42);
+}
+
+.retro-rank-pill {
+    font-size: 0.75em;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.10);
+    color: @window_fg_color;
+}
+
+.retro-rank-pill.gold,
+.retro-rank-overlay.gold {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
+
+.retro-rank-overlay {
+    font-size: 0.76em;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: alpha(black, 0.68);
+    color: #ffffff;
+}
+
+button.retro-artist-play-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    opacity: 0.0;
+    transition: opacity 120ms ease;
+}
+
+.retro-artist-card:hover button.retro-artist-play-btn,
+button.retro-artist-play-btn:focus-visible {
+    opacity: 1.0;
+}
+
+.retro-section-pad {
+    padding: 0 22px;
+}
+
+.retro-chart-card {
+    border-radius: 14px;
+    padding: 4px 6px;
+}
+
+.retro-track-row {
+    padding: 8px 10px;
+    border-radius: 10px;
+    transition: background-color 120ms ease;
+}
+
+.retro-track-row:hover {
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+.retro-track-rank {
+    font-size: 0.96em;
+    font-weight: 800;
+    opacity: 0.64;
+}
+
+.retro-track-rank.gold {
+    opacity: 1.0;
+    color: @accent_color;
+}
+
+progressbar.retro-stat-bar trough,
+progressbar.retro-stat-bar progress {
+    min-height: 6px;
+    border-radius: 999px;
+}
+
+progressbar.retro-stat-bar trough {
+    background-color: alpha(@window_fg_color, 0.10);
+}
+
+progressbar.retro-stat-bar progress {
+    background-color: alpha(@window_fg_color, 0.62);
+}
+
+.retro-genres-card {
+    border-radius: 14px;
+    padding: 12px 14px;
+}
+
+button.retro-genre-row {
+    padding: 6px 8px;
+    border-radius: 10px;
+}
+
+progressbar.retro-genre-bar trough,
+progressbar.retro-genre-bar progress {
+    min-height: 7px;
+    border-radius: 999px;
+}
+
+progressbar.retro-genre-bar trough {
+    background-color: alpha(@window_fg_color, 0.10);
+}
+
+progressbar.retro-genre-bar progress {
+    background-color: @accent_bg_color;
+}
+
+/* ==========================================================================
  * Audio Preferences: 10-Band Equalizer & Crossfade Controls
  * ========================================================================== */
 

@@ -54,6 +54,7 @@ GENRES_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "t
 COMPOSERS_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "tracks-desc")
 STARTUP_VIEW_OPTIONS: tuple[tuple[str, str], ...] = (
     ("home", "Início"),
+    ("retrospectiva", "Retrospectiva"),
     ("recent", "Adicionadas Recentemente"),
     ("albums", "Álbuns"),
     ("songs", "Músicas"),

@@ -351,8 +351,9 @@ class RondinoSidebar(Adw.Bin):
         right_click.connect("pressed", self._on_right_click)
         self._listbox.add_controller(right_click)
 
-        # --- Top primary tab: Início ---
+        # --- Top primary tabs: Início & Retrospectiva ---
         self._add_nav_row("home", "Início", "go-home-symbolic")
+        self._add_nav_row("retrospectiva", "Retrospectiva", "rondino-retrospectiva-symbolic")
 
         # --- Section: Biblioteca (reorderable via drag-and-drop, hideable) ---
         self._lib_header_row = self._add_section_header("Biblioteca")
