@@ -71,6 +71,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             default_width=1140,
             default_height=740,
         )
+        self.set_icon_name(APP_ID)
         self.set_size_request(540, 460)
 
         self._prefs = PreferencesStore()
