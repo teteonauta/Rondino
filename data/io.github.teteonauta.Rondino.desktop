@@ -1,13 +1,16 @@
 [Desktop Entry]
 Name=Rondino
-GenericName=Player de Música
-Comment=Player de música local para GNOME
-Exec=/home/matheus/Projetos/Rondino/run.sh
+GenericName=Music Player
+GenericName[pt_BR]=Player de Música
+Comment=Local music player for GNOME with smart playlists, equalizer, and synchronized lyrics
+Comment[pt_BR]=Player de música local para GNOME com playlists inteligentes, equalizador e letras sincronizadas
+Exec=rondino %U
 Icon=io.github.teteonauta.Rondino
 Terminal=false
 Type=Application
-Categories=AudioVideo;Audio;Player;GTK;
-Keywords=Music;Audio;Player;Songs;Albums;Playlists;Rondino;
+Categories=AudioVideo;Audio;Player;GTK;GNOME;
+MimeType=audio/mpeg;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;audio/wav;audio/x-wav;audio/x-mpegurl;audio/mpegurl;application/vnd.apple.mpegurl;
+Keywords=Music;Audio;Player;Songs;Albums;Playlists;Lossless;FLAC;Rondino;
 StartupNotify=true
 StartupWMClass=io.github.teteonauta.Rondino
 DBusActivatable=false

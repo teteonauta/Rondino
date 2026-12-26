@@ -565,6 +565,17 @@ class PlaylistDetailView(Gtk.Box):
         self._edit_btn.connect("clicked", self._on_edit_clicked)
         actions_row.append(self._edit_btn)
 
+        self._export_btn = Gtk.Button(
+            icon_name="document-save-symbolic",
+            tooltip_text="Exportar playlist (.m3u8)",
+            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.CENTER,
+        )
+        self._export_btn.add_css_class("circular")
+        self._export_btn.add_css_class("banner-circle-btn")
+        self._export_btn.connect("clicked", self._on_export_m3u)
+        actions_row.append(self._export_btn)
+
         meta_col.set_start_widget(text_top)
         meta_col.set_end_widget(actions_row)
         banner.append(meta_col)
@@ -722,6 +733,44 @@ class PlaylistDetailView(Gtk.Box):
     def _on_edit_clicked(self, _btn: Gtk.Button) -> None:
         if self._playlist is not None and not self._playlist.is_favorites:
             self._on_edit_playlist(self._playlist)
+
+    def _on_export_m3u(self, _btn: Gtk.Button) -> None:
+        if self._playlist is None or not self._playlist.tracks:
+            return
+        from pathlib import Path
+        from rondino.m3u import export_m3u8
+
+        parent = self.get_root()
+        if not isinstance(parent, Gtk.Window):
+            return
+        safe_name = "".join(
+            c for c in self._playlist.name if c.isalnum() or c in (" ", "-", "_")
+        ).strip() or "playlist"
+        dlg = Gtk.FileDialog(
+            title="Exportar Playlist (.m3u8)",
+            initial_name=f"{safe_name}.m3u8",
+        )
+        pl = self._playlist
+
+        def _done(source: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                gfile = source.save_finish(res)
+            except Exception:
+                return
+            if gfile is None:
+                return
+            path_str = gfile.get_path()
+            if not path_str:
+                return
+            try:
+                count = export_m3u8(pl, Path(path_str))
+                if hasattr(parent, "show_toast"):
+                    parent.show_toast(f'Playlist exportada ({count} faixas)')
+            except Exception:
+                if hasattr(parent, "show_toast"):
+                    parent.show_toast("Não foi possível exportar a playlist")
+
+        dlg.save(parent, None, _done)
 
     def _on_delete_clicked(self, _btn: Gtk.Button) -> None:
         if self._playlist is not None and not self._playlist.is_favorites:

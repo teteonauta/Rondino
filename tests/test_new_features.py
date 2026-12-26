@@ -1,0 +1,71 @@
+"""Tests for M3U import/export, batch metadata updates, and external audio file loading."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from rondino.library import LibraryManager
+from rondino.m3u import export_m3u8, parse_m3u_file
+from rondino.models import Playlist, Track
+from rondino.scanner import group_tracks_into_albums
+
+
+class TestM3UAndBatchEditing(unittest.TestCase):
+    def test_m3u8_export_and_parse_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            f1 = root / "song1.flac"
+            f2 = root / "sub" / "song2.mp3"
+            f2.parent.mkdir(parents=True)
+            f1.write_bytes(b"fake")
+            f2.write_bytes(b"fake")
+
+            t1 = Track("1", "Track One", "Artist A", "Alb", "a1", 215, uri=f1.as_uri())
+            t2 = Track("2", "Track Two", "Artist B", "Alb", "a1", 180, uri=f2.as_uri())
+            pl = Playlist(playlist_id="pl-1", name="Treino Hi-Res", tracks=[t1, t2])
+
+            out_m3u = root / "treino.m3u8"
+            exported = export_m3u8(pl, out_m3u)
+            self.assertEqual(exported, 2)
+
+            parsed_name, parsed_paths = parse_m3u_file(out_m3u)
+            self.assertEqual(parsed_name, "Treino Hi-Res")
+            self.assertEqual([p.resolve() for p in parsed_paths], [f1.resolve(), f2.resolve()])
+
+    def test_batch_metadata_edit_updates_multiple_tracks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
+                lib = LibraryManager(
+                    music_dirs=[Path(tmp) / "empty"],
+                    auto_sync_on_startup=False,
+                )
+                try:
+                    t1 = Track("1", "Song 1", "Art", "Old Album", "alb-1", 200, genre="Pop", year=2020, uri="file:///tmp/b1.mp3")
+                    t2 = Track("2", "Song 2", "Art", "Old Album", "alb-1", 210, genre="Pop", year=2020, uri="file:///tmp/b2.mp3")
+                    lib.tracks = [t1, t2]
+                    lib.albums = group_tracks_into_albums(lib.tracks)
+                    lib._rebuild_lookups()
+
+                    count = lib.update_tracks_metadata_batch(
+                        [t1, t2],
+                        genre="Indie Rock",
+                        composer="Compositor Teste",
+                        year=2024,
+                        content_rating="explicit",
+                        write_to_file=False,
+                    )
+                    self.assertEqual(count, 2)
+                    self.assertEqual(t1.genre, "Indie Rock")
+                    self.assertEqual(t2.genre, "Indie Rock")
+                    self.assertEqual(t1.composer, "Compositor Teste")
+                    self.assertEqual(t2.year, 2024)
+                    self.assertEqual(t1.content_rating, "explicit")
+                finally:
+                    lib.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

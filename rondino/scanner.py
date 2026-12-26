@@ -737,6 +737,42 @@ def _discover_single_file(
     return track, entry
 
 
+def discover_audio_file(audio_path: Path) -> Track | None:
+    """Discover a single external audio file (used for Open-With, drag-and-drop, and M3U)."""
+    try:
+        resolved = audio_path.resolve()
+        if not resolved.is_file():
+            return None
+        if resolved.suffix.lower() not in AUDIO_EXTENSIONS:
+            return None
+        st = resolved.stat()
+    except OSError:
+        return None
+
+    parent = resolved.parent
+    dir_entries: dict[str, Path] = {}
+    try:
+        for entry in parent.iterdir():
+            if entry.is_file():
+                dir_entries[entry.name.lower()] = entry
+    except OSError:
+        pass
+    folder_cover = _find_folder_cover(dir_entries)
+    cache_dir = _get_cover_cache_dir()
+    sidecar_sig = _sidecar_signature(resolved, dir_entries)
+    res = _discover_single_file(
+        resolved,
+        parent,
+        dir_entries,
+        folder_cover,
+        cache_dir,
+        st.st_mtime_ns,
+        st.st_size,
+        sidecar_sig,
+    )
+    return res[0] if res is not None else None
+
+
 def scan_music_directory(music_dir: Path | None = None) -> ScanResult:
     """Scan a single Music directory and build Track & Album models."""
     root = music_dir if music_dir is not None else get_music_directory()

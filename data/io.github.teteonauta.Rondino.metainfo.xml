@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.teteonauta.Rondino</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Rondino</name>
+  <summary>Local music player for GNOME</summary>
+  <summary xml:lang="pt-BR">Player de música local para GNOME</summary>
+
+  <description>
+    <p>
+      Rondino is a native local music player built for the GNOME desktop with GTK 4,
+      Libadwaita, and GStreamer. It combines comprehensive library management with a clean,
+      adaptive interface designed to handle both small and large personal collections.
+    </p>
+    <ul>
+      <li>Gapless playback, smooth equal-power crossfade, ReplayGain volume normalization, 10-band live equalizer, and sleep timer</li>
+      <li>Rich library organization with Albums, Artists, Genres, Composers, Playlist Folders, 1–5 star ratings, play/skip counters, and per-track playback options</li>
+      <li>Smart Playlists with live rule evaluation including audio quality (Lossless / Hi-Res), codec, ratings, genres, and dates</li>
+      <li>Windowed and fullscreen Now Playing view with dynamic color palettes, synchronized LRC lyrics, on-demand LRCLIB lookup, and Up Next queue management</li>
+      <li>Batch metadata editing, real audio file tag writing, M3U/M3U8 import and export, and library maintenance tools for duplicates and missing files</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.teteonauta.Rondino.desktop</launchable>
+  <url type="homepage">https://github.com/teteonauta/Rondino</url>
+  <url type="bugtracker">https://github.com/teteonauta/Rondino/issues</url>
+  <url type="vcs-browser">https://github.com/teteonauta/Rondino</url>
+
+  <developer id="io.github.teteonauta">
+    <name>Matheus</name>
+  </developer>
+
+  <provides>
+    <binary>rondino</binary>
+  </provides>
+
+  <content_rating type="oars-1.1" />
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Home dashboard with editorial picks, recently played, and top tracks</caption>
+      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/01-home.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Now Playing view with synchronized lyrics and dynamic album backdrop</caption>
+      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/02-now-playing.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Album detail view with audio quality badges and multi-disc support</caption>
+      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/03-album-detail.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Preferences dialog with searchable audio and library settings</caption>
+      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/04-preferences.png</image>
+    </screenshot>
+  </screenshots>
+
+  <releases>
+    <release version="1.0.0~beta1" date="2026-12-26" type="development">
+      <description>
+        <p>First public beta release of Rondino 1.0:</p>
+        <ul>
+          <li>Dual-deck GStreamer audio engine with gapless playback, crossfade, ReplayGain, 10-band equalizer, and sleep timer</li>
+          <li>Full library organization with Smart Playlists, Playlist Folders, Composers, batch metadata editing, tag writing, and maintenance tools</li>
+          <li>Redesigned Home dashboard and responsive Now Playing view with fullscreen auto-hiding header and monochrome cover palette support</li>
+          <li>M3U/M3U8 import and export, on-demand LRCLIB lyrics lookup, listening statistics, native keyboard shortcuts dialog, and desktop file open/drag-and-drop support</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

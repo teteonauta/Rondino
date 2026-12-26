@@ -19,7 +19,24 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk
 from rondino import APP_ID, APP_NAME, VERSION
 from rondino.window import RondinoWindow
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+def _resolve_data_dir() -> Path:
+    """Locate Rondino's shared data directory (style.css, icons) across dev, RPM, DEB, and Flatpak."""
+    env_dir = os.environ.get("RONDINO_DATA_DIR", "").strip()
+    candidates = [
+        Path(env_dir) if env_dir else None,
+        Path(__file__).resolve().parent.parent / "data",
+        Path("/app/share/rondino"),
+        Path("/usr/share/rondino"),
+        Path("/usr/local/share/rondino"),
+    ]
+    for cand in candidates:
+        if cand is not None and (cand / "style.css").is_file():
+            return cand
+    return Path(__file__).resolve().parent.parent / "data"
+
+
+DATA_DIR = _resolve_data_dir()
 
 
 class RondinoApplication(Adw.Application):
@@ -28,7 +45,7 @@ class RondinoApplication(Adw.Application):
     def __init__(self) -> None:
         super().__init__(
             application_id=APP_ID,
-            flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
+            flags=Gio.ApplicationFlags.HANDLES_OPEN,
         )
         GLib.set_application_name(APP_NAME)
         GLib.set_prgname(APP_ID)
@@ -59,6 +76,14 @@ class RondinoApplication(Adw.Application):
             self._window = RondinoWindow(application=self)
         self._window.restore_from_background()
 
+    def do_open(self, files: list[Gio.File], _n_files: int, _hint: str) -> None:
+        if self._window is None:
+            self._window = RondinoWindow(application=self)
+        self._window.restore_from_background()
+        paths = [Path(f.get_path()) for f in files if f is not None and f.get_path()]
+        if paths:
+            self._window.open_external_paths(paths)
+
     def quit_app(self) -> None:
         if self._window is not None:
             self._window.prepare_for_quit()
@@ -76,9 +101,9 @@ class RondinoApplication(Adw.Application):
         if display is None:
             return
         icon_theme = Gtk.IconTheme.get_for_display(display)
-        icons_dir = DATA_DIR / "icons"
-        if icons_dir.is_dir():
-            icon_theme.add_search_path(str(icons_dir))
+        for icons_dir in (DATA_DIR / "icons", DATA_DIR.parent / "icons"):
+            if icons_dir.is_dir():
+                icon_theme.add_search_path(str(icons_dir))
         Gtk.Window.set_default_icon_name(APP_ID)
 
     def _load_css(self) -> None:
@@ -105,14 +130,25 @@ class RondinoApplication(Adw.Application):
         about_action.connect("activate", self._on_about)
         self.add_action(about_action)
 
+        shortcuts_action = Gio.SimpleAction.new("shortcuts", None)
+        shortcuts_action.connect("activate", self._on_shortcuts)
+        self.add_action(shortcuts_action)
+        self.set_accels_for_action("app.shortcuts", ["<Primary>question", "<Primary>F1"])
+
+    def _on_shortcuts(self, *_args: object) -> None:
+        from rondino.widgets.shortcuts_dialog import present_shortcuts_dialog
+
+        present_shortcuts_dialog(self._window)
+
     def _on_about(self, *_args: object) -> None:
         about = Adw.AboutDialog(
             application_name=APP_NAME,
             application_icon=APP_ID,
             version=VERSION,
-            developer_name="teteonauta",
-            comments="Player de música local para GNOME, inspirado no Apple Music com o design do GNOME.",
+            developer_name="Matheus (teteonauta)",
+            comments="Player de música local para GNOME com organização avançada de biblioteca, playlists inteligentes, equalizador e letras sincronizadas.",
             license_type=Gtk.License.GPL_3_0,
             website="https://github.com/teteonauta/Rondino",
+            issue_url="https://github.com/teteonauta/Rondino/issues",
         )
         about.present(self._window)

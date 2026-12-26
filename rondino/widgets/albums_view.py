@@ -579,6 +579,17 @@ class AlbumsView(Adw.Bin):
         self._detail_add_btn.set_create_popup_func(self._on_build_add_album_menu)
         actions_row.append(self._detail_add_btn)
 
+        edit_alb_btn = Gtk.Button(
+            icon_name="document-edit-symbolic",
+            tooltip_text="Editar álbum em lote",
+            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.CENTER,
+        )
+        edit_alb_btn.add_css_class("circular")
+        edit_alb_btn.add_css_class("banner-circle-btn")
+        edit_alb_btn.connect("clicked", self._on_edit_selected_album)
+        actions_row.append(edit_alb_btn)
+
         meta_col.set_start_widget(text_top)
         meta_col.set_end_widget(actions_row)
         banner.append(meta_col)
@@ -745,6 +756,23 @@ class AlbumsView(Adw.Bin):
     def _on_shuffle_selected_album(self, _btn: Gtk.Button) -> None:
         if self._selected_album is not None and self._selected_album.tracks:
             self._player.play_shuffled(self._selected_album.tracks)
+
+    def _on_edit_selected_album(self, _btn: Gtk.Button) -> None:
+        if self._selected_album is None or not self._selected_album.tracks:
+            return
+        from rondino.widgets.batch_edit_dialog import BatchTrackEditDialog
+
+        parent = self.get_root()
+        if not isinstance(parent, Gtk.Window):
+            return
+        dlg = BatchTrackEditDialog(
+            parent=parent,
+            library=self._library,
+            tracks=self._selected_album.tracks,
+            title_hint=self._selected_album.title,
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+        )
+        dlg.present(parent)
 
     def _on_build_add_album_menu(self, menu_btn: Gtk.MenuButton) -> None:
         album = self._selected_album

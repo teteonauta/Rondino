@@ -1,0 +1,50 @@
+id: io.github.teteonauta.Rondino
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: rondino
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  - --filesystem=xdg-music:rw
+  - --own-name=org.mpris.MediaPlayer2.Rondino
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.Notifications
+
+modules:
+  - name: python3-pillow
+    buildsystem: simple
+    build-commands:
+      - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}" --prefix=${FLATPAK_DEST} "pillow" --no-build-isolation
+    sources:
+      - type: file
+        url: https://files.pythonhosted.org/packages/source/p/pillow/pillow-11.1.0.tar.gz
+        sha256: 368da70808b36d73b4b390a8ffac11069f8a5c85f29eff1f1b01bcf3ef5b2a20
+
+  - name: rondino
+    buildsystem: simple
+    build-commands:
+      - install -d /app/bin /app/share/rondino /app/share/applications /app/share/metainfo /app/share/icons/hicolor
+      - cp -a rondino /app/share/rondino/
+      - install -m 0644 data/style.css /app/share/rondino/style.css
+      - cp -a data/icons /app/share/rondino/icons
+      - cp -a data/icons/hicolor/* /app/share/icons/hicolor/
+      - rm -f /app/share/icons/hicolor/symbolic/apps/rondino-*.svg
+      - install -m 0644 data/io.github.teteonauta.Rondino.desktop /app/share/applications/io.github.teteonauta.Rondino.desktop
+      - install -m 0644 data/io.github.teteonauta.Rondino.metainfo.xml /app/share/metainfo/io.github.teteonauta.Rondino.metainfo.xml
+      - |
+        cat > /app/bin/rondino <<'EOF'
+        #!/usr/bin/env sh
+        export RONDINO_DATA_DIR="/app/share/rondino"
+        export PYTHONPATH="/app/share/rondino${PYTHONPATH:+:$PYTHONPATH}"
+        exec python3 -m rondino "$@"
+        EOF
+      - chmod 0755 /app/bin/rondino
+    sources:
+      - type: dir
+        path: ../..

@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import threading
+
 import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
 gi.require_version("GObject", "2.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gdk, Gio, GObject, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from rondino.artwork import get_playlist_cover_texture, load_square_image_texture
 from rondino.library import LibraryManager
+from rondino.lrclib import fetch_lyrics_online
 from rondino.models import Track, format_duration
 from rondino.scanner import cache_cover_file, parse_lrc_text
 from rondino.smart_playlists import parse_duration_value
@@ -387,12 +391,73 @@ class TrackInfoDialog(Adw.Dialog):
         card_frame.append(scroll)
         box.append(card_frame)
 
+        lyrics_actions = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            hexpand=True,
+        )
+
+        self._fetch_lyrics_btn = Gtk.Button(
+            tooltip_text="Buscar letra sincronizada sob demanda via LRCLIB",
+            valign=Gtk.Align.CENTER,
+        )
+        self._fetch_lyrics_btn.set_child(
+            Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar letra online")
+        )
+        self._fetch_lyrics_btn.connect("clicked", self._on_fetch_lyrics_online)
+        lyrics_actions.append(self._fetch_lyrics_btn)
+
+        self._lyrics_status_lbl = Gtk.Label(
+            label="",
+            xalign=0.0,
+            hexpand=True,
+            visible=False,
+        )
+        self._lyrics_status_lbl.add_css_class("caption")
+        self._lyrics_status_lbl.add_css_class("dim-label")
+        lyrics_actions.append(self._lyrics_status_lbl)
+
         clear_btn = Gtk.Button(label="Limpar Letra", halign=Gtk.Align.END)
         clear_btn.add_css_class("flat")
         clear_btn.connect("clicked", lambda _b: self._lyrics_buffer.set_text(""))
-        box.append(clear_btn)
+        lyrics_actions.append(clear_btn)
+        box.append(lyrics_actions)
 
         return box
+
+    def _on_fetch_lyrics_online(self, _btn: Gtk.Button) -> None:
+        self._fetch_lyrics_btn.set_sensitive(False)
+        self._lyrics_status_lbl.set_label("Buscando no LRCLIB…")
+        self._lyrics_status_lbl.set_visible(True)
+
+        query_track = Track(
+            track_id=self._track.track_id,
+            title=self._title_row.get_text().strip() or self._track.title,
+            artist=self._artist_row.get_text().strip() or self._track.artist,
+            album=self._album_row.get_text().strip() or self._track.album,
+            album_id=self._track.album_id,
+            duration=self._track.duration,
+        )
+
+        def _worker() -> None:
+            synced, plain, status = fetch_lyrics_online(query_track)
+            GLib.idle_add(self._on_lyrics_fetched, synced, plain, status)
+
+        threading.Thread(
+            target=_worker,
+            name="rondino-lrclib-fetch",
+            daemon=True,
+        ).start()
+
+    def _on_lyrics_fetched(self, synced: str, plain: str, status: str) -> bool:
+        self._fetch_lyrics_btn.set_sensitive(True)
+        self._lyrics_status_lbl.set_label(status)
+        self._lyrics_status_lbl.set_visible(True)
+        if synced:
+            self._lyrics_buffer.set_text(synced)
+        elif plain:
+            self._lyrics_buffer.set_text(plain)
+        return False
 
     def _build_options_page(self) -> Gtk.Widget:
         """Build iTunes-style per-track playback options tab."""

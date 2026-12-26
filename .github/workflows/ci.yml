@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main, rondino-testing]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 \
+            python3-gi \
+            python3-gi-cairo \
+            python3-pil \
+            gir1.2-gtk-4.0 \
+            gir1.2-adw-1 \
+            gir1.2-gstreamer-1.0 \
+            gir1.2-gst-plugins-base-1.0 \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            desktop-file-utils \
+            appstream
+
+      - name: Syntax check
+        run: python3 -m py_compile rondino/*.py rondino/widgets/*.py tests/*.py
+
+      - name: Validate desktop entry and AppStream metadata
+        run: |
+          desktop-file-validate data/io.github.teteonauta.Rondino.desktop
+          appstreamcli validate --no-net data/io.github.teteonauta.Rondino.metainfo.xml
+
+      - name: Run unit test suite
+        run: python3 -m unittest discover -s tests -v

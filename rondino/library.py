@@ -1643,3 +1643,202 @@ class LibraryManager(GObject.Object):
 
         self.clean_missing_entries([track.uri])
         return True, f'"{track.title}" movida para a Lixeira'
+
+    def update_tracks_metadata_batch(
+        self,
+        tracks: list[Track],
+        *,
+        album: object = _UNSET,
+        artist: object = _UNSET,
+        album_artist: object = _UNSET,
+        composer: object = _UNSET,
+        genre: object = _UNSET,
+        year: object = _UNSET,
+        content_rating: object = _UNSET,
+        cover_path: object = _UNSET,
+        write_to_file: bool | None = None,
+    ) -> int:
+        """Update shared metadata fields across multiple tracks in one atomic operation."""
+        live_tracks = [self._resolve_live_track(t) for t in tracks]
+        if not live_tracks:
+            return 0
+
+        should_write = (
+            self.write_tags_to_files if write_to_file is None else bool(write_to_file)
+        )
+        cached_cover = ""
+        if cover_path is not _UNSET and isinstance(cover_path, str) and cover_path:
+            cached_cover = self.add_cover_to_history(
+                live_tracks[0], cover_path, apply_to_album=False
+            )
+
+        regroup_needed = (
+            album is not _UNSET
+            or artist is not _UNSET
+            or album_artist is not _UNSET
+        )
+        tracks_meta = self._meta_store.setdefault("tracks", {})
+
+        for trk in live_tracks:
+            if album is not _UNSET and isinstance(album, str) and album.strip():
+                trk.album = album.strip()
+            if artist is not _UNSET and isinstance(artist, str) and artist.strip():
+                trk.artist = artist.strip()
+            if album_artist is not _UNSET and isinstance(album_artist, str):
+                trk.album_artist = album_artist.strip()
+            if composer is not _UNSET and isinstance(composer, str):
+                trk.composer = composer.strip()
+            if genre is not _UNSET and isinstance(genre, str):
+                trk.genre = genre.strip()
+            if year is not _UNSET and isinstance(year, int) and not isinstance(year, bool):
+                trk.year = max(0, year)
+            if content_rating is not _UNSET:
+                trk.content_rating = normalize_content_rating(content_rating)
+            if cached_cover:
+                trk.cover_path = cached_cover
+                trk.cover_id = trk.album_id or "no-cover"
+
+            if trk.uri:
+                entry = dict(tracks_meta.get(trk.uri, {}))
+                entry.update(
+                    {
+                        "title": trk.title,
+                        "artist": trk.artist,
+                        "album_artist": trk.album_artist,
+                        "album": trk.album,
+                        "composer": trk.composer,
+                        "genre": trk.genre,
+                        "year": trk.year,
+                        "track_number": trk.track_number,
+                        "disc_number": trk.disc_number,
+                        "is_compilation": trk.is_compilation,
+                        "content_rating": trk.content_rating,
+                        "cover_path": trk.cover_path,
+                    }
+                )
+                tracks_meta[trk.uri] = entry
+
+        if regroup_needed:
+            self.albums = group_tracks_into_albums(self.tracks)
+            self._rebuild_lookups()
+        else:
+            # Refresh affected Album metadata (genre, year, cover_path)
+            affected_ids = {t.album_id for t in live_tracks if t.album_id}
+            for aid in affected_ids:
+                alb = self.get_album(aid)
+                if alb is not None:
+                    if cached_cover:
+                        alb.cover_path = cached_cover
+                        alb.cover_id = alb.album_id
+                    if genre is not _UNSET and isinstance(genre, str):
+                        alb.genre = genre.strip()
+                    if year is not _UNSET and isinstance(year, int):
+                        alb.year = max(0, year)
+
+        self._save_metadata_store()
+        self.reevaluate_smart_playlists()
+
+        if should_write:
+            def _write_batch() -> None:
+                for trk in live_tracks:
+                    if not trk.uri:
+                        continue
+                    try:
+                        write_track_tags(
+                            trk.uri,
+                            title=trk.title,
+                            artist=trk.artist,
+                            album=trk.album,
+                            album_artist=trk.album_artist,
+                            composer=trk.composer,
+                            genre=trk.genre,
+                            year=trk.year,
+                            track_number=trk.track_number,
+                            disc_number=trk.disc_number,
+                            is_compilation=trk.is_compilation,
+                            content_rating=trk.content_rating,
+                            cover_path=cached_cover or None,
+                        )
+                    except Exception:
+                        pass
+
+            threading.Thread(
+                target=_write_batch,
+                name="rondino-batch-tag-writer",
+                daemon=True,
+            ).start()
+
+        if regroup_needed:
+            self.emit("library-reloaded")
+        else:
+            for trk in live_tracks:
+                self.emit("track-updated", trk)
+        return len(live_tracks)
+
+    def load_external_audio_paths(self, paths: list[Path]) -> list[Track]:
+        """Resolve local audio files or folders into playable Track objects."""
+        from rondino.scanner import AUDIO_EXTENSIONS, discover_audio_file
+
+        expanded: list[Path] = []
+        for raw in paths:
+            try:
+                p = raw.resolve()
+            except OSError:
+                continue
+            if p.is_dir():
+                for child in sorted(p.rglob("*")):
+                    if child.is_file() and child.suffix.lower() in AUDIO_EXTENSIONS:
+                        expanded.append(child)
+            elif p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS:
+                expanded.append(p)
+
+        results: list[Track] = []
+        seen_uris: set[str] = set()
+        for p in expanded:
+            uri = p.as_uri()
+            if uri in seen_uris:
+                continue
+            seen_uris.add(uri)
+            existing = self.get_track_by_uri(uri)
+            if existing is not None:
+                results.append(existing)
+                continue
+            discovered = discover_audio_file(p)
+            if discovered is not None:
+                results.append(discovered)
+        return results
+
+    def import_m3u_playlist(self, src_path: Path) -> tuple[Playlist | None, int, int]:
+        """Import an M3U/M3U8 file as a new manual playlist.
+
+        Returns `(playlist, matched_count, missing_count)`.
+        """
+        from rondino.m3u import parse_m3u_file
+
+        name, raw_paths = parse_m3u_file(src_path)
+        if not raw_paths:
+            return None, 0, 0
+
+        matched: list[Track] = []
+        missing = 0
+        seen_ids: set[str] = set()
+        for p in raw_paths:
+            if not p.is_file():
+                missing += 1
+                continue
+            loaded = self.load_external_audio_paths([p])
+            if loaded and loaded[0].track_id not in seen_ids:
+                matched.append(loaded[0])
+                seen_ids.add(loaded[0].track_id)
+            elif not loaded:
+                missing += 1
+
+        if not matched:
+            return None, 0, missing
+
+        playlist = self.create_playlist(
+            name=name,
+            description=f"Importada de {src_path.name}",
+            initial_tracks=matched,
+        )
+        return playlist, len(matched), missing

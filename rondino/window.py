@@ -278,6 +278,11 @@ class RondinoWindow(Adw.ApplicationWindow):
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
 
+        # Drag-and-drop external audio files, folders, or M3U/M3U8 playlists onto the window
+        drop_target = Gtk.DropTarget.new(Gdk.FileList.__gtype__, Gdk.DragAction.COPY)
+        drop_target.connect("drop", self._on_files_dropped)
+        self.add_controller(drop_target)
+
         self.connect("close-request", self._on_close_request)
 
         # Initial landing view (configurable in Configurações; defaults to 'recent')
@@ -381,10 +386,16 @@ class RondinoWindow(Adw.ApplicationWindow):
         actions_section.append("Nova Playlist", "win.new-playlist")
         actions_section.append("Nova Playlist Inteligente", "win.new-smart-playlist")
         actions_section.append("Nova Pasta de Playlists…", "win.new-folder")
+        actions_section.append("Importar Playlist (.m3u)…", "win.import-m3u")
         self._primary_menu.append_section(None, actions_section)
+
+        insights_section = Gio.Menu()
+        insights_section.append("Resumo de Audição", "win.replay-stats")
+        self._primary_menu.append_section(None, insights_section)
 
         app_section = Gio.Menu()
         app_section.append("Configurações", "win.preferences")
+        app_section.append("Atalhos de Teclado", "app.shortcuts")
         app_section.append("Sobre o Rondino", "app.about")
         app_section.append("Sair", "app.quit")
         self._primary_menu.append_section(None, app_section)
@@ -412,6 +423,14 @@ class RondinoWindow(Adw.ApplicationWindow):
         new_folder_action = Gio.SimpleAction.new("new-folder", None)
         new_folder_action.connect("activate", lambda *_a: self._open_create_folder_dialog())
         self.add_action(new_folder_action)
+
+        import_m3u_action = Gio.SimpleAction.new("import-m3u", None)
+        import_m3u_action.connect("activate", lambda *_a: self._open_import_m3u_dialog())
+        self.add_action(import_m3u_action)
+
+        replay_action = Gio.SimpleAction.new("replay-stats", None)
+        replay_action.connect("activate", lambda *_a: self._open_replay_dialog())
+        self.add_action(replay_action)
 
         prefs_action = Gio.SimpleAction.new("preferences", None)
         prefs_action.connect("activate", lambda *_a: self._open_preferences_dialog())
@@ -1823,6 +1842,10 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             self._open_preferences_dialog()
             return True
 
+        if ctrl and keyval in (Gdk.KEY_w, Gdk.KEY_W):
+            self.close()
+            return True
+
         if keyval == Gdk.KEY_F5 or (ctrl and keyval in (Gdk.KEY_r, Gdk.KEY_R)):
             self._on_rescan_library()
             return True
@@ -1874,6 +1897,80 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             return True
 
         return False
+
+    # ------------------------------------------------------------------
+    # External Files (Open-With, Drag & Drop), M3U Import & Replay Stats
+    # ------------------------------------------------------------------
+
+    def _on_files_dropped(self, _target: Gtk.DropTarget, value: object, _x: float, _y: float) -> bool:
+        if not isinstance(value, Gdk.FileList):
+            return False
+        files = value.get_files()
+        paths = [Path(f.get_path()) for f in files if f is not None and f.get_path()]
+        if not paths:
+            return False
+        self.open_external_paths(paths)
+        return True
+
+    def open_external_paths(self, paths: list[Path]) -> None:
+        """Open audio files, folders, or M3U/M3U8 playlists dropped or opened from the desktop."""
+        m3u_files = [p for p in paths if p.is_file() and p.suffix.lower() in (".m3u", ".m3u8")]
+        other_paths = [p for p in paths if p not in m3u_files]
+
+        for m3u_path in m3u_files:
+            pl, matched, missing = self._library.import_m3u_playlist(m3u_path)
+            if pl is not None:
+                extra = f" ({missing} não encontradas)" if missing else ""
+                self.show_toast(f'Playlist "{pl.name}" importada ({matched} faixas{extra})')
+                self._sidebar.select_item(f"playlist:{pl.playlist_id}")
+            else:
+                self.show_toast(f'Nenhuma faixa válida encontrada em "{m3u_path.name}"')
+
+        if other_paths:
+            tracks = self._library.load_external_audio_paths(other_paths)
+            if tracks:
+                self._player.set_queue(tracks, start_index=0, autoplay=True)
+                if len(tracks) == 1:
+                    self.show_toast(f'Reproduzindo "{tracks[0].title}"')
+                else:
+                    self.show_toast(f"Reproduzindo {len(tracks)} faixas")
+            elif not m3u_files:
+                self.show_toast("Nenhum arquivo de áudio compatível encontrado")
+
+    def _open_import_m3u_dialog(self) -> None:
+        dlg = Gtk.FileDialog(title="Importar Playlist (.m3u / .m3u8)")
+        filt = Gtk.FileFilter()
+        filt.set_name("Playlists M3U")
+        filt.add_pattern("*.m3u")
+        filt.add_pattern("*.m3u8")
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        store.append(filt)
+        dlg.set_filters(store)
+
+        def _done(source: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                gfile = source.open_finish(res)
+            except Exception:
+                return
+            if gfile is None:
+                return
+            path_str = gfile.get_path()
+            if path_str:
+                self.open_external_paths([Path(path_str)])
+
+        dlg.open(self, None, _done)
+
+    def _open_replay_dialog(self) -> None:
+        from rondino.widgets.replay_dialog import ReplayStatsDialog
+
+        dlg = ReplayStatsDialog(
+            parent=self,
+            library=self._library,
+            player=self._player,
+            on_navigate_album=self.navigate_to_album,
+            on_navigate_artist=self.navigate_to_artist,
+        )
+        dlg.present(self)
 
     # ------------------------------------------------------------------
     # Windowed 'Tocando Agora' View & Optional OS Fullscreen
