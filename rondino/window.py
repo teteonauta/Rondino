@@ -45,14 +45,12 @@ from rondino.widgets.playlist_dialog import PlaylistEditorDialog
 from rondino.widgets.playlists_view import PlaylistDetailView, PlaylistsOverview
 from rondino.widgets.preferences_dialog import PreferencesDialog
 from rondino.widgets.queue_view import QueuePanel
-from rondino.widgets.retrospectiva_view import RetrospectivaView
 from rondino.widgets.sidebar import RondinoSidebar
 from rondino.widgets.smart_playlist_dialog import SmartPlaylistDialog
 from rondino.widgets.songs_view import SongsTable, SongsView
 
 VIEW_TITLES: dict[str, str] = {
     "home": "Início",
-    "retrospectiva": "Retrospectiva",
     "recent": "Adicionadas Recentemente",
     "artists": "Artistas",
     "albums": "Álbuns",
@@ -636,10 +634,6 @@ class RondinoWindow(Adw.ApplicationWindow):
             library=self._library,
             player=self._player,
         )
-        self._retro_view = RetrospectivaView(
-            library=self._library,
-            player=self._player,
-        )
         self._recent_view = AlbumsView(
             albums=recent_albums,
             library=self._library,
@@ -721,6 +715,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._home_view.connect("navigate-artist", lambda _v, artist: self.navigate_to_artist(artist))
         self._home_view.connect("navigate-genre", lambda _v, genre: self.navigate_to_genre(genre))
         self._home_view.connect("navigate-view", lambda _v, vid: self.navigate_to_view(vid))
+        self._home_view.connect("detail-changed", self._on_home_detail_changed)
         self._home_view.connect("open-preferences", lambda _v: self._open_preferences_dialog())
         self._home_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
         self._home_view.connect(
@@ -733,17 +728,6 @@ class RondinoWindow(Adw.ApplicationWindow):
         )
         self._home_view.connect("edit-playlist", lambda _v, pl: self.open_edit_playlist_dialog(pl))
         self._home_view.connect("delete-playlist", lambda _v, pl: self.confirm_delete_playlist(pl))
-
-        self._retro_view.connect("navigate-album", lambda _v, aid: self.navigate_to_album(aid))
-        self._retro_view.connect("navigate-artist", lambda _v, artist: self.navigate_to_artist(artist))
-        self._retro_view.connect("navigate-genre", lambda _v, genre: self.navigate_to_genre(genre))
-        self._retro_view.connect("navigate-playlist", lambda _v, pl: self._open_playlist(pl))
-        self._retro_view.connect("detail-changed", self._on_retro_detail_changed)
-        self._retro_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
-        self._retro_view.connect(
-            "create-playlist-with-track",
-            lambda _v, trk: self._on_create_playlist_requested(initial_track=trk),
-        )
 
         self._artists_view.connect("navigate-album", lambda _v, aid: self.navigate_to_album(aid))
         self._artists_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
@@ -782,7 +766,6 @@ class RondinoWindow(Adw.ApplicationWindow):
             )
 
         stack.add_named(self._home_view, "home")
-        stack.add_named(self._retro_view, "retrospectiva")
         stack.add_named(self._recent_view, "recent")
         stack.add_named(self._artists_view, "artists")
         stack.add_named(self._albums_view, "albums")
@@ -1380,8 +1363,8 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                     self._albums_view.show_grid()
                 elif view_id == "recent":
                     self._recent_view.show_grid()
-                elif view_id == "retrospectiva":
-                    self._retro_view.show_overview()
+                elif view_id == "home":
+                    self._home_view.show_overview()
             self._content_stack.set_visible_child_name(view_id)
             self._content_title.set_title(VIEW_TITLES.get(view_id, APP_NAME))
 
@@ -1410,19 +1393,19 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         self._sync_zoom_controls()
         self._sync_album_detail_tint()
 
-    def _on_retro_detail_changed(
-        self, _view: RetrospectivaView, in_detail: bool, mix_title: str
+    def _on_home_detail_changed(
+        self, _view: HomeView, in_detail: bool, mix_title: str
     ) -> None:
-        if (self._content_stack.get_visible_child_name() or "") != "retrospectiva":
+        if (self._content_stack.get_visible_child_name() or "") != "home":
             return
-        self._content_title.set_title(mix_title if (in_detail and mix_title) else "Retrospectiva")
+        self._content_title.set_title(mix_title if (in_detail and mix_title) else "Início")
         self._sync_back_button()
 
     def _sync_back_button(self) -> None:
         current = self._content_stack.get_visible_child()
         in_album_detail = isinstance(current, AlbumsView) and current.visible_page_name == "detail"
-        in_retro_detail = isinstance(current, RetrospectivaView) and current.in_detail
-        show_back = bool(self._back_stack) or in_album_detail or in_retro_detail
+        in_home_detail = isinstance(current, HomeView) and current.in_detail
+        show_back = bool(self._back_stack) or in_album_detail or in_home_detail
         self._back_btn.set_visible(show_back)
 
         if self._back_stack:
@@ -1482,7 +1465,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         current = self._content_stack.get_visible_child()
         if isinstance(current, AlbumsView):
             current.show_grid()
-        elif isinstance(current, RetrospectivaView) and current.in_detail:
+        elif isinstance(current, HomeView) and current.in_detail:
             current.show_overview()
 
     def navigate_to_album(self, album_id: str) -> None:
@@ -1560,8 +1543,6 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
     def _apply_search_to_view(self, view_id: str | None, query: str) -> None:
         if view_id == "home":
             self._home_view.set_search_query(query)
-        elif view_id == "retrospectiva":
-            self._retro_view.set_search_query(query)
         elif view_id == "recent":
             self._recent_view.set_search_query(query)
         elif view_id == "artists":

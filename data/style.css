@@ -1087,19 +1087,28 @@ progressbar.retro-stat-bar progress {
     background-color: alpha(@window_fg_color, 0.62);
 }
 
-.retro-genres-card {
+.retro-genre-bento-card {
+    padding: 14px 16px;
     border-radius: 14px;
-    padding: 12px 14px;
+    transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-button.retro-genre-row {
-    padding: 6px 8px;
-    border-radius: 10px;
+.retro-genre-bento-card:hover {
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+.retro-genre-bento-card.is-top-rank {
+    border: 1px solid alpha(@accent_bg_color, 0.40);
+}
+
+.retro-genre-bento-title {
+    font-size: 1.12em;
+    font-weight: 700;
 }
 
 progressbar.retro-genre-bar trough,
 progressbar.retro-genre-bar progress {
-    min-height: 7px;
+    min-height: 6px;
     border-radius: 999px;
 }
 
@@ -1109,6 +1118,19 @@ progressbar.retro-genre-bar trough {
 
 progressbar.retro-genre-bar progress {
     background-color: @accent_bg_color;
+}
+
+/* Hide lyrics vertical scrollbar during programmatic auto-scroll;
+   fade in smoothly only on manual mouse wheel / scrollbar interaction */
+scrolledwindow.lyrics-scroll-auto > scrollbar.vertical,
+scrolledwindow.lyrics-scroll-auto > scrollbar.vertical slider {
+    opacity: 0;
+    transition: opacity 200ms ease;
+}
+
+.lyrics-panel scrolledwindow > scrollbar.vertical,
+.lyrics-panel scrolledwindow > scrollbar.vertical slider {
+    transition: opacity 200ms ease;
 }
 
 /* ==========================================================================

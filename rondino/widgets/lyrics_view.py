@@ -204,6 +204,9 @@ class LyricsPanel(Adw.Bin):
         self._anchor_pos: float = 0.0
         self._anchor_time_us: int = GLib.get_monotonic_time()
         self._dirty: bool = False
+        self._manual_scroll_timers: dict[Gtk.ScrolledWindow, int] = {}
+        self._scrollbar_dragging: set[Gtk.ScrolledWindow] = set()
+        self._scrollbar_hovering: set[Gtk.ScrolledWindow] = set()
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True, hexpand=True)
         self.set_child(root)
@@ -304,6 +307,7 @@ class LyricsPanel(Adw.Bin):
             vexpand=True,
             hexpand=True,
         )
+        self._setup_manual_scrollbar(self._synced_scroll)
         self._synced_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=12,
@@ -322,6 +326,7 @@ class LyricsPanel(Adw.Bin):
             vexpand=True,
             hexpand=True,
         )
+        self._setup_manual_scrollbar(self._plain_scroll)
         self._plain_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=14,
@@ -403,6 +408,119 @@ class LyricsPanel(Adw.Bin):
         if self._current_track is not None and self._current_track.track_id == track.track_id:
             self._on_track_changed(self._player, track)
 
+    # ------------------------------------------------------------------
+    # Manual-only scrollbar visibility (hidden on programmatic auto-scroll)
+    # ------------------------------------------------------------------
+
+    def _setup_manual_scrollbar(self, scroll: Gtk.ScrolledWindow) -> None:
+        """Keep the vertical scrollbar hidden on auto-scroll; reveal only on user mouse input."""
+        scroll.add_css_class("lyrics-scroll-auto")
+
+        scroll_ctrl = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+        scroll_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        scroll_ctrl.connect("scroll", self._on_manual_wheel_scroll, scroll)
+        scroll.add_controller(scroll_ctrl)
+
+        click_ctrl = Gtk.GestureClick.new()
+        click_ctrl.set_button(0)
+        click_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        click_ctrl.connect("pressed", self._on_scroll_pointer_pressed, scroll)
+        click_ctrl.connect("released", self._on_scroll_pointer_released, scroll)
+        scroll.add_controller(click_ctrl)
+
+        motion_ctrl = Gtk.EventControllerMotion.new()
+        motion_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        motion_ctrl.connect("motion", self._on_scroll_pointer_motion, scroll)
+        motion_ctrl.connect("leave", self._on_scroll_pointer_leave, scroll)
+        scroll.add_controller(motion_ctrl)
+
+    def _cancel_scrollbar_hide_timer(self, scroll: Gtk.ScrolledWindow) -> None:
+        tid = self._manual_scroll_timers.pop(scroll, 0)
+        if tid != 0:
+            GLib.source_remove(tid)
+
+    def _reveal_manual_scrollbar(self, scroll: Gtk.ScrolledWindow, *, auto_hide: bool = True) -> None:
+        scroll.remove_css_class("lyrics-scroll-auto")
+        self._cancel_scrollbar_hide_timer(scroll)
+        if auto_hide and scroll not in self._scrollbar_dragging and scroll not in self._scrollbar_hovering:
+            self._schedule_scrollbar_hide(scroll)
+
+    def _schedule_scrollbar_hide(self, scroll: Gtk.ScrolledWindow, delay_ms: int = 1400) -> None:
+        self._cancel_scrollbar_hide_timer(scroll)
+
+        def _hide() -> bool:
+            self._manual_scroll_timers.pop(scroll, None)
+            if scroll not in self._scrollbar_dragging and scroll not in self._scrollbar_hovering:
+                scroll.add_css_class("lyrics-scroll-auto")
+            return False
+
+        self._manual_scroll_timers[scroll] = GLib.timeout_add(delay_ms, _hide)
+
+    def _on_manual_wheel_scroll(
+        self,
+        _ctrl: Gtk.EventControllerScroll,
+        _dx: float,
+        _dy: float,
+        scroll: Gtk.ScrolledWindow,
+    ) -> bool:
+        if scroll is self._synced_scroll and self._scroll_anim is not None:
+            self._scroll_anim.pause()
+            self._scroll_anim = None
+        self._reveal_manual_scrollbar(scroll, auto_hide=True)
+        return False
+
+    def _on_scroll_pointer_pressed(
+        self,
+        _gesture: Gtk.GestureClick,
+        _n_press: int,
+        x: float,
+        _y: float,
+        scroll: Gtk.ScrolledWindow,
+    ) -> None:
+        width = scroll.get_width()
+        if width > 0 and x >= width - 24:
+            self._scrollbar_dragging.add(scroll)
+            self._reveal_manual_scrollbar(scroll, auto_hide=False)
+
+    def _on_scroll_pointer_released(
+        self,
+        _gesture: Gtk.GestureClick,
+        _n_press: int,
+        _x: float,
+        _y: float,
+        scroll: Gtk.ScrolledWindow,
+    ) -> None:
+        if scroll in self._scrollbar_dragging:
+            self._scrollbar_dragging.discard(scroll)
+            if scroll not in self._scrollbar_hovering:
+                self._schedule_scrollbar_hide(scroll, delay_ms=1200)
+
+    def _on_scroll_pointer_motion(
+        self,
+        _ctrl: Gtk.EventControllerMotion,
+        x: float,
+        _y: float,
+        scroll: Gtk.ScrolledWindow,
+    ) -> None:
+        width = scroll.get_width()
+        near_edge = width > 0 and x >= width - 18
+        if near_edge:
+            if scroll not in self._scrollbar_hovering:
+                self._scrollbar_hovering.add(scroll)
+                self._reveal_manual_scrollbar(scroll, auto_hide=False)
+        elif scroll in self._scrollbar_hovering:
+            self._scrollbar_hovering.discard(scroll)
+            if scroll not in self._scrollbar_dragging:
+                self._schedule_scrollbar_hide(scroll, delay_ms=900)
+
+    def _on_scroll_pointer_leave(
+        self, _ctrl: Gtk.EventControllerMotion, scroll: Gtk.ScrolledWindow
+    ) -> None:
+        if scroll in self._scrollbar_hovering:
+            self._scrollbar_hovering.discard(scroll)
+            if scroll not in self._scrollbar_dragging:
+                self._schedule_scrollbar_hide(scroll, delay_ms=900)
+
     def pause_animations(self) -> None:
         if self._tick_id != 0:
             self.remove_tick_callback(self._tick_id)
@@ -413,6 +531,14 @@ class LyricsPanel(Adw.Bin):
         if self._scroll_anim is not None:
             self._scroll_anim.pause()
             self._scroll_anim = None
+        for tid in list(self._manual_scroll_timers.values()):
+            if tid != 0:
+                GLib.source_remove(tid)
+        self._manual_scroll_timers.clear()
+        self._scrollbar_dragging.clear()
+        self._scrollbar_hovering.clear()
+        self._synced_scroll.add_css_class("lyrics-scroll-auto")
+        self._plain_scroll.add_css_class("lyrics-scroll-auto")
 
     def _clear_synced_lines(self) -> None:
         self.pause_animations()

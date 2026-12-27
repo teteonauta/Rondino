@@ -54,7 +54,6 @@ GENRES_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "t
 COMPOSERS_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "tracks-desc")
 STARTUP_VIEW_OPTIONS: tuple[tuple[str, str], ...] = (
     ("home", "Início"),
-    ("retrospectiva", "Retrospectiva"),
     ("recent", "Adicionadas Recentemente"),
     ("albums", "Álbuns"),
     ("songs", "Músicas"),
@@ -175,6 +174,8 @@ class PreferencesStore:
                 if isinstance(raw.get("write_tags_to_files"), bool):
                     self._data["write_tags_to_files"] = raw["write_tags_to_files"]
                 startup = raw.get("startup_view")
+                if startup == "retrospectiva":
+                    startup = "home"
                 if startup in STARTUP_VIEW_IDS:
                     self._data["startup_view"] = startup
                 if isinstance(raw.get("background_playback"), bool):

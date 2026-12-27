@@ -87,8 +87,8 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                 finally:
                     lib.shutdown()
 
-    def test_retrospectiva_personalized_mixes_generation(self) -> None:
-        from rondino.widgets.retrospectiva_view import build_personalized_mixes
+    def test_home_personalized_mixes_generation(self) -> None:
+        from rondino.widgets.home_view import build_personalized_mixes
 
         with tempfile.TemporaryDirectory() as tmp:
             with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
@@ -115,6 +115,20 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                     self.assertIn("Som Puro", titles)
                 finally:
                     lib.shutdown()
+
+    def test_startup_view_migrates_legacy_retrospectiva_to_home(self) -> None:
+        import json
+        from rondino.preferences import PreferencesStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "rondino"
+            cfg.mkdir(parents=True)
+            (cfg / "preferences.json").write_text(
+                json.dumps({"startup_view": "retrospectiva"}), encoding="utf-8"
+            )
+            with patch("rondino.preferences.GLib.get_user_config_dir", return_value=tmp):
+                prefs = PreferencesStore()
+                self.assertEqual(prefs.startup_view, "home")
 
 
 if __name__ == "__main__":
