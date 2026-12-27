@@ -412,6 +412,22 @@ class LibraryManager(GObject.Object):
                         for p in ov["synced_lyrics"]
                         if isinstance(p, (list, tuple)) and len(p) == 2
                     ]
+                if "word_synced_lyrics" in ov and isinstance(ov["word_synced_lyrics"], list):
+                    parsed_words: list[list[tuple[float, float, str]]] = []
+                    for line in ov["word_synced_lyrics"]:
+                        if isinstance(line, list):
+                            parsed_words.append(
+                                [
+                                    (float(seg[0]), float(seg[1]), str(seg[2]))
+                                    for seg in line
+                                    if isinstance(seg, (list, tuple)) and len(seg) == 3
+                                ]
+                            )
+                        else:
+                            parsed_words.append([])
+                    track.word_synced_lyrics = (
+                        parsed_words if any(bool(w) for w in parsed_words) else []
+                    )
                 if "plain_lyrics" in ov and isinstance(ov["plain_lyrics"], str):
                     track.plain_lyrics = ov["plain_lyrics"]
 
@@ -1003,6 +1019,7 @@ class LibraryManager(GObject.Object):
         cover_path: str,
         synced_lyrics: list[tuple[float, str]],
         plain_lyrics: str,
+        word_synced_lyrics: list[list[tuple[float, float, str]]] | None = None,
         album_artist: str = "",
         composer: str = "",
         disc_number: int = 1,
@@ -1069,6 +1086,11 @@ class LibraryManager(GObject.Object):
             self._persist_playback_options(track)
 
         track.synced_lyrics = list(synced_lyrics)
+        track.word_synced_lyrics = (
+            [list(line) for line in word_synced_lyrics]
+            if word_synced_lyrics is not None
+            else []
+        )
         track.plain_lyrics = plain_lyrics
 
         new_group_sig = (
@@ -1137,28 +1159,46 @@ class LibraryManager(GObject.Object):
 
     def update_tracks_lyrics_batch(
         self,
-        items: list[tuple[Track, list[tuple[float, str]], str]],
+        items: list[
+            tuple[Track, list[tuple[float, str]], str]
+            | tuple[Track, list[tuple[float, str]], list[list[tuple[float, float, str]]], str]
+        ],
         *,
         write_to_file: bool = False,
     ) -> int:
-        """Update only synced/plain lyrics for one or more tracks without touching other tags or covers."""
+        """Update only synced/word-synced/plain lyrics for tracks without touching other tags or covers."""
         if not items:
             return 0
 
         tracks_meta = self._meta_store.setdefault("tracks", {})
         updated_tracks: list[Track] = []
 
-        for raw_track, synced_lyrics, plain_lyrics in items:
+        for item in items:
+            if len(item) == 4:
+                raw_track, synced_lyrics, word_lyrics, plain_lyrics = item
+            else:
+                raw_track, synced_lyrics, plain_lyrics = item
+                word_lyrics = []
+
             live = self._resolve_live_track(raw_track)
             live.synced_lyrics = list(synced_lyrics)
+            live.word_synced_lyrics = [list(line) for line in word_lyrics] if word_lyrics else []
             live.plain_lyrics = str(plain_lyrics or "")
             if live is not raw_track:
                 raw_track.synced_lyrics = list(synced_lyrics)
+                raw_track.word_synced_lyrics = (
+                    [list(line) for line in word_lyrics] if word_lyrics else []
+                )
                 raw_track.plain_lyrics = str(plain_lyrics or "")
 
             if live.uri:
                 entry = dict(tracks_meta.get(live.uri, {}))
                 entry["synced_lyrics"] = [[ts, txt] for ts, txt in live.synced_lyrics]
+                entry["word_synced_lyrics"] = (
+                    [[[s, e, t] for s, e, t in line] for line in live.word_synced_lyrics]
+                    if live.word_synced_lyrics
+                    else []
+                )
                 entry["plain_lyrics"] = live.plain_lyrics
                 tracks_meta[live.uri] = entry
 
@@ -1196,11 +1236,12 @@ class LibraryManager(GObject.Object):
         synced_lyrics: list[tuple[float, str]],
         plain_lyrics: str,
         *,
+        word_synced_lyrics: list[list[tuple[float, float, str]]] | None = None,
         write_to_file: bool = False,
     ) -> None:
-        """Update only synced/plain lyrics for a single track without altering cover or other tags."""
+        """Update only synced/word-synced/plain lyrics for a single track without altering cover/tags."""
         self.update_tracks_lyrics_batch(
-            [(track, synced_lyrics, plain_lyrics)],
+            [(track, synced_lyrics, word_synced_lyrics or [], plain_lyrics)],
             write_to_file=write_to_file,
         )
 
@@ -1288,6 +1329,11 @@ class LibraryManager(GObject.Object):
             "cover_path": track.cover_path,
             "cover_removed": cover_removed,
             "synced_lyrics": [[ts, txt] for ts, txt in track.synced_lyrics],
+            "word_synced_lyrics": (
+                [[[s, e, t] for s, e, t in line] for line in track.word_synced_lyrics]
+                if track.word_synced_lyrics
+                else []
+            ),
             "plain_lyrics": track.plain_lyrics,
         }
 

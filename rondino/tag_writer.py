@@ -18,6 +18,7 @@ gi.require_version("Gio", "2.0")
 from gi.repository import Gio
 
 from rondino.models import Track
+from rondino.scanner import format_lrc_rich
 
 logger = logging.getLogger(__name__)
 
@@ -59,23 +60,26 @@ def uri_to_local_path(uri: str) -> Path | None:
         return None
 
 
-def _format_lrc_content(synced_lyrics: list[tuple[float, str]]) -> str:
-    lines: list[str] = []
-    for ts, text in synced_lyrics:
-        mins = int(max(0.0, ts) // 60)
-        secs = max(0.0, ts) - mins * 60
-        lines.append(f"[{mins:02d}:{secs:05.2f}]{text}")
-    return "\n".join(lines) + "\n"
+def _format_lrc_content(
+    synced_lyrics: list[tuple[float, str]],
+    word_synced_lyrics: list[list[tuple[float, float, str]]] | None = None,
+) -> str:
+    content = format_lrc_rich(synced_lyrics, word_synced_lyrics)
+    return (content + "\n") if content else ""
 
 
-def _write_sidecar_lrc(audio_path: Path, synced_lyrics: list[tuple[float, str]]) -> None:
-    """Write a matching .lrc sidecar atomically when synced lyrics are edited."""
+def _write_sidecar_lrc(
+    audio_path: Path,
+    synced_lyrics: list[tuple[float, str]],
+    word_synced_lyrics: list[list[tuple[float, float, str]]] | None = None,
+) -> None:
+    """Write a matching .lrc sidecar atomically when synced/word-synced lyrics are edited."""
     lrc_path = audio_path.with_suffix(".lrc")
     if not synced_lyrics:
         return
     tmp = lrc_path.with_name(f".{lrc_path.name}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(_format_lrc_content(synced_lyrics), encoding="utf-8")
+        tmp.write_text(_format_lrc_content(synced_lyrics, word_synced_lyrics), encoding="utf-8")
         os.replace(tmp, lrc_path)
     except OSError as exc:
         logger.warning("Falha ao salvar letra .lrc %s: %s", lrc_path, exc)
@@ -129,7 +133,7 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
     ext = audio_path.suffix.lower()
     jpeg_bytes = _prepare_jpeg_bytes(track.cover_path) if track.cover_path else None
     lyrics_text = (
-        _format_lrc_content(track.synced_lyrics)
+        _format_lrc_content(track.synced_lyrics, track.word_synced_lyrics)
         if track.synced_lyrics
         else track.plain_lyrics.strip()
     )
@@ -362,7 +366,7 @@ def _write_with_ffmpeg(audio_path: Path, track: Track) -> tuple[bool, str]:
         meta_pairs.append(("rating", str(track.rating * 20)))
 
     lyrics_text = (
-        _format_lrc_content(track.synced_lyrics)
+        _format_lrc_content(track.synced_lyrics, track.word_synced_lyrics)
         if track.synced_lyrics
         else track.plain_lyrics.strip()
     )
@@ -426,7 +430,7 @@ def write_track_tags_to_file(track: Track) -> tuple[bool, str]:
             return False, "Arquivo de áudio não encontrado no disco"
 
         if track.synced_lyrics:
-            _write_sidecar_lrc(audio_path, track.synced_lyrics)
+            _write_sidecar_lrc(audio_path, track.synced_lyrics, track.word_synced_lyrics)
 
         try:
             import mutagen as _mutagen  # noqa: F401  # type: ignore[import-not-found]

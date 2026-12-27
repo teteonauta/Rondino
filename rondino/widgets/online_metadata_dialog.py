@@ -16,7 +16,7 @@ from gi.repository import Adw, GLib, Gtk, Pango
 
 from rondino.artwork import load_square_image_texture
 from rondino.library import LibraryManager
-from rondino.lrclib import fetch_lyrics_online
+from rondino.lrclib import fetch_lyrics_online_detailed
 from rondino.models import Album, Track
 from rondino.online_metadata import (
     ArtistInfoCandidate,
@@ -27,7 +27,7 @@ from rondino.online_metadata import (
     search_track_metadata,
 )
 from rondino.preferences import PreferencesStore
-from rondino.scanner import parse_lrc_text
+from rondino.scanner import parse_lrc_rich
 
 
 # ======================================================================
@@ -742,6 +742,11 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         use_itunes = self._prefs.service_itunes
         use_mb = self._prefs.service_musicbrainz
         use_wiki = self._prefs.service_wikipedia
+        use_bl = self._prefs.service_betterlyrics
+        use_unison = self._prefs.service_unison
+        use_lrcmux = self._prefs.service_lrcmux
+        use_lrclib = self._prefs.service_lrclib
+        want_word_upgrade = use_bl or use_unison or use_lrcmux
 
         # Snapshot library targets on the GTK main thread to avoid cross-thread races
         artist_targets: list[tuple[str, bool, bool]] = []
@@ -779,7 +784,8 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
             track_targets = [
                 t
                 for t in self._library.tracks
-                if not t.synced_lyrics and not t.plain_lyrics.strip()
+                if (not t.synced_lyrics and not t.plain_lyrics.strip())
+                or (want_word_upgrade and not t.has_word_synced_lyrics)
             ]
 
         def _worker() -> None:
@@ -893,13 +899,31 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                         (idx - 1) / max(1, total),
                         f"Buscando letra {idx} de {total}: {trk.title}…",
                     )
-                    synced, plain, _status = fetch_lyrics_online(trk)
+                    had_line_sync = bool(trk.synced_lyrics)
+                    synced, plain, source_name, is_word, _status = fetch_lyrics_online_detailed(
+                        trk,
+                        use_betterlyrics=use_bl,
+                        use_unison=use_unison,
+                        use_lrcmux=use_lrcmux,
+                        use_lrclib=use_lrclib and not had_line_sync,
+                    )
+                    # Never downgrade a track that already has line-synced lyrics
+                    if had_line_sync and not is_word:
+                        continue
                     raw_text = synced or plain
                     if not raw_text:
                         continue
-                    kind_label = "Letra sincronizada (.lrc)" if synced else "Letra em texto"
-                    first_line = next(
-                        (ln.strip() for ln in raw_text.splitlines() if ln.strip()), ""
+                    if is_word:
+                        kind_label = "Palavra por palavra"
+                    elif synced:
+                        kind_label = "Letra sincronizada"
+                    else:
+                        kind_label = "Letra em texto"
+                    parsed_s, _parsed_w, parsed_p = parse_lrc_rich(raw_text)
+                    first_line = (
+                        parsed_s[0][1]
+                        if parsed_s
+                        else next((ln.strip() for ln in parsed_p.splitlines() if ln.strip()), "")
                     )
                     GLib.idle_add(
                         self._append_preview_item,
@@ -907,7 +931,7 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                             key=trk.track_id,
                             title=f"{trk.title} — {trk.artist}",
                             summary=f"{kind_label} • {first_line[:70]}",
-                            source="LRCLIB",
+                            source=source_name or "Online",
                             image_path="",
                             payload=(trk, raw_text),
                         ),
@@ -961,11 +985,18 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
             )
 
         else:
-            lyrics_updates: list[tuple[Track, list[tuple[float, str]], str]] = []
+            lyrics_updates: list[
+                tuple[
+                    Track,
+                    list[tuple[float, str]],
+                    list[list[tuple[float, float, str]]],
+                    str,
+                ]
+            ] = []
             for it in chosen:
                 trk, raw_text = it.payload  # type: ignore[misc]
-                synced, plain = parse_lrc_text(raw_text)
-                lyrics_updates.append((trk, synced, plain))
+                synced, word_synced, plain = parse_lrc_rich(raw_text)
+                lyrics_updates.append((trk, synced, word_synced, plain))
             applied = self._library.update_tracks_lyrics_batch(
                 lyrics_updates,
                 write_to_file=write_tags,

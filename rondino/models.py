@@ -128,6 +128,7 @@ class Track(GObject.Object):
         is_lossless: bool = False,
         synced_lyrics: list[tuple[float, str]] | None = None,
         plain_lyrics: str = "",
+        word_synced_lyrics: list[list[tuple[float, float, str]]] | None = None,
     ) -> None:
         normalized_rating = content_rating if content_rating in ("explicit", "clean") else None
         super().__init__(
@@ -166,11 +167,18 @@ class Track(GObject.Object):
             is_lossless=bool(is_lossless),
         )
         self.synced_lyrics: list[tuple[float, str]] = list(synced_lyrics) if synced_lyrics else []
+        self.word_synced_lyrics: list[list[tuple[float, float, str]]] = (
+            [list(line) for line in word_synced_lyrics] if word_synced_lyrics else []
+        )
         self.plain_lyrics: str = plain_lyrics
 
     @property
     def has_lyrics(self) -> bool:
         return bool(self.synced_lyrics or self.plain_lyrics.strip())
+
+    @property
+    def has_word_synced_lyrics(self) -> bool:
+        return any(bool(line) for line in self.word_synced_lyrics)
 
     @property
     def duration_str(self) -> str:

@@ -87,6 +87,9 @@ class PreferencesStore:
             "write_tags_to_files": True,
             "copy_on_drop": True,
             "service_lrclib": True,
+            "service_betterlyrics": True,
+            "service_unison": True,
+            "service_lrcmux": True,
             "service_deezer": True,
             "service_itunes": True,
             "service_musicbrainz": True,
@@ -189,6 +192,9 @@ class PreferencesStore:
                 for bkey in (
                     "copy_on_drop",
                     "service_lrclib",
+                    "service_betterlyrics",
+                    "service_unison",
+                    "service_lrcmux",
                     "service_deezer",
                     "service_itunes",
                     "service_musicbrainz",
@@ -624,6 +630,39 @@ class PreferencesStore:
             self._save()
 
     @property
+    def service_betterlyrics(self) -> bool:
+        return bool(self._data.get("service_betterlyrics", True))
+
+    @service_betterlyrics.setter
+    def service_betterlyrics(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_betterlyrics") != flag:
+            self._data["service_betterlyrics"] = flag
+            self._save()
+
+    @property
+    def service_unison(self) -> bool:
+        return bool(self._data.get("service_unison", True))
+
+    @service_unison.setter
+    def service_unison(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_unison") != flag:
+            self._data["service_unison"] = flag
+            self._save()
+
+    @property
+    def service_lrcmux(self) -> bool:
+        return bool(self._data.get("service_lrcmux", True))
+
+    @service_lrcmux.setter
+    def service_lrcmux(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_lrcmux") != flag:
+            self._data["service_lrcmux"] = flag
+            self._save()
+
+    @property
     def service_deezer(self) -> bool:
         return bool(self._data.get("service_deezer", True))
 
@@ -674,6 +713,19 @@ class PreferencesStore:
     @property
     def has_any_artist_service(self) -> bool:
         return self.service_deezer or self.service_wikipedia
+
+    @property
+    def has_any_lyrics_service(self) -> bool:
+        return (
+            self.service_betterlyrics
+            or self.service_unison
+            or self.service_lrcmux
+            or self.service_lrclib
+        )
+
+    @property
+    def has_any_word_lyrics_service(self) -> bool:
+        return self.service_betterlyrics or self.service_unison or self.service_lrcmux
 
     @property
     def _session_path(self) -> Path:

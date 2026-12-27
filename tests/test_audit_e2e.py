@@ -608,6 +608,90 @@ class AuditEndToEndTests(unittest.TestCase):
         finally:
             player.shutdown()
 
+    def test_word_and_syllable_lyrics_parsers_renderer_and_prefs(self) -> None:
+        """Exercise Enhanced LRC, TTML, LRCMUX parsers, Preferences, and LyricsPanel karaoke widget."""
+        from rondino.lrclib import _parse_lrcmux_payload
+        from rondino.player import PlayerController
+        from rondino.scanner import format_lrc_rich, parse_lrc_rich, parse_ttml_lyrics
+        from rondino.widgets.lyrics_view import LyricsPanel
+
+        # 1. TTML with syllable splits + translation ignored
+        ttml = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+          <body><div>
+            <p begin="0:27.400" end="0:29.000">
+              <span begin="0:27.400" end="0:27.600">I</span> <span begin="0:27.600" end="0:28.100">been</span> <span begin="0:28.100" end="0:28.500">cal</span><span begin="0:28.500" end="0:29.000">ling</span>
+              <span ttm:role="x-translation">Eu estive ligando</span>
+            </p>
+          </div></body>
+        </tt>"""
+        synced, words, plain = parse_ttml_lyrics(ttml)
+        self.assertEqual(plain, "")
+        self.assertEqual(len(synced), 1)
+        self.assertEqual(synced[0][1], "I been calling")
+        self.assertEqual(len(words[0]), 4)
+        self.assertEqual([w[2] for w in words[0]], ["I ", "been ", "cal", "ling"])
+
+        # Round-trip through Enhanced LRC text
+        elrc = format_lrc_rich(synced, words)
+        self.assertIn("<00:28.10>cal<00:28.50>ling<00:29.00>", elrc)
+        s2, w2, p2 = parse_lrc_rich(elrc)
+        self.assertEqual(p2, "")
+        self.assertEqual(s2[0][1], "I been calling")
+        self.assertEqual([w[2] for w in w2[0]], ["I ", "been ", "cal", "ling"])
+        self.assertAlmostEqual(w2[0][-1][1], 29.0, places=2)
+
+        # 2. LRCMUX JSON payload
+        mux_lrc, mux_plain, mux_is_word = _parse_lrcmux_payload(
+            {
+                "lines": [
+                    {
+                        "text": "Hello world",
+                        "start": 1000,
+                        "end": 2500,
+                        "words": [
+                            {"text": "Hello ", "start": 1000, "end": 1600},
+                            {"text": "world", "start": 1600, "end": 2500},
+                        ],
+                    }
+                ]
+            }
+        )
+        self.assertTrue(mux_is_word)
+        self.assertEqual(mux_plain, "")
+        ms, mw, _mp = parse_lrc_rich(mux_lrc)
+        self.assertEqual(ms[0][1], "Hello world")
+        self.assertEqual([w[2] for w in mw[0]], ["Hello ", "world"])
+
+        # 3. Preferences persistence for new word-lyrics services
+        self.prefs.service_betterlyrics = False
+        self.prefs.service_unison = True
+        self.prefs.service_lrcmux = False
+        reloaded = PreferencesStore()
+        self.assertFalse(reloaded.service_betterlyrics)
+        self.assertTrue(reloaded.service_unison)
+        self.assertFalse(reloaded.service_lrcmux)
+        self.assertTrue(reloaded.has_any_lyrics_service)
+        self.assertTrue(reloaded.has_any_word_lyrics_service)
+
+        # 4. Library persistence + LyricsPanel karaoke widget (and mode badge removed!)
+        trk = self.lib.tracks[0]
+        self.lib.update_track_lyrics(
+            trk, s2, "", word_synced_lyrics=w2, write_to_file=False
+        )
+        self.assertTrue(trk.has_word_synced_lyrics)
+
+        player = PlayerController()
+        try:
+            panel = LyricsPanel(player=player, library=self.lib, show_header=True)
+            self.assertFalse(hasattr(panel, "_mode_badge"))
+            panel._render_track(trk)
+            self.assertEqual(len(panel._synced_lines), 1)
+            lbl = panel._synced_lines[0][3]
+            self.assertTrue(lbl.has_word_timing)
+            lbl.set_active_time(True, 28.3)
+        finally:
+            player.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

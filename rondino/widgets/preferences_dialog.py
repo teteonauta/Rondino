@@ -781,9 +781,27 @@ class PreferencesDialog(Adw.Dialog):
 
         service_specs = (
             (
+                "service_betterlyrics",
+                "BetterLyrics",
+                "Letras sincronizadas palavra por palavra e por sílaba (estilo Apple Music)",
+                "betterlyrics letras palavra silaba karaoke sincronizadas",
+            ),
+            (
+                "service_unison",
+                "Unison (BetterLyrics)",
+                "Letras palavra por palavra mantidas pela comunidade (unison.betterlyrics.org)",
+                "unison betterlyrics comunidade letras palavra silaba karaoke",
+            ),
+            (
+                "service_lrcmux",
+                "LRCMUX",
+                "Agregador aberto de letras palavra por palavra e sincronizadas (lrcmux.dev)",
+                "lrcmux agregador letras palavra silaba karaoke sincronizadas",
+            ),
+            (
                 "service_lrclib",
                 "LRCLIB",
-                "Letras sincronizadas (.lrc) e em texto sob demanda",
+                "Letras sincronizadas por linha e em texto sob demanda",
                 "lrclib letras sincronizadas texto",
             ),
             (
@@ -866,8 +884,8 @@ class PreferencesDialog(Adw.Dialog):
         )
 
         self._batch_lyrics_row = Adw.ActionRow(
-            title="Buscar letras faltando",
-            subtitle="Procura letras sincronizadas no LRCLIB para faixas sem letra",
+            title="Buscar letras faltando e palavra por palavra",
+            subtitle="Procura letras faltando e aprimora letras comuns com sincronização por palavra/sílaba",
             activatable=True,
         )
         self._batch_lyrics_row.add_prefix(Gtk.Image.new_from_icon_name("rondino-lyrics-symbolic"))
@@ -878,7 +896,7 @@ class PreferencesDialog(Adw.Dialog):
             self._batch_lyrics_row,
             batch_group,
             "services",
-            "buscar letras lrclib sincronizadas automatico previa",
+            "buscar letras betterlyrics unison lrcmux lrclib palavra silaba karaoke sincronizadas automatico previa",
         )
 
         self._sync_services_batch_sensitivity()
@@ -893,7 +911,7 @@ class PreferencesDialog(Adw.Dialog):
         has_lib = self._library is not None
         self._batch_artists_row.set_sensitive(has_lib and self._prefs.has_any_artist_service)
         self._batch_albums_row.set_sensitive(has_lib and self._prefs.has_any_metadata_service)
-        self._batch_lyrics_row.set_sensitive(has_lib and self._prefs.service_lrclib)
+        self._batch_lyrics_row.set_sensitive(has_lib and self._prefs.has_any_lyrics_service)
 
     def _open_batch_online(self, mode: str) -> None:
         if self._library is None:

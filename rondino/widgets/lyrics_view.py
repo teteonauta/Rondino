@@ -25,9 +25,13 @@ _WHITE_CLEAR = Gdk.RGBA(red=1.0, green=1.0, blue=1.0, alpha=0.0)
 
 
 class _ProgressiveLyricLabel(Gtk.Widget):
-    """GPU-accelerated wrapped lyric widget with smooth Apple Music–style progressive sweep."""
+    """GPU-accelerated wrapped lyric widget supporting syllable/word karaoke and line sweep."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(
+        self,
+        text: str,
+        word_segments: list[tuple[float, float, str]] | None = None,
+    ) -> None:
         super().__init__(
             hexpand=True,
             vexpand=False,
@@ -36,10 +40,30 @@ class _ProgressiveLyricLabel(Gtk.Widget):
         )
         self.add_css_class("lyrics-line-label")
         self._text: str = text
+        self._word_spans: list[tuple[float, float, int, int]] = []
+        if word_segments:
+            rebuilt = "".join(seg[2] for seg in word_segments)
+            if rebuilt.strip():
+                self._text = rebuilt
+                byte_cursor = 0
+                spans: list[tuple[float, float, int, int]] = []
+                for s_ts, e_ts, chunk in word_segments:
+                    b_len = len(chunk.encode("utf-8"))
+                    s_f = float(s_ts)
+                    e_f = max(s_f + 0.03, float(e_ts))
+                    spans.append((s_f, e_f, byte_cursor, byte_cursor + b_len))
+                    byte_cursor += b_len
+                self._word_spans = spans
+
         self._active: bool = False
         self._progress: float = 0.0
+        self._position: float = 0.0
         self._layout: Pango.Layout | None = None
         self._layout_width: int = -1
+
+    @property
+    def has_word_timing(self) -> bool:
+        return bool(self._word_spans)
 
     def set_active_progress(self, active: bool, progress: float) -> None:
         clamped = max(0.0, min(1.0, progress))
@@ -48,6 +72,14 @@ class _ProgressiveLyricLabel(Gtk.Widget):
             return
         self._active = active
         self._progress = clamped
+        self.queue_draw()
+
+    def set_active_time(self, active: bool, position: float) -> None:
+        pos = max(0.0, float(position))
+        if active == self._active and abs(pos - self._position) < 0.004:
+            return
+        self._active = active
+        self._position = pos
         self.queue_draw()
 
     def _get_layout(self, width_px: int) -> Pango.Layout:
@@ -101,7 +133,109 @@ class _ProgressiveLyricLabel(Gtk.Widget):
         layout = self._get_layout(alloc_w)
         fg = self.get_color()
 
-        # Inactive lines (past/upcoming) or fully completed active lines: single fast GPU pass
+        # Word / syllable karaoke mode (true per-syllable timing)
+        if self._word_spans:
+            if not self._active:
+                snapshot.append_layout(layout, fg)
+                return
+            pos = self._position
+            if pos >= self._word_spans[-1][1] + 0.04:
+                snapshot.append_layout(layout, fg)
+                return
+
+            dim_fg = Gdk.RGBA(
+                red=fg.red,
+                green=fg.green,
+                blue=fg.blue,
+                alpha=fg.alpha * 0.34,
+            )
+            snapshot.append_layout(layout, dim_fg)
+            if pos <= self._word_spans[0][0] - 0.02:
+                return
+
+            snapshot.push_mask(Gsk.MaskMode.ALPHA)
+            p_iter = layout.get_iter()
+            while True:
+                p_line = p_iter.get_line_readonly()
+                line_b0 = p_line.start_index
+                line_b1 = line_b0 + p_line.length
+                _ink, logical = p_iter.get_line_extents()
+                lx = logical.x / Pango.SCALE
+                ly = logical.y / Pango.SCALE
+                lw = max(1.0, logical.width / Pango.SCALE)
+                lh = max(1.0, logical.height / Pango.SCALE)
+                line_right = lx + lw
+
+                for s_ts, e_ts, b0, b1 in self._word_spans:
+                    if b1 <= line_b0 or b0 >= line_b1:
+                        continue
+                    if pos <= s_ts:
+                        continue
+                    ov0 = max(b0, line_b0)
+                    ov1 = min(b1, line_b1)
+                    if ov1 <= ov0:
+                        continue
+
+                    sx0 = layout.index_to_pos(ov0).x / Pango.SCALE
+                    if ov1 >= line_b1:
+                        sx1 = line_right
+                    else:
+                        sx1 = layout.index_to_pos(ov1).x / Pango.SCALE
+                        if sx1 < sx0:
+                            sx1 = line_right
+                    sx0 = max(lx, min(line_right, sx0))
+                    sx1 = max(sx0, min(line_right, sx1))
+                    sw = sx1 - sx0
+                    if sw < 0.5:
+                        continue
+
+                    seg_p = (pos - s_ts) / max(0.03, e_ts - s_ts)
+                    if seg_p >= 1.0:
+                        r = Graphene.Rect().init(sx0 - 0.5, ly - 2.0, sw + 1.0, lh + 4.0)
+                        snapshot.append_color(_WHITE_OPAQUE, r)
+                    else:
+                        feather = min(18.0, max(6.0, sw * 0.45))
+                        local_head = seg_p * (sw + feather)
+                        solid_w = local_head - feather
+                        if solid_w > 0.0:
+                            r_solid = Graphene.Rect().init(
+                                sx0 - 0.5, ly - 2.0, min(sw, solid_w) + 0.5, lh + 4.0
+                            )
+                            snapshot.append_color(_WHITE_OPAQUE, r_solid)
+                        gx0 = sx0 + max(0.0, solid_w)
+                        gx1 = sx0 + min(sw, local_head)
+                        gw = gx1 - gx0
+                        if gw > 0.5:
+                            start_alpha = (
+                                1.0
+                                if solid_w >= 0.0
+                                else max(0.0, min(1.0, local_head / feather))
+                            )
+                            c_start = Gdk.RGBA(
+                                red=1.0, green=1.0, blue=1.0, alpha=start_alpha
+                            )
+                            stop0 = Gsk.ColorStop()
+                            stop0.offset = 0.0
+                            stop0.color = c_start
+                            stop1 = Gsk.ColorStop()
+                            stop1.offset = 1.0
+                            stop1.color = _WHITE_CLEAR
+                            g_rect = Graphene.Rect().init(gx0, ly - 2.0, gw, lh + 4.0)
+                            p_start = Graphene.Point().init(gx0, ly)
+                            p_end = Graphene.Point().init(gx1, ly)
+                            snapshot.append_linear_gradient(
+                                g_rect, p_start, p_end, [stop0, stop1]
+                            )
+
+                if not p_iter.next_line():
+                    break
+            snapshot.pop()
+
+            snapshot.append_layout(layout, fg)
+            snapshot.pop()
+            return
+
+        # Standard line-level progressive sweep fallback
         if not self._active or self._progress >= 0.999:
             snapshot.append_layout(layout, fg)
             return
@@ -261,11 +395,6 @@ class LyricsPanel(Adw.Bin):
         title_col.append(title_row)
         title_col.append(self._artist_lbl)
         self._header.append(title_col)
-
-        self._mode_badge = Gtk.Label(valign=Gtk.Align.CENTER)
-        self._mode_badge.add_css_class("caption")
-        self._mode_badge.add_css_class("lyrics-mode-badge")
-        self._header.append(self._mode_badge)
 
         root.append(self._header)
         self._header_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, visible=False)
@@ -593,28 +722,30 @@ class LyricsPanel(Adw.Bin):
         self._header_sep.set_visible(self._show_header)
 
         if track.synced_lyrics:
-            self._mode_badge.set_label("Sincronizada")
-            self._mode_badge.set_visible(True)
-
             entries = track.synced_lyrics
+            word_lines = track.word_synced_lyrics
             total_dur = float(max(track.duration, 0))
             for idx, (ts, text) in enumerate(entries):
-                # Estimate natural sung duration for smooth Apple Music sweep pacing:
-                # uses gap to next line, capped so instrumental pauses don't stall the sweep.
-                est_vocal = max(1.8, min(6.5, len(text.strip()) * 0.095 + 0.6))
-                if idx + 1 < len(entries):
-                    gap = max(0.35, entries[idx + 1][0] - ts)
-                    end_ts = ts + min(gap * 0.92, est_vocal)
+                word_segs = word_lines[idx] if idx < len(word_lines) else []
+                if word_segs:
+                    end_ts = max(ts + 0.15, word_segs[-1][1])
                 else:
-                    rem = max(0.5, total_dur - ts) if total_dur > ts else est_vocal
-                    end_ts = ts + min(rem, est_vocal)
+                    # Estimate natural sung duration for smooth Apple Music sweep pacing:
+                    # uses gap to next line, capped so instrumental pauses don't stall the sweep.
+                    est_vocal = max(1.8, min(6.5, len(text.strip()) * 0.095 + 0.6))
+                    if idx + 1 < len(entries):
+                        gap = max(0.35, entries[idx + 1][0] - ts)
+                        end_ts = ts + min(gap * 0.92, est_vocal)
+                    else:
+                        rem = max(0.5, total_dur - ts) if total_dur > ts else est_vocal
+                        end_ts = ts + min(rem, est_vocal)
 
                 btn = Gtk.Button(halign=Gtk.Align.FILL, hexpand=True)
                 btn.add_css_class("flat")
                 btn.add_css_class("lyrics-line-btn")
                 btn.add_css_class("upcoming")
 
-                lbl = _ProgressiveLyricLabel(text)
+                lbl = _ProgressiveLyricLabel(text, word_segments=word_segs or None)
                 btn.set_child(lbl)
                 btn.connect("clicked", lambda _b, t=ts: self._player.seek(t))
                 self._synced_box.append(btn)
@@ -628,14 +759,11 @@ class LyricsPanel(Adw.Bin):
             self._sync_tick_callback()
 
         elif track.plain_lyrics.strip():
-            self._mode_badge.set_label("Texto")
-            self._mode_badge.set_visible(True)
             self._render_plain_lyrics(track.plain_lyrics.strip())
             self._plain_scroll.get_vadjustment().set_value(0.0)
             self._stack.set_visible_child_name("plain")
 
         else:
-            self._mode_badge.set_visible(False)
             self._stack.set_visible_child_name("empty")
 
     def _render_plain_lyrics(self, text: str) -> None:
@@ -692,14 +820,18 @@ class LyricsPanel(Adw.Bin):
         if not (0 <= idx < len(self._synced_lines)):
             return
         start_ts, end_ts, _btn, lbl = self._synced_lines[idx]
+        if lbl.has_word_timing:
+            lbl.set_active_time(True, position)
+            return
         span = max(0.25, end_ts - start_ts)
         raw_p = max(0.0, min(1.0, (position - start_ts) / span))
         lbl.set_active_progress(True, raw_p)
 
     def _update_active_line(self, position: float, animate: bool) -> None:
         new_index = -1
-        for idx, (ts, _end_ts, _btn, _lbl) in enumerate(self._synced_lines):
-            if position + 0.12 >= ts:
+        for idx, (ts, _end_ts, _btn, lbl) in enumerate(self._synced_lines):
+            lead = 0.06 if lbl.has_word_timing else 0.12
+            if position + lead >= ts:
                 new_index = idx
             else:
                 break
@@ -716,25 +848,40 @@ class LyricsPanel(Adw.Bin):
                 btn.remove_css_class("upcoming")
                 if idx < new_index:
                     btn.add_css_class("past")
-                    lbl.set_active_progress(False, 1.0)
+                    if lbl.has_word_timing:
+                        lbl.set_active_time(False, 0.0)
+                    else:
+                        lbl.set_active_progress(False, 1.0)
                 elif idx == new_index:
                     btn.add_css_class("active")
-                    lbl.set_active_progress(True, 0.0)
+                    if lbl.has_word_timing:
+                        lbl.set_active_time(True, position)
+                    else:
+                        lbl.set_active_progress(True, 0.0)
                 else:
                     btn.add_css_class("upcoming")
-                    lbl.set_active_progress(False, 0.0)
+                    if lbl.has_word_timing:
+                        lbl.set_active_time(False, 0.0)
+                    else:
+                        lbl.set_active_progress(False, 0.0)
         else:
             if 0 <= prev_index < len(self._synced_lines):
                 _pts, _pend, pbtn, plbl = self._synced_lines[prev_index]
                 pbtn.remove_css_class("active")
                 pbtn.add_css_class("past" if prev_index < new_index else "upcoming")
-                plbl.set_active_progress(False, 1.0 if prev_index < new_index else 0.0)
+                if plbl.has_word_timing:
+                    plbl.set_active_time(False, 0.0)
+                else:
+                    plbl.set_active_progress(False, 1.0 if prev_index < new_index else 0.0)
             if 0 <= new_index < len(self._synced_lines):
                 _nts, _nend, nbtn, nlbl = self._synced_lines[new_index]
                 nbtn.remove_css_class("past")
                 nbtn.remove_css_class("upcoming")
                 nbtn.add_css_class("active")
-                nlbl.set_active_progress(True, 0.0)
+                if nlbl.has_word_timing:
+                    nlbl.set_active_time(True, position)
+                else:
+                    nlbl.set_active_progress(True, 0.0)
 
         if 0 <= new_index < len(self._synced_lines):
             target_btn = self._synced_lines[new_index][2]

@@ -25,7 +25,7 @@ from rondino.models import Album, Track, natural_sort_key
 
 logger = logging.getLogger(__name__)
 
-INDEX_VERSION = 3
+INDEX_VERSION = 4
 _THREAD_LOCAL = threading.local()
 
 _LOSSLESS_CODECS: frozenset[str] = frozenset({"FLAC", "ALAC", "WAV", "AIFF", "WAVPACK", "APE"})
@@ -65,6 +65,7 @@ _LRC_TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _LRC_OFFSET_RE = re.compile(r"^\s*\[offset:\s*([+-]?\d+)\s*\]\s*$", re.IGNORECASE)
 _LRC_META_RE = re.compile(r"^\s*\[[a-zA-Z]{1,10}:[^\]]*\]\s*$")
 _ENHANCED_WORD_TS_RE = re.compile(r"<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>\s*")
+_ENHANCED_WORD_TOKEN_RE = re.compile(r"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>")
 
 
 @dataclass
@@ -101,21 +102,268 @@ def _get_cover_cache_dir() -> Path:
     return cache_root
 
 
-def parse_lrc_text(raw_text: str) -> tuple[list[tuple[float, str]], str]:
-    """Parse LRC or plain lyrics text into (synced_lyrics, plain_lyrics).
+def _parse_ts_groups(mins_s: str, secs_s: str, frac_s: str | None) -> float:
+    mins = int(mins_s)
+    secs = int(secs_s)
+    frac = int(frac_s) / (10 ** len(frac_s)) if frac_s else 0.0
+    return mins * 60.0 + secs + frac
 
-    Supports:
-    - Standard `[mm:ss.xx]`, `[mm:ss.xxx]`, `[mm:ss:xx]`, and `[mm:ss]` tags
-    - Multiple timestamps on a single line (`[00:12.00][01:05.50]Chorus`)
-    - `[offset:+/-ms]` timing adjustments
-    - Enhanced LRC inline word timestamps (`<00:12.34>`)
+
+def _parse_ttml_time(raw: str | None) -> float | None:
+    """Parse TTML timestamp formats: 'HH:MM:SS.mmm', 'MM:SS.mmm', 'SS.mmm', or '12.5s'."""
+    if not raw:
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if s.endswith("ms"):
+        try:
+            return max(0.0, float(s[:-2]) / 1000.0)
+        except ValueError:
+            return None
+    if s.endswith("s"):
+        try:
+            return max(0.0, float(s[:-1]))
+        except ValueError:
+            return None
+    parts = s.split(":")
+    try:
+        if len(parts) == 3:
+            return max(0.0, int(parts[0]) * 3600.0 + int(parts[1]) * 60.0 + float(parts[2]))
+        if len(parts) == 2:
+            return max(0.0, int(parts[0]) * 60.0 + float(parts[1]))
+        if len(parts) == 1:
+            return max(0.0, float(parts[0]))
+    except ValueError:
+        return None
+    return None
+
+
+def _local_xml_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _get_ttm_role(elem) -> str:
+    for k, v in elem.attrib.items():
+        if _local_xml_tag(k) == "role":
+            return str(v or "").strip().casefold()
+    return ""
+
+
+def parse_ttml_lyrics(
+    ttml_xml: str,
+) -> tuple[list[tuple[float, str]], list[list[tuple[float, float, str]]], str]:
+    """Parse Apple Music / BetterLyrics / Unison TTML into (synced_lyrics, word_synced_lyrics, plain_lyrics)."""
+    import xml.etree.ElementTree as ET
+
+    cleaned = ttml_xml.strip()
+    if not cleaned:
+        return [], [], ""
+    try:
+        root = ET.fromstring(cleaned)
+    except ET.ParseError:
+        return [], [], ""
+
+    synced: list[tuple[float, str]] = []
+    word_lines: list[list[tuple[float, float, str]]] = []
+    plain_lines: list[str] = []
+
+    def _collect_spans(parent) -> list[tuple[float, float, str]]:
+        segs: list[tuple[float, float, str]] = []
+        for child in parent:
+            ctag = _local_xml_tag(child.tag)
+            if ctag != "span":
+                continue
+            role = _get_ttm_role(child)
+            if role in ("x-translation", "x-roman", "x-transliteration"):
+                continue
+            b_ts = _parse_ttml_time(child.attrib.get("begin"))
+            e_ts = _parse_ttml_time(child.attrib.get("end"))
+            # Nested spans (e.g. background vocal container <span ttm:role="x-bg">)
+            nested = _collect_spans(child)
+            if nested:
+                if child.text and child.text.strip():
+                    segs.append(
+                        (
+                            b_ts if b_ts is not None else nested[0][0],
+                            nested[0][0],
+                            child.text,
+                        )
+                    )
+                segs.extend(nested)
+                if child.tail:
+                    if segs:
+                        s0, e0, t0 = segs[-1]
+                        segs[-1] = (s0, e0, t0 + child.tail)
+                continue
+
+            txt = child.text or ""
+            tail = child.tail or ""
+            # Collapse newlines/tabs inside XML indentation into single spaces cleanly
+            txt = re.sub(r"[\r\n\t]+", " ", txt)
+            tail = re.sub(r"[\r\n\t]+", " ", tail)
+            if b_ts is not None:
+                seg_text = txt + (" " if tail and not txt.endswith(" ") else "")
+                if seg_text:
+                    end_val = e_ts if (e_ts is not None and e_ts > b_ts) else b_ts + 0.35
+                    segs.append((b_ts, end_val, seg_text))
+        return segs
+
+    for elem in root.iter():
+        if _local_xml_tag(elem.tag) != "p":
+            continue
+        p_begin = _parse_ttml_time(elem.attrib.get("begin"))
+        p_end = _parse_ttml_time(elem.attrib.get("end"))
+
+        segs = _collect_spans(elem)
+        if segs:
+            # Trim leading/trailing whitespace on the assembled line while keeping internal spaces exact
+            while segs and not segs[0][2].strip():
+                segs.pop(0)
+            while segs and not segs[-1][2].strip():
+                segs.pop()
+            if not segs:
+                continue
+            s0, e0, t0 = segs[0]
+            segs[0] = (s0, e0, t0.lstrip())
+            sl, el, tl = segs[-1]
+            segs[-1] = (sl, el, tl.rstrip())
+
+            line_text = "".join(seg[2] for seg in segs)
+            if not line_text.strip():
+                continue
+            line_start = p_begin if p_begin is not None else segs[0][0]
+            synced.append((max(0.0, line_start), line_text))
+            word_lines.append(segs)
+            continue
+
+        # Fallback: line-level <p> without word <span> children
+        raw_line = "".join(elem.itertext())
+        raw_line = re.sub(r"\s+", " ", raw_line).strip()
+        if not raw_line:
+            continue
+        if p_begin is not None:
+            synced.append((max(0.0, p_begin), raw_line))
+            word_lines.append([])
+        else:
+            plain_lines.append(raw_line)
+
+    if synced:
+        paired = sorted(zip(synced, word_lines), key=lambda item: item[0][0])
+        synced_out = [p[0] for p in paired]
+        words_out = [p[1] for p in paired]
+        has_any_words = any(bool(w) for w in words_out)
+        return synced_out, (words_out if has_any_words else []), ""
+
+    return [], [], "\n".join(plain_lines).strip()
+
+
+def format_lrc_rich(
+    synced_lyrics: list[tuple[float, str]],
+    word_synced_lyrics: list[list[tuple[float, float, str]]] | None = None,
+) -> str:
+    """Serialize synced (and optional word/syllable-synced) lyrics into Enhanced LRC format."""
+    if not synced_lyrics:
+        return ""
+
+    def _fmt(ts: float) -> str:
+        t = max(0.0, float(ts))
+        mins = int(t // 60)
+        secs = t - mins * 60
+        return f"{mins:02d}:{secs:05.2f}"
+
+    words_list = word_synced_lyrics or []
+    lines: list[str] = []
+    for idx, (ts, text) in enumerate(synced_lyrics):
+        segs = words_list[idx] if idx < len(words_list) else []
+        if segs:
+            parts: list[str] = []
+            for s_ts, _e_ts, seg_txt in segs:
+                parts.append(f"<{_fmt(s_ts)}>{seg_txt}")
+            last_end = segs[-1][1]
+            if last_end > segs[-1][0] + 0.01:
+                parts.append(f"<{_fmt(last_end)}>")
+            lines.append(f"[{_fmt(ts)}] {''.join(parts)}")
+        else:
+            lines.append(f"[{_fmt(ts)}] {text}")
+    return "\n".join(lines)
+
+
+def _parse_enhanced_line_segments(
+    body: str, line_ts: float
+) -> tuple[str, list[tuple[float, float, str]]]:
+    """Parse inline `<mm:ss.xx>` word/syllable tokens from a single LRC line body."""
+    tokens = list(_ENHANCED_WORD_TOKEN_RE.finditer(body))
+    if not tokens:
+        return body.strip(), []
+
+    raw_segs: list[tuple[float, str]] = []
+    # Optional leading text before the first inline <ts>
+    prefix = body[: tokens[0].start()].lstrip()
+    if prefix:
+        raw_segs.append((line_ts, prefix))
+
+    trailing_end: float | None = None
+    for i, m in enumerate(tokens):
+        ts = _parse_ts_groups(m.group(1), m.group(2), m.group(3))
+        nxt_start = tokens[i + 1].start() if i + 1 < len(tokens) else len(body)
+        chunk = body[m.end() : nxt_start]
+        if i == len(tokens) - 1 and not chunk.strip():
+            # Trailing `<mm:ss.xx>` end-of-line marker
+            trailing_end = ts
+            continue
+        if chunk:
+            raw_segs.append((ts, chunk))
+
+    if not raw_segs:
+        return "", []
+
+    # Strip trailing whitespace on the very last text segment
+    last_ts, last_txt = raw_segs[-1]
+    raw_segs[-1] = (last_ts, last_txt.rstrip())
+    # Strip leading whitespace on the very first segment
+    first_ts, first_txt = raw_segs[0]
+    raw_segs[0] = (first_ts, first_txt.lstrip())
+
+    raw_segs = [(ts, txt) for ts, txt in raw_segs if txt]
+    if not raw_segs:
+        return "", []
+
+    # Convert (start_ts, text) into (start_ts, end_ts, text)
+    out: list[tuple[float, float, str]] = []
+    for i, (s_ts, txt) in enumerate(raw_segs):
+        if i + 1 < len(raw_segs):
+            e_ts = raw_segs[i + 1][0]
+            if e_ts <= s_ts:
+                e_ts = s_ts + max(0.12, len(txt.strip()) * 0.06)
+        else:
+            if trailing_end is not None and trailing_end > s_ts:
+                e_ts = trailing_end
+            else:
+                e_ts = s_ts + max(0.28, min(1.4, len(txt.strip()) * 0.08 + 0.16))
+        out.append((s_ts, e_ts, txt))
+
+    plain_line = "".join(seg[2] for seg in out).strip()
+    return plain_line, out
+
+
+def parse_lrc_rich(
+    raw_text: str,
+) -> tuple[list[tuple[float, str]], list[list[tuple[float, float, str]]], str]:
+    """Parse LRC, Enhanced LRC (`<mm:ss.xx>`), TTML XML, or plain text into rich lyrics.
+
+    Returns `(synced_lyrics, word_synced_lyrics, plain_lyrics)`.
+    `word_synced_lyrics` is either empty (line-only) or aligned 1-to-1 with `synced_lyrics`.
     """
     cleaned = raw_text.strip()
     if not cleaned:
-        return [], ""
+        return [], [], ""
+
+    if cleaned.startswith("<") and "<tt" in cleaned[:300].lower():
+        return parse_ttml_lyrics(cleaned)
 
     offset_sec = 0.0
-    raw_synced: list[tuple[float, str]] = []
+    raw_entries: list[tuple[float, str, list[tuple[float, float, str]]]] = []
     plain_lines: list[str] = []
 
     for line in cleaned.splitlines():
@@ -129,28 +377,61 @@ def parse_lrc_text(raw_text: str) -> tuple[list[tuple[float, str]], str]:
 
         matches = list(_LRC_TIMESTAMP_RE.finditer(line))
         if matches:
-            text = _LRC_TIMESTAMP_RE.sub("", line)
-            text = _ENHANCED_WORD_TS_RE.sub("", text).strip()
-            if not text:
+            body = _LRC_TIMESTAMP_RE.sub("", line)
+            first_ts = _parse_ts_groups(
+                matches[0].group(1), matches[0].group(2), matches[0].group(3)
+            )
+            clean_text, base_segs = _parse_enhanced_line_segments(body, first_ts)
+            if not clean_text:
                 continue
             for m in matches:
-                mins = int(m.group(1))
-                secs = int(m.group(2))
-                frac_str = m.group(3)
-                frac = int(frac_str) / (10 ** len(frac_str)) if frac_str else 0.0
-                raw_synced.append((mins * 60.0 + secs + frac, text))
+                ts = _parse_ts_groups(m.group(1), m.group(2), m.group(3))
+                if base_segs:
+                    delta = ts - first_ts
+                    shifted = [
+                        (max(0.0, s + delta), max(0.0, e + delta), txt)
+                        for s, e, txt in base_segs
+                    ]
+                else:
+                    shifted = []
+                raw_entries.append((ts, clean_text, shifted))
         else:
             if _LRC_META_RE.match(line):
                 continue
             plain_lines.append(line.rstrip())
 
-    if raw_synced:
-        synced = [(max(0.0, ts - offset_sec), text) for ts, text in raw_synced]
-        synced.sort(key=lambda pair: pair[0])
-        return synced, ""
+    if raw_entries:
+        adjusted: list[tuple[float, str, list[tuple[float, float, str]]]] = []
+        for ts, txt, segs in raw_entries:
+            adj_ts = max(0.0, ts - offset_sec)
+            adj_segs = [
+                (max(0.0, s - offset_sec), max(0.0, e - offset_sec), wtxt)
+                for s, e, wtxt in segs
+            ]
+            adjusted.append((adj_ts, txt, adj_segs))
+        adjusted.sort(key=lambda entry: entry[0])
+
+        # Clamp the final word end time of each line so it never bleeds past the next line's start
+        for idx in range(len(adjusted) - 1):
+            segs = adjusted[idx][2]
+            next_start = adjusted[idx + 1][0]
+            if segs and segs[-1][1] > next_start > segs[-1][0]:
+                s_last, _e_last, t_last = segs[-1]
+                segs[-1] = (s_last, next_start, t_last)
+
+        synced = [(e[0], e[1]) for e in adjusted]
+        word_lines = [e[2] for e in adjusted]
+        has_any_words = any(bool(w) for w in word_lines)
+        return synced, (word_lines if has_any_words else []), ""
 
     plain = "\n".join(plain_lines).strip()
-    return [], plain
+    return [], [], plain
+
+
+def parse_lrc_text(raw_text: str) -> tuple[list[tuple[float, str]], str]:
+    """Parse LRC, Enhanced LRC, TTML, or plain lyrics text into (synced_lyrics, plain_lyrics)."""
+    synced, _words, plain = parse_lrc_rich(raw_text)
+    return synced, plain
 
 
 def _read_text_file(path: Path) -> str:
@@ -164,16 +445,18 @@ def _read_text_file(path: Path) -> str:
     return ""
 
 
-def _find_sidecar_lyrics(audio_path: Path, dir_entries: dict[str, Path]) -> tuple[list[tuple[float, str]], str]:
-    """Look for a matching `.lrc` (or `.txt`) sidecar file next to `audio_path`."""
+def _find_sidecar_lyrics(
+    audio_path: Path, dir_entries: dict[str, Path]
+) -> tuple[list[tuple[float, str]], list[list[tuple[float, float, str]]], str]:
+    """Look for a matching `.lrc`, `.ttml`, or `.txt` sidecar file next to `audio_path`."""
     stem_cf = audio_path.stem.casefold()
-    for ext in (".lrc", ".txt"):
+    for ext in (".lrc", ".ttml", ".txt"):
         candidate = dir_entries.get(f"{stem_cf}{ext}")
         if candidate is not None and candidate.is_file():
             raw = _read_text_file(candidate)
             if raw.strip():
-                return parse_lrc_text(raw)
-    return [], ""
+                return parse_lrc_rich(raw)
+    return [], [], ""
 
 
 def _find_folder_cover(dir_entries: dict[str, Path]) -> str:
@@ -422,9 +705,9 @@ def _write_library_index(entries: dict[str, dict]) -> None:
 
 
 def _sidecar_signature(audio_path: Path, dir_entries: dict[str, Path]) -> str:
-    """Return a compact mtime signature for matching non-empty .lrc/.txt sidecars."""
+    """Return a compact mtime signature for matching non-empty .lrc/.ttml/.txt sidecars."""
     stem_cf = audio_path.stem.casefold()
-    for ext in (".lrc", ".txt"):
+    for ext in (".lrc", ".ttml", ".txt"):
         candidate = dir_entries.get(f"{stem_cf}{ext}")
         if candidate is not None and candidate.is_file():
             try:
@@ -437,6 +720,22 @@ def _sidecar_signature(audio_path: Path, dir_entries: dict[str, Path]) -> str:
     return ""
 
 
+def _parse_stored_word_lyrics(raw: object) -> list[list[tuple[float, float, str]]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[list[tuple[float, float, str]]] = []
+    for line in raw:
+        if not isinstance(line, list):
+            out.append([])
+            continue
+        segs: list[tuple[float, float, str]] = []
+        for seg in line:
+            if isinstance(seg, (list, tuple)) and len(seg) == 3:
+                segs.append((float(seg[0]), float(seg[1]), str(seg[2])))
+        out.append(segs)
+    return out if any(bool(l) for l in out) else []
+
+
 def _entry_to_track(entry: dict) -> Track:
     synced_raw = entry.get("synced_lyrics") or []
     synced = [
@@ -444,6 +743,7 @@ def _entry_to_track(entry: dict) -> Track:
         for p in synced_raw
         if isinstance(p, (list, tuple)) and len(p) == 2
     ]
+    word_synced = _parse_stored_word_lyrics(entry.get("word_synced_lyrics"))
     return Track(
         track_id=str(entry.get("track_id") or ""),
         title=str(entry.get("title") or ""),
@@ -471,6 +771,7 @@ def _entry_to_track(entry: dict) -> Track:
         bitrate=int(entry.get("bitrate") or 0),
         is_lossless=bool(entry.get("is_lossless") or False),
         synced_lyrics=synced,
+        word_synced_lyrics=word_synced,
         plain_lyrics=str(entry.get("plain_lyrics") or ""),
     )
 
@@ -509,6 +810,11 @@ def _track_to_entry(
         "bitrate": track.bitrate,
         "is_lossless": track.is_lossless,
         "synced_lyrics": [[ts, txt] for ts, txt in track.synced_lyrics],
+        "word_synced_lyrics": (
+            [[[s, e, t] for s, e, t in line] for line in track.word_synced_lyrics]
+            if track.word_synced_lyrics
+            else []
+        ),
         "plain_lyrics": track.plain_lyrics,
     }
 
@@ -700,12 +1006,14 @@ def _discover_single_file(
     if not cover_path:
         cover_path = folder_cover
 
-    # Lyrics priority: sidecar .lrc/.txt -> embedded lyrics tag
-    synced_lyrics, plain_lyrics = _find_sidecar_lyrics(audio_path, dir_entries)
+    # Lyrics priority: sidecar .lrc/.ttml/.txt -> embedded lyrics tag
+    synced_lyrics, word_synced_lyrics, plain_lyrics = _find_sidecar_lyrics(
+        audio_path, dir_entries
+    )
     if not synced_lyrics and not plain_lyrics:
         embedded = _extract_embedded_lyrics(tags)
         if embedded:
-            synced_lyrics, plain_lyrics = parse_lrc_text(embedded)
+            synced_lyrics, word_synced_lyrics, plain_lyrics = parse_lrc_rich(embedded)
 
     track_id = f"trk-{hashlib.sha256(str(audio_path).encode('utf-8')).hexdigest()[:12]}"
 
@@ -736,6 +1044,7 @@ def _discover_single_file(
         bitrate=bitrate,
         is_lossless=is_lossless,
         synced_lyrics=synced_lyrics,
+        word_synced_lyrics=word_synced_lyrics,
         plain_lyrics=plain_lyrics,
     )
     entry = _track_to_entry(track, mtime_ns, file_size, sidecar_sig, folder_cover)
