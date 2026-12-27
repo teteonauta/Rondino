@@ -1931,6 +1931,42 @@ class LibraryManager(GObject.Object):
         copied_paths: list[Path] = []
         already_present = 0
 
+        def _norm_meta(s: str) -> str:
+            return " ".join(s.strip().casefold().split())
+
+        def _meta_identity(trk: Track | None) -> tuple[str, str, str] | None:
+            if trk is None:
+                return None
+            t = _norm_meta(trk.title)
+            a = _norm_meta(trk.artist)
+            alb = _norm_meta(trk.album)
+            if not t:
+                return None
+            return (t, a, alb)
+
+        # Index existing library tracks by metadata identity (title, artist, album) + duration
+        # so re-dropping a song whose cover art was edited never duplicates it!
+        existing_by_meta: dict[tuple[str, str, str], list[tuple[int, Path | None]]] = defaultdict(list)
+        for lib_trk in self.tracks:
+            ident = _meta_identity(lib_trk)
+            if ident is not None:
+                existing_by_meta[ident].append(
+                    (int(lib_trk.duration), uri_to_local_path(lib_trk.uri))
+                )
+
+        def _copy_lrc_if_missing(src_audio: Path, existing_audio: Path | None) -> None:
+            if existing_audio is None:
+                return
+            src_lrc = self._find_sidecar_lrc(src_audio)
+            if src_lrc is None:
+                return
+            dest_lrc = existing_audio.with_suffix(".lrc")
+            if not dest_lrc.exists():
+                try:
+                    shutil.copy2(src_lrc, dest_lrc)
+                except OSError:
+                    pass
+
         for src in expanded:
             # Skip copying if file is already inside any watched music folder or indexed by URI
             inside_library = any(
@@ -1941,6 +1977,24 @@ class LibraryManager(GObject.Object):
                 continue
 
             meta_track = discover_audio_file(src)
+
+            # Check if an existing track in the library already has the exact same metadata
+            # identity (title + artist + album + ~same duration) — e.g. only cover art was changed!
+            src_ident = _meta_identity(meta_track)
+            if src_ident is not None and src_ident in existing_by_meta:
+                src_dur = int(meta_track.duration) if meta_track is not None else 0
+                matched_existing: Path | None = None
+                is_same_track = False
+                for ex_dur, ex_path in existing_by_meta[src_ident]:
+                    if src_dur <= 0 or ex_dur <= 0 or abs(src_dur - ex_dur) <= 2:
+                        is_same_track = True
+                        matched_existing = ex_path
+                        break
+                if is_same_track:
+                    _copy_lrc_if_missing(src, matched_existing)
+                    already_present += 1
+                    continue
+
             raw_artist = ""
             raw_album = ""
             if meta_track is not None:
@@ -1957,17 +2011,23 @@ class LibraryManager(GObject.Object):
                 logger.warning("Não foi possível criar pasta %s: %s", target_dir, exc)
                 continue
 
-            dest_file = target_dir / src.name
+            def _same_song_file(path_a: Path, path_b: Path) -> bool:
+                if self._files_identical(path_a, path_b):
+                    return True
+                if src_ident is None:
+                    return False
+                other_meta = discover_audio_file(path_b)
+                other_ident = _meta_identity(other_meta)
+                if other_ident != src_ident:
+                    return False
+                d_a = int(meta_track.duration) if meta_track is not None else 0
+                d_b = int(other_meta.duration) if other_meta is not None else 0
+                return d_a <= 0 or d_b <= 0 or abs(d_a - d_b) <= 2
+
+            dest_file: Path | None = target_dir / src.name
             if dest_file.exists():
-                if self._files_identical(src, dest_file):
-                    # Copy sidecar .lrc if the source has one and destination doesn't yet
-                    src_lrc = self._find_sidecar_lrc(src)
-                    dest_lrc = dest_file.with_suffix(".lrc")
-                    if src_lrc is not None and not dest_lrc.exists():
-                        try:
-                            shutil.copy2(src_lrc, dest_lrc)
-                        except OSError:
-                            pass
+                if _same_song_file(src, dest_file):
+                    _copy_lrc_if_missing(src, dest_file)
                     already_present += 1
                     continue
                 counter = 2
@@ -1976,9 +2036,10 @@ class LibraryManager(GObject.Object):
                     if not cand.exists():
                         dest_file = cand
                         break
-                    if self._files_identical(src, cand):
+                    if _same_song_file(src, cand):
+                        _copy_lrc_if_missing(src, cand)
                         already_present += 1
-                        dest_file = None  # type: ignore[assignment]
+                        dest_file = None
                         break
                     counter += 1
                 if dest_file is None:
@@ -1999,6 +2060,10 @@ class LibraryManager(GObject.Object):
                 except OSError as exc:
                     logger.warning("Falha ao copiar letra %s: %s", src_lrc, exc)
 
+            if src_ident is not None:
+                existing_by_meta[src_ident].append(
+                    (int(meta_track.duration) if meta_track is not None else 0, dest_file)
+                )
             copied_paths.append(dest_file)
 
         return copied_paths, len(copied_paths), already_present

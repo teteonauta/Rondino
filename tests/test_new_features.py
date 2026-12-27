@@ -218,8 +218,43 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                     self.assertEqual(imported3, 0)
                     self.assertEqual(already3, 1)
                     self.assertEqual(copied3, [])
+
+                    # Even if the cover/bytes of the library file changed (different hash!),
+                    # re-dropping the original song with same title/artist/album/duration must NOT duplicate!
+                    expected_audio.write_bytes(expected_audio.read_bytes() + b"\x00" * 128)
+                    with patch("rondino.scanner.discover_audio_file", return_value=fake_meta):
+                        copied4, imported4, already4 = lib.import_external_audio_paths([wav_file])
+                    self.assertEqual(imported4, 0)
+                    self.assertEqual(already4, 1)
+                    self.assertEqual(copied4, [])
+                    self.assertFalse(expected_audio.with_name("track01 (2).wav").exists())
                 finally:
                     lib.shutdown()
+
+    def test_online_services_preferences_persist(self) -> None:
+        from rondino.preferences import PreferencesStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("rondino.preferences.GLib.get_user_config_dir", return_value=tmp):
+                prefs = PreferencesStore()
+                self.assertTrue(prefs.service_lrclib)
+                self.assertTrue(prefs.service_deezer)
+                self.assertTrue(prefs.service_itunes)
+                self.assertTrue(prefs.service_musicbrainz)
+                self.assertTrue(prefs.service_wikipedia)
+                self.assertTrue(prefs.has_any_metadata_service)
+                self.assertTrue(prefs.has_any_artist_service)
+
+                prefs.service_lrclib = False
+                prefs.service_deezer = False
+                prefs.service_itunes = False
+                prefs.service_musicbrainz = False
+                prefs.service_wikipedia = False
+
+                reloaded = PreferencesStore()
+                self.assertFalse(reloaded.service_lrclib)
+                self.assertFalse(reloaded.has_any_metadata_service)
+                self.assertFalse(reloaded.has_any_artist_service)
 
 
 if __name__ == "__main__":

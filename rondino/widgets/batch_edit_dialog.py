@@ -12,6 +12,8 @@ from gi.repository import Adw, Gio, Gtk
 from rondino.artwork import load_square_image_texture
 from rondino.library import LibraryManager
 from rondino.models import Track
+from rondino.online_metadata import TrackMetadataCandidate
+from rondino.widgets.online_metadata_dialog import OnlineCandidatePickerDialog
 
 _RATING_OPTIONS: tuple[tuple[str | None, str], ...] = (
     (None, "Sem classificação"),
@@ -52,6 +54,7 @@ class BatchTrackEditDialog(Adw.Dialog):
             content_height=610,
         )
         self._parent = parent
+        self._prefs = getattr(parent, "_prefs", None)
         self._library = library
         self._tracks = list(tracks)
         self._on_toast = on_toast
@@ -90,6 +93,18 @@ class BatchTrackEditDialog(Adw.Dialog):
             title="Informações Compartilhadas",
             description=f"{subtitle_text}. Somente os campos marcados serão alterados.",
         )
+
+        if self._prefs is not None and self._prefs.has_any_metadata_service:
+            online_btn = Gtk.Button(
+                valign=Gtk.Align.CENTER,
+                tooltip_text="Buscar capa e metadados do álbum online",
+            )
+            online_btn.add_css_class("flat")
+            online_btn.set_child(
+                Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar online")
+            )
+            online_btn.connect("clicked", self._on_search_album_online)
+            cover_group.set_header_suffix(online_btn)
 
         self._cover_check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
         self._cover_row = Adw.ActionRow(
@@ -195,6 +210,57 @@ class BatchTrackEditDialog(Adw.Dialog):
                     self._cover_preview.set_from_paintable(tex)
 
         dlg.open(self._parent, None, _done)
+
+    def _on_search_album_online(self, _btn: Gtk.Button) -> None:
+        if self._prefs is None:
+            return
+        alb_q = self._entries["album"].get_text().strip() or _common_str([t.album for t in self._tracks])
+        art_q = (
+            self._entries["album_artist"].get_text().strip()
+            or self._entries["artist"].get_text().strip()
+            or _common_str([t.artist for t in self._tracks])
+        )
+        dlg = OnlineCandidatePickerDialog(
+            parent=self._parent,
+            prefs=self._prefs,
+            mode="album",
+            initial_album=alb_q,
+            initial_artist=art_q,
+            on_apply=self._on_online_album_applied,
+        )
+        dlg.present(self)
+
+    def _on_online_album_applied(
+        self, cand: TrackMetadataCandidate, local_cover: str, fields: set[str]
+    ) -> None:
+        if "cover" in fields and local_cover:
+            self._chosen_cover_path = local_cover
+            self._cover_check.set_active(True)
+            tex = load_square_image_texture(local_cover, size=80)
+            if tex is not None:
+                self._cover_preview.set_from_paintable(tex)
+        if "names" in fields:
+            if cand.album:
+                self._entries["album"].set_text(cand.album)
+                self._checks["album"].set_active(True)
+            if cand.artist:
+                self._entries["artist"].set_text(cand.artist)
+                self._checks["artist"].set_active(True)
+            if cand.album_artist:
+                self._entries["album_artist"].set_text(cand.album_artist)
+                self._checks["album_artist"].set_active(True)
+        if "genre_year" in fields:
+            if cand.genre:
+                self._entries["genre"].set_text(cand.genre)
+                self._checks["genre"].set_active(True)
+            if cand.year > 0:
+                self._year_row.set_value(float(cand.year))
+                self._year_check.set_active(True)
+        if "rating" in fields and cand.content_rating in ("explicit", "clean"):
+            self._rating_row.set_selected(
+                1 if cand.content_rating == "explicit" else 2
+            )
+            self._rating_check.set_active(True)
 
     def _on_save(self, _btn: Gtk.Button) -> None:
         changes: dict[str, object] = {}

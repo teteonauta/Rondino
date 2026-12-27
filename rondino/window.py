@@ -791,9 +791,11 @@ class RondinoWindow(Adw.ApplicationWindow):
             on_folders_changed=self._on_music_folders_changed,
             on_show_track_covers_changed=self._on_show_track_covers_changed,
             player=self._player,
+            library=self._library,
             on_open_maintenance=self._open_maintenance_dialog,
             on_sidebar_changed=self._on_sidebar_prefs_changed,
             on_visual_prefs_changed=self._on_visual_prefs_changed,
+            on_toast=self.show_toast,
         )
         dialog.present(self)
 

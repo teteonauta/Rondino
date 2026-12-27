@@ -28,10 +28,12 @@ from rondino.audio_effects import (
     detect_matching_preset,
     get_preset_bands,
 )
+from rondino.library import LibraryManager
 from rondino.models import format_duration
 from rondino.player import PlayerController
 from rondino.preferences import DEFAULT_LIBRARY_ORDER, STARTUP_VIEW_OPTIONS, PreferencesStore
 from rondino.scanner import get_music_directory
+from rondino.widgets.online_metadata_dialog import BatchOnlineMetadataDialog
 from rondino.widgets.sidebar import LIBRARY_ITEMS_META
 
 
@@ -71,23 +73,27 @@ class PreferencesDialog(Adw.Dialog):
         on_folders_changed,
         on_show_track_covers_changed=None,
         player: PlayerController | None = None,
+        library: LibraryManager | None = None,
         on_open_maintenance=None,
         on_sidebar_changed=None,
         on_visual_prefs_changed=None,
+        on_toast=None,
     ) -> None:
         super().__init__(
             title="Configurações",
-            content_width=620,
-            content_height=650,
+            content_width=640,
+            content_height=660,
         )
         self._parent = parent
         self._prefs = prefs
         self._player = player
+        self._library = library
         self._on_folders_changed = on_folders_changed
         self._on_show_track_covers_changed = on_show_track_covers_changed
         self._on_open_maintenance = on_open_maintenance
         self._on_sidebar_changed = on_sidebar_changed
         self._on_visual_prefs_changed = on_visual_prefs_changed
+        self._on_toast = on_toast
         self._rows: list[Gtk.Widget] = []
         self._sidebar_item_switches: dict[str, Adw.SwitchRow] = {}
         self._search_entries: list[tuple[Gtk.Widget, Adw.PreferencesGroup, str, str]] = []
@@ -110,6 +116,7 @@ class PreferencesDialog(Adw.Dialog):
         self._tab_toggle.add_css_class("round")
         self._tab_toggle.add(Adw.Toggle(name="library", label="Biblioteca"))
         self._tab_toggle.add(Adw.Toggle(name="audio", label="Áudio"))
+        self._tab_toggle.add(Adw.Toggle(name="services", label="Serviços"))
         header.set_title_widget(self._tab_toggle)
         toolbar.add_top_bar(header)
 
@@ -134,6 +141,7 @@ class PreferencesDialog(Adw.Dialog):
         self._view_stack = Adw.ViewStack()
         self._view_stack.add_named(self._build_library_page(), "library")
         self._view_stack.add_named(self._build_audio_page(), "audio")
+        self._view_stack.add_named(self._build_services_page(), "services")
 
         self._tab_toggle.bind_property(
             "active-name",
@@ -225,7 +233,7 @@ class PreferencesDialog(Adw.Dialog):
             return
 
         group_has_match: dict[Adw.PreferencesGroup, bool] = {}
-        page_has_match: dict[str, bool] = {"library": False, "audio": False}
+        page_has_match: dict[str, bool] = {"library": False, "audio": False, "services": False}
 
         # Check folder group text too
         folder_blob = _normalize_search_text(
@@ -248,7 +256,7 @@ class PreferencesDialog(Adw.Dialog):
         for grp, _page in self._search_groups:
             grp.set_visible(bool(group_has_match.get(grp, False)))
 
-        any_match = page_has_match["library"] or page_has_match["audio"]
+        any_match = page_has_match["library"] or page_has_match["audio"] or page_has_match["services"]
         if not any_match:
             self._content_stack.set_visible_child_name("no-results")
             return
@@ -256,7 +264,11 @@ class PreferencesDialog(Adw.Dialog):
         self._content_stack.set_visible_child_name("pages")
         cur_page = self._view_stack.get_visible_child_name() or "library"
         if not page_has_match.get(cur_page, False):
-            target = "audio" if page_has_match["audio"] else "library"
+            target = (
+                "services"
+                if page_has_match["services"]
+                else ("audio" if page_has_match["audio"] else "library")
+            )
             self._tab_toggle.set_active_name(target)
 
     def add_toast(self, toast: Adw.Toast) -> None:
@@ -746,6 +758,154 @@ class PreferencesDialog(Adw.Dialog):
         page.add(sleep_group)
 
         return page
+
+    # ------------------------------------------------------------------
+    # Page 3: Serviços (Fontes Online + Busca Automática com Prévia)
+    # ------------------------------------------------------------------
+
+    def _build_services_page(self) -> Adw.PreferencesPage:
+        page = Adw.PreferencesPage(
+            name="services",
+            title="Serviços",
+            icon_name="network-server-symbolic",
+        )
+
+        # --- Group 1: Fontes Online (efeito imediato, sem reiniciar) ---
+        providers_group = Adw.PreferencesGroup(
+            title="Fontes Online",
+            description=(
+                "Ative ou desative serviços gratuitos para buscar letras, capas, metadados "
+                "e fotos de artistas. As alterações valem na hora, sem precisar reiniciar."
+            ),
+        )
+
+        service_specs = (
+            (
+                "service_lrclib",
+                "LRCLIB",
+                "Letras sincronizadas (.lrc) e em texto sob demanda",
+                "lrclib letras sincronizadas texto",
+            ),
+            (
+                "service_deezer",
+                "Deezer",
+                "Fotos oficiais de artistas em alta resolução, capas de álbuns e metadados",
+                "deezer foto artista capa album metadados",
+            ),
+            (
+                "service_itunes",
+                "iTunes / Apple Music",
+                "Capas em alta qualidade, ano, gênero e classificação (E / C)",
+                "itunes apple music capa ano genero explicito",
+            ),
+            (
+                "service_musicbrainz",
+                "MusicBrainz e Cover Art Archive",
+                "Enciclopédia aberta de metadados, lançamentos e capas oficiais",
+                "musicbrainz cover art archive capa metadados enciclopedia",
+            ),
+            (
+                "service_wikipedia",
+                "Wikipédia",
+                "Biografias de artistas em português",
+                "wikipedia biografia descricao artista portugues",
+            ),
+        )
+
+        for attr, title, subtitle, keywords in service_specs:
+            sw = Adw.SwitchRow(
+                title=title,
+                subtitle=subtitle,
+                active=bool(getattr(self._prefs, attr)),
+            )
+            sw.connect("notify::active", self._on_service_toggled, attr)
+            providers_group.add(sw)
+            self._register_searchable(sw, providers_group, "services", f"servicos extensoes apis {keywords}")
+
+        page.add(providers_group)
+
+        # --- Group 2: Busca Automática na Biblioteca (com prévia antes de aplicar) ---
+        batch_group = Adw.PreferencesGroup(
+            title="Busca Automática na Biblioteca",
+            description=(
+                "Procura informações faltando na sua biblioteca usando as fontes ativas acima "
+                "e exibe uma prévia para você escolher o que aplicar."
+            ),
+        )
+
+        self._batch_artists_row = Adw.ActionRow(
+            title="Buscar fotos e biografias de artistas",
+            subtitle="Preenche foto oficial e biografia em português para artistas sem perfil",
+            activatable=True,
+        )
+        self._batch_artists_row.add_prefix(Gtk.Image.new_from_icon_name("avatar-default-symbolic"))
+        self._batch_artists_row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+        self._batch_artists_row.connect("activated", lambda _r: self._open_batch_online("artists"))
+        batch_group.add(self._batch_artists_row)
+        self._register_searchable(
+            self._batch_artists_row,
+            batch_group,
+            "services",
+            "buscar artistas foto biografia automatico previa",
+        )
+
+        self._batch_albums_row = Adw.ActionRow(
+            title="Buscar capas e metadados de álbuns",
+            subtitle="Procura capas faltando, ano, gênero e classificação para seus álbuns",
+            activatable=True,
+        )
+        self._batch_albums_row.add_prefix(Gtk.Image.new_from_icon_name("media-optical-symbolic"))
+        self._batch_albums_row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+        self._batch_albums_row.connect("activated", lambda _r: self._open_batch_online("albums"))
+        batch_group.add(self._batch_albums_row)
+        self._register_searchable(
+            self._batch_albums_row,
+            batch_group,
+            "services",
+            "buscar albuns capas metadados ano genero automatico previa",
+        )
+
+        self._batch_lyrics_row = Adw.ActionRow(
+            title="Buscar letras faltando",
+            subtitle="Procura letras sincronizadas no LRCLIB para faixas sem letra",
+            activatable=True,
+        )
+        self._batch_lyrics_row.add_prefix(Gtk.Image.new_from_icon_name("rondino-lyrics-symbolic"))
+        self._batch_lyrics_row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+        self._batch_lyrics_row.connect("activated", lambda _r: self._open_batch_online("lyrics"))
+        batch_group.add(self._batch_lyrics_row)
+        self._register_searchable(
+            self._batch_lyrics_row,
+            batch_group,
+            "services",
+            "buscar letras lrclib sincronizadas automatico previa",
+        )
+
+        self._sync_services_batch_sensitivity()
+        page.add(batch_group)
+        return page
+
+    def _on_service_toggled(self, row: Adw.SwitchRow, _pspec: object, attr: str) -> None:
+        setattr(self._prefs, attr, bool(row.get_active()))
+        self._sync_services_batch_sensitivity()
+
+    def _sync_services_batch_sensitivity(self) -> None:
+        has_lib = self._library is not None
+        self._batch_artists_row.set_sensitive(has_lib and self._prefs.has_any_artist_service)
+        self._batch_albums_row.set_sensitive(has_lib and self._prefs.has_any_metadata_service)
+        self._batch_lyrics_row.set_sensitive(has_lib and self._prefs.service_lrclib)
+
+    def _open_batch_online(self, mode: str) -> None:
+        if self._library is None:
+            return
+        dlg = BatchOnlineMetadataDialog(
+            parent=self._parent,
+            library=self._library,
+            prefs=self._prefs,
+            mode=mode,
+            on_toast=self._on_toast,
+        )
+        dlg.present(self)
 
     # ------------------------------------------------------------------
     # Audio Settings Handlers

@@ -18,9 +18,11 @@ from rondino.artwork import get_playlist_cover_texture, load_square_image_textur
 from rondino.library import LibraryManager
 from rondino.lrclib import fetch_lyrics_online
 from rondino.models import Track, format_duration
+from rondino.online_metadata import TrackMetadataCandidate
 from rondino.scanner import cache_cover_file, parse_lrc_text
 from rondino.smart_playlists import parse_duration_value
 from rondino.widgets.context_menu import popup_context_menu
+from rondino.widgets.online_metadata_dialog import OnlineCandidatePickerDialog
 
 
 def format_lyrics_for_editor(track: Track) -> str:
@@ -65,6 +67,7 @@ class TrackInfoDialog(Adw.Dialog):
             content_height=660,
         )
         self._parent = parent
+        self._prefs = getattr(parent, "_prefs", None)
         self._track = track
         self._library = library
         self._on_saved = on_saved
@@ -161,9 +164,10 @@ class TrackInfoDialog(Adw.Dialog):
         cover_frame.append(self._preview_img)
         cover_section.append(cover_frame)
 
-        btn_row = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=8,
+        btn_row = Adw.WrapBox(
+            child_spacing=8,
+            line_spacing=6,
+            align=0.5,
             halign=Gtk.Align.CENTER,
         )
         pick_btn = Gtk.Button()
@@ -178,6 +182,18 @@ class TrackInfoDialog(Adw.Dialog):
         self._remove_cover_btn.add_css_class("pill")
         self._remove_cover_btn.connect("clicked", self._on_remove_cover)
         btn_row.append(self._remove_cover_btn)
+
+        has_meta_svc = bool(getattr(self._prefs, "has_any_metadata_service", True))
+        self._search_online_btn = Gtk.Button(
+            tooltip_text="Buscar capa e metadados nas fontes online ativas",
+            visible=has_meta_svc,
+        )
+        self._search_online_btn.add_css_class("pill")
+        self._search_online_btn.set_child(
+            Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar online")
+        )
+        self._search_online_btn.connect("clicked", self._on_search_metadata_online)
+        btn_row.append(self._search_online_btn)
         cover_section.append(btn_row)
 
         # Cover history container (populated dynamically; right-click to delete)
@@ -397,9 +413,11 @@ class TrackInfoDialog(Adw.Dialog):
             hexpand=True,
         )
 
+        lrclib_enabled = bool(getattr(self._prefs, "service_lrclib", True))
         self._fetch_lyrics_btn = Gtk.Button(
             tooltip_text="Buscar letra sincronizada sob demanda via LRCLIB",
             valign=Gtk.Align.CENTER,
+            visible=lrclib_enabled,
         )
         self._fetch_lyrics_btn.set_child(
             Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar letra online")
@@ -424,6 +442,57 @@ class TrackInfoDialog(Adw.Dialog):
         box.append(lyrics_actions)
 
         return box
+
+    def _on_search_metadata_online(self, _btn: Gtk.Button) -> None:
+        if self._prefs is None:
+            return
+        dlg = OnlineCandidatePickerDialog(
+            parent=self._parent,
+            prefs=self._prefs,
+            mode="track",
+            initial_title=self._title_row.get_text().strip() or self._track.title,
+            initial_artist=self._artist_row.get_text().strip() or self._track.artist,
+            initial_album=self._album_row.get_text().strip() or self._track.album,
+            on_apply=self._on_online_metadata_applied,
+        )
+        dlg.present(self)
+
+    def _on_online_metadata_applied(
+        self, cand: TrackMetadataCandidate, local_cover: str, fields: set[str]
+    ) -> None:
+        if "cover" in fields and local_cover:
+            cached = cache_cover_file(local_cover)
+            self._cover_path = cached or local_cover
+            if self._cover_path and self._cover_path not in self._history_paths:
+                self._history_paths.insert(0, self._cover_path)
+            self._rebuild_history_strip()
+            self._refresh_cover_preview()
+        if "names" in fields:
+            if cand.title:
+                self._title_row.set_text(cand.title)
+            if cand.artist:
+                self._artist_row.set_text(cand.artist)
+            if cand.album_artist:
+                self._album_artist_row.set_text(cand.album_artist)
+            if cand.album:
+                self._album_row.set_text(cand.album)
+            if cand.composer:
+                self._composer_row.set_text(cand.composer)
+        if "genre_year" in fields:
+            if cand.genre:
+                self._genre_row.set_text(cand.genre)
+            if cand.year > 0:
+                self._year_row.set_value(float(cand.year))
+        if "track_num" in fields:
+            if cand.track_number > 0:
+                self._track_num_row.set_value(float(cand.track_number))
+            if cand.disc_number > 0:
+                self._disc_num_row.set_value(float(cand.disc_number))
+        if "rating" in fields and cand.content_rating in ("explicit", "clean"):
+            self._content_rating_row.set_selected(
+                1 if cand.content_rating == "explicit" else 2
+            )
+        self._update_save_sensitivity()
 
     def _on_fetch_lyrics_online(self, _btn: Gtk.Button) -> None:
         self._fetch_lyrics_btn.set_sensitive(False)

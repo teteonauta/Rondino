@@ -12,6 +12,8 @@ from gi.repository import Adw, Gio, Gtk
 from rondino.artwork import get_item_cover_texture, load_square_image_texture
 from rondino.library import LibraryManager
 from rondino.models import Album
+from rondino.online_metadata import ArtistInfoCandidate
+from rondino.widgets.online_metadata_dialog import OnlineCandidatePickerDialog
 
 
 class ArtistEditorDialog(Adw.Dialog):
@@ -31,6 +33,7 @@ class ArtistEditorDialog(Adw.Dialog):
             content_height=520,
         )
         self._parent = parent
+        self._prefs = getattr(parent, "_prefs", None)
         self._artist_name = artist_name
         self._fallback_album = fallback_album
         self._library = library
@@ -86,9 +89,10 @@ class ArtistEditorDialog(Adw.Dialog):
         avatar_frame.append(self._preview_img)
         photo_sec.append(avatar_frame)
 
-        btn_row = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=8,
+        btn_row = Adw.WrapBox(
+            child_spacing=8,
+            line_spacing=6,
+            align=0.5,
             halign=Gtk.Align.CENTER,
         )
         pick_btn = Gtk.Button()
@@ -103,6 +107,18 @@ class ArtistEditorDialog(Adw.Dialog):
         self._remove_photo_btn.add_css_class("pill")
         self._remove_photo_btn.connect("clicked", self._on_remove_photo)
         btn_row.append(self._remove_photo_btn)
+
+        has_artist_svc = bool(getattr(self._prefs, "has_any_artist_service", True))
+        self._search_online_btn = Gtk.Button(
+            tooltip_text="Buscar foto oficial e biografia online",
+            visible=has_artist_svc,
+        )
+        self._search_online_btn.add_css_class("pill")
+        self._search_online_btn.set_child(
+            Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar online")
+        )
+        self._search_online_btn.connect("clicked", self._on_search_artist_online)
+        btn_row.append(self._search_online_btn)
         photo_sec.append(btn_row)
         body.append(photo_sec)
 
@@ -193,6 +209,28 @@ class ArtistEditorDialog(Adw.Dialog):
         if path:
             self._photo_path = path
             self._refresh_photo_preview()
+
+    def _on_search_artist_online(self, _btn: Gtk.Button) -> None:
+        if self._prefs is None:
+            return
+        query_name = self._name_row.get_text().strip() or self._artist_name
+        dlg = OnlineCandidatePickerDialog(
+            parent=self._parent,
+            prefs=self._prefs,
+            mode="artist",
+            initial_artist=query_name,
+            on_apply=self._on_online_artist_applied,
+        )
+        dlg.present(self)
+
+    def _on_online_artist_applied(
+        self, cand: ArtistInfoCandidate, local_photo: str, fields: set[str]
+    ) -> None:
+        if "photo" in fields and local_photo:
+            self._photo_path = local_photo
+            self._refresh_photo_preview()
+        if "bio" in fields and cand.bio:
+            self._desc_buffer.set_text(cand.bio)
 
     def _on_save_clicked(self, _btn: Gtk.Button) -> None:
         new_name = self._name_row.get_text().strip()
