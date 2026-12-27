@@ -1310,6 +1310,10 @@ toolbarview.stage-toolbar headerbar {
     font-size: 1.86em;
 }
 
+.fullscreen-stage.stage-ultra-compact .stage-title {
+    font-size: 1.24em;
+}
+
 button.stage-album-link {
     padding: 2px 4px;
     margin-left: -4px;
@@ -1341,6 +1345,12 @@ togglebutton.stage-icon-btn {
     min-height: 42px;
 }
 
+.fullscreen-stage.stage-ultra-compact button.stage-icon-btn,
+.fullscreen-stage.stage-ultra-compact togglebutton.stage-icon-btn {
+    min-width: 30px;
+    min-height: 30px;
+}
+
 button.stage-icon-btn:hover,
 togglebutton.stage-icon-btn:hover,
 togglebutton.stage-icon-btn:checked,
@@ -1370,6 +1380,11 @@ button.stage-transport-btn {
     min-height: 52px;
 }
 
+.fullscreen-stage.stage-ultra-compact button.stage-transport-btn {
+    min-width: 36px;
+    min-height: 36px;
+}
+
 button.stage-play-btn {
     min-width: 54px;
     min-height: 54px;
@@ -1383,6 +1398,11 @@ button.stage-play-btn {
 .fullscreen-stage.stage-large button.stage-play-btn {
     min-width: 66px;
     min-height: 66px;
+}
+
+.fullscreen-stage.stage-ultra-compact button.stage-play-btn {
+    min-width: 44px;
+    min-height: 44px;
 }
 
 button.stage-play-btn:hover {
@@ -1457,6 +1477,10 @@ scale.stage-progress-scale slider {
     font-size: 1.75em;
 }
 
+.fullscreen-stage.stage-ultra-compact .stage-lyrics button.lyrics-line-btn .lyrics-line-label {
+    font-size: 1.38em;
+}
+
 .stage-lyrics button.lyrics-line-btn.past {
     opacity: 0.30;
 }
@@ -1489,6 +1513,11 @@ scale.stage-progress-scale slider {
 .fullscreen-stage.stage-compact .stage-lyrics .lyrics-plain-text,
 .fullscreen-stage.stage-compact .stage-lyrics .lyrics-plain-line {
     font-size: 1.75em;
+}
+
+.fullscreen-stage.stage-ultra-compact .stage-lyrics .lyrics-plain-text,
+.fullscreen-stage.stage-ultra-compact .stage-lyrics .lyrics-plain-line {
+    font-size: 1.38em;
 }
 
 /* Native Libadwaita Card for Queue ('A Seguir') inside 'Tocando Agora' */

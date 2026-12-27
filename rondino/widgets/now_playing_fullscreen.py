@@ -491,6 +491,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
         )
+        self._controls = controls
         self._shuffle_btn = Gtk.ToggleButton(
             icon_name="media-playlist-shuffle-symbolic",
             tooltip_text="Ordem Aleatória",
@@ -650,13 +651,18 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         overlay.add_overlay(toolbar)
         overlay.set_measure_overlay(toolbar, True)
 
-        # Responsive breakpoints:
-        #   >= 1320sp (maximized / fullscreen): large cinema scale (tier 2)
-        #   <= 1319sp (standard windowed ~1140px): standard scale (tier 1)
-        #   <= 880sp  (compact half-screen ~672px): compact scale (tier 0)
-        #   <= 610sp  (very narrow window): ultra-compact scale (tier -1)
-        for max_w, tier in ((1319, 1), (880, 0), (610, -1)):
-            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {max_w}sp"))
+        # Responsive breakpoints checking BOTH width AND height so 'Tocando Agora'
+        # never overflows vertically or horizontally down to the 540×460 minimum window size:
+        #   tier  2: > 1319sp wide AND > 760sp tall (cinema / maximized / fullscreen)
+        #   tier  1: <= 1319sp wide OR <= 760sp tall (standard windowed ~1140×740)
+        #   tier  0: <= 900sp wide OR <= 630sp tall (compact half-screen)
+        #   tier -1: <= 660sp wide OR <= 520sp tall (ultra-compact down to 540×460)
+        for cond, tier in (
+            ("max-width: 1319sp or max-height: 760sp", 1),
+            ("max-width: 900sp or max-height: 630sp", 0),
+            ("max-width: 660sp or max-height: 520sp", -1),
+        ):
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(cond))
             bp.add_setter(self, "stage-tier", tier)
             self.add_breakpoint(bp)
 
@@ -692,72 +698,83 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._apply_stage_tier(value)
 
     def _apply_stage_tier(self, tier: int) -> None:
-        effective = 2 if self._is_fullscreen else tier
+        effective = tier
         self.remove_css_class("stage-compact")
+        self.remove_css_class("stage-ultra-compact")
         self.remove_css_class("stage-large")
-
-        top_margin = 28 if self._is_fullscreen else 52
-        self._body.set_margin_top(top_margin)
 
         if effective >= 2:
             self.add_css_class("stage-large")
-            cover_px = 412
-            col_w = 444
+            cover_px = 396
+            col_w = 436
+            self._body.set_margin_top(28 if self._is_fullscreen else 52)
+            self._body.set_margin_bottom(24)
             self._body.set_margin_start(32)
             self._body.set_margin_end(32)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
-            self._left_col.set_spacing(18)
+            self._left_col.set_spacing(16)
+            self._controls.set_spacing(14)
             self._title_lbl.set_max_width_chars(24)
             self._artist_lbl.set_max_width_chars(38)
-            self._side_wrap.set_size_request(560, -1)
-            self._side_wrap.set_margin_start(64)
-            self._vol_scale.set_size_request(264, -1)
+            self._side_wrap.set_size_request(540, -1)
+            self._side_wrap.set_margin_start(60)
+            self._vol_scale.set_size_request(260, -1)
         elif effective == 1:
-            cover_px = 316
-            col_w = 364
+            cover_px = 292
+            col_w = 352
+            self._body.set_margin_top(24 if self._is_fullscreen else 48)
+            self._body.set_margin_bottom(20)
             self._body.set_margin_start(28)
             self._body.set_margin_end(28)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
-            self._left_col.set_spacing(15)
+            self._left_col.set_spacing(13)
+            self._controls.set_spacing(12)
             self._title_lbl.set_max_width_chars(22)
             self._artist_lbl.set_max_width_chars(34)
-            self._side_wrap.set_size_request(448, -1)
-            self._side_wrap.set_margin_start(48)
-            self._vol_scale.set_size_request(210, -1)
+            self._side_wrap.set_size_request(420, -1)
+            self._side_wrap.set_margin_start(44)
+            self._vol_scale.set_size_request(204, -1)
         elif effective == 0:
             self.add_css_class("stage-compact")
-            cover_px = 224
-            col_w = 256
+            cover_px = 196
+            col_w = 248
+            self._body.set_margin_top(20 if self._is_fullscreen else 44)
+            self._body.set_margin_bottom(14)
             self._body.set_margin_start(16)
             self._body.set_margin_end(16)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
-            self._left_col.set_spacing(12)
+            self._left_col.set_spacing(10)
+            self._controls.set_spacing(8)
             self._title_lbl.set_max_width_chars(17)
             self._artist_lbl.set_max_width_chars(24)
-            self._side_wrap.set_size_request(272, -1)
+            self._side_wrap.set_size_request(256, -1)
             self._side_wrap.set_margin_start(18)
-            self._vol_scale.set_size_request(164, -1)
+            self._vol_scale.set_size_request(156, -1)
         else:
             self.add_css_class("stage-compact")
-            cover_px = 196
-            col_w = 232
+            self.add_css_class("stage-ultra-compact")
+            cover_px = 132
+            col_w = 216
+            self._body.set_margin_top(16 if self._is_fullscreen else 40)
+            self._body.set_margin_bottom(10)
             self._body.set_margin_start(12)
             self._body.set_margin_end(12)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
-            self._left_col.set_spacing(10)
-            self._title_lbl.set_max_width_chars(15)
-            self._artist_lbl.set_max_width_chars(20)
-            self._side_wrap.set_size_request(216, -1)
+            self._left_col.set_spacing(6)
+            self._controls.set_spacing(4)
+            self._title_lbl.set_max_width_chars(14)
+            self._artist_lbl.set_max_width_chars(18)
+            self._side_wrap.set_size_request(210, -1)
             self._side_wrap.set_margin_start(12)
-            self._vol_scale.set_size_request(148, -1)
+            self._vol_scale.set_size_request(132, -1)
 
         if cover_px != self._cover_px:
             self._cover_px = cover_px
