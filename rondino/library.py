@@ -700,7 +700,11 @@ class LibraryManager(GObject.Object):
 
     def _apply_scan_result(self, scan: ScanResult, initial: bool) -> None:
         self._music_dirs = scan.music_dirs
-        self.tracks = scan.tracks
+        excluded_uris = set(self._meta_store.get("excluded_uris", []))
+        if excluded_uris:
+            self.tracks = [t for t in scan.tracks if t.uri not in excluded_uris]
+        else:
+            self.tracks = scan.tracks
 
         self._apply_saved_metadata(self.tracks)
         self.albums = group_tracks_into_albums(self.tracks)
@@ -1639,20 +1643,110 @@ class LibraryManager(GObject.Object):
             self.emit("library-reloaded")
         return len(target_uris)
 
+    def is_track_managed_by_rondino(self, track: Track) -> bool:
+        """Return True if the track's file lives inside `<music_dir>/Rondino/Músicas/`."""
+        local = uri_to_local_path(track.uri)
+        if local is None:
+            return False
+        try:
+            resolved = local.resolve()
+        except OSError:
+            resolved = local
+
+        roots = list(self._music_dirs)
+        default_dir = get_music_directory()
+        if default_dir not in roots:
+            roots.append(default_dir)
+        for mdir in roots:
+            managed_root = mdir / "Rondino" / "Músicas"
+            try:
+                managed_resolved = managed_root.resolve()
+            except OSError:
+                managed_resolved = managed_root
+            if managed_resolved in resolved.parents:
+                return True
+        return False
+
+    def _cleanup_empty_managed_dirs(self, audio_path: Path) -> None:
+        """Remove empty Album / Artist subfolders inside `Rondino/Músicas/` without touching parent roots."""
+        roots = list(self._music_dirs)
+        default_dir = get_music_directory()
+        if default_dir not in roots:
+            roots.append(default_dir)
+        managed_roots: set[Path] = set()
+        for mdir in roots:
+            mr = mdir / "Rondino" / "Músicas"
+            try:
+                managed_roots.add(mr.resolve())
+            except OSError:
+                managed_roots.add(mr)
+
+        cur = audio_path.parent
+        for _ in range(3):
+            try:
+                cur_res = cur.resolve()
+            except OSError:
+                break
+            if cur_res in managed_roots:
+                break
+            if not any(mr in cur_res.parents for mr in managed_roots):
+                break
+            try:
+                cur.rmdir()  # succeeds ONLY if directory is completely empty
+            except OSError:
+                break
+            cur = cur.parent
+
+    def remove_track_from_library(
+        self, track: Track, *, trash_file: bool = False
+    ) -> tuple[bool, str]:
+        """Remove a track from Rondino's library, optionally trashing its file (+ .lrc sidecar)."""
+        live = self._resolve_live_track(track)
+        if not live.uri:
+            return False, "Faixa sem arquivo local associado"
+
+        local_path = uri_to_local_path(live.uri)
+        was_managed = self.is_track_managed_by_rondino(live)
+
+        if trash_file:
+            try:
+                gfile = Gio.File.new_for_uri(live.uri)
+                if gfile.query_exists(None):
+                    gfile.trash(None)
+            except Exception as exc:
+                logger.warning("Falha ao mover %s para a lixeira: %s", live.uri, exc)
+                return False, f"Não foi possível mover para a Lixeira: {exc}"
+
+            if local_path is not None:
+                lrc = self._find_sidecar_lrc(local_path)
+                if lrc is not None and lrc.is_file():
+                    try:
+                        Gio.File.new_for_path(str(lrc)).trash(None)
+                    except Exception:
+                        pass
+                if was_managed:
+                    self._cleanup_empty_managed_dirs(local_path)
+
+            # Ensure URI is not left in excluded_uris if file was trashed
+            excl = self._meta_store.get("excluded_uris")
+            if isinstance(excl, list) and live.uri in excl:
+                self._meta_store["excluded_uris"] = [u for u in excl if u != live.uri]
+            self.clean_missing_entries([live.uri])
+            if was_managed:
+                return True, f'"{live.title}" removida da biblioteca'
+            return True, f'"{live.title}" movida para a Lixeira'
+
+        # Keep file on disk: remember excluded URI so rescans don't re-add it
+        excl_list = list(self._meta_store.get("excluded_uris", []))
+        if live.uri not in excl_list:
+            excl_list.append(live.uri)
+            self._meta_store["excluded_uris"] = excl_list
+        self.clean_missing_entries([live.uri])
+        return True, f'"{live.title}" removida da biblioteca (arquivo mantido)'
+
     def trash_track_file(self, track: Track) -> tuple[bool, str]:
         """Safely move a track's audio file to the system Trash and remove it from the library."""
-        if not track.uri:
-            return False, "Faixa sem arquivo local associado"
-        try:
-            gfile = Gio.File.new_for_uri(track.uri)
-            if gfile.query_exists(None):
-                gfile.trash(None)
-        except Exception as exc:
-            logger.warning("Falha ao mover %s para a lixeira: %s", track.uri, exc)
-            return False, f"Não foi possível mover para a lixeira: {exc}"
-
-        self.clean_missing_entries([track.uri])
-        return True, f'"{track.title}" movida para a Lixeira'
+        return self.remove_track_from_library(track, trash_file=True)
 
     def update_tracks_metadata_batch(
         self,
@@ -1968,11 +2062,20 @@ class LibraryManager(GObject.Object):
                     pass
 
         for src in expanded:
+            src_uri = src.as_uri()
+            # If the user explicitly drops a previously hidden file back into Rondino, un-hide it!
+            excl = self._meta_store.get("excluded_uris")
+            if isinstance(excl, list) and src_uri in excl:
+                self._meta_store["excluded_uris"] = [u for u in excl if u != src_uri]
+                self._save_metadata_store()
+                copied_paths.append(src)
+                continue
+
             # Skip copying if file is already inside any watched music folder or indexed by URI
             inside_library = any(
                 src == root or root in src.parents for root in watched_roots
             )
-            if inside_library or self.get_track_by_uri(src.as_uri()) is not None:
+            if inside_library or self.get_track_by_uri(src_uri) is not None:
                 already_present += 1
                 continue
 

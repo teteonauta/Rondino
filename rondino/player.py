@@ -798,6 +798,44 @@ class PlayerController(GObject.Object):
         self._original_queue = list(self._queue)
         self.emit("queue-changed")
 
+    def remove_track_from_queue(self, track_id: str) -> None:
+        """Remove all queue occurrences of `track_id` (stopping/advancing if currently playing)."""
+        if not track_id or not self._queue:
+            return
+        was_playing_target = (
+            self.current_track is not None and self.current_track.track_id == track_id
+        )
+        was_playing_state = self._is_playing
+
+        self._clear_gapless_pending()
+        new_queue: list[Track] = []
+        new_current = self._current_index
+        for idx, trk in enumerate(self._queue):
+            if trk.track_id == track_id:
+                if idx < self._current_index:
+                    new_current -= 1
+                continue
+            new_queue.append(trk)
+
+        self._original_queue = [t for t in self._original_queue if t.track_id != track_id]
+        self._played_history = [t for t in self._played_history if t.track_id != track_id]
+
+        if len(new_queue) == len(self._queue):
+            return
+
+        self._queue = new_queue
+        if not self._queue:
+            self.stop()
+            self.emit("queue-changed")
+            return
+
+        if was_playing_target:
+            next_idx = min(max(0, new_current), len(self._queue) - 1)
+            self._load_track(next_idx, autoplay=was_playing_state)
+        else:
+            self._current_index = min(max(0, new_current), len(self._queue) - 1)
+        self.emit("queue-changed")
+
     def jump_to_queue_index(self, index: int) -> None:
         if 0 <= index < len(self._queue):
             self._load_track(index, autoplay=True)

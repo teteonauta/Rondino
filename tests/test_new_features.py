@@ -256,6 +256,41 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                 self.assertFalse(reloaded.has_any_metadata_service)
                 self.assertFalse(reloaded.has_any_artist_service)
 
+    def test_remove_track_from_library_managed_vs_external_keep(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            music_dir = root / "Musicas"
+            managed_dir = music_dir / "Rondino" / "Músicas" / "Artista X" / "Álbum Y"
+            managed_dir.mkdir(parents=True)
+            ext_file = music_dir / "external.mp3"
+            ext_file.write_bytes(b"ext-audio")
+            managed_file = managed_dir / "managed.mp3"
+            managed_file.write_bytes(b"managed-audio")
+
+            with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
+                lib = LibraryManager(
+                    music_dirs=[music_dir],
+                    auto_sync_on_startup=False,
+                )
+                try:
+                    t_ext = Track("t-ext", "Ext Song", "Art", "Alb", "a1", 180, uri=ext_file.as_uri())
+                    t_man = Track("t-man", "Man Song", "Artista X", "Álbum Y", "a2", 180, uri=managed_file.as_uri())
+                    lib.tracks = [t_ext, t_man]
+                    lib.albums = group_tracks_into_albums(lib.tracks)
+                    lib._rebuild_lookups()
+
+                    self.assertFalse(lib.is_track_managed_by_rondino(t_ext))
+                    self.assertTrue(lib.is_track_managed_by_rondino(t_man))
+
+                    # Remove external track keeping file on disk
+                    ok, _msg = lib.remove_track_from_library(t_ext, trash_file=False)
+                    self.assertTrue(ok)
+                    self.assertTrue(ext_file.is_file())
+                    self.assertNotIn(t_ext, lib.tracks)
+                    self.assertIn(t_ext.uri, lib._meta_store.get("excluded_uris", []))
+                finally:
+                    lib.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

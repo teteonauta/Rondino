@@ -6,10 +6,11 @@ from typing import Callable
 
 import gi
 
+gi.require_version("Adw", "1")
 gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
 from rondino.library import LibraryManager
 from rondino.models import Playlist, Track
@@ -64,6 +65,7 @@ class TrackContextMenuController:
             ("go-album", self._on_go_album),
             ("go-artist", self._on_go_artist),
             ("show-info", self._on_show_info),
+            ("remove-from-library", self._on_remove_from_library),
         ):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
@@ -147,6 +149,11 @@ class TrackContextMenuController:
         nav_sec.append("Informações da Faixa…", f"{p}.show-info")
         menu.append_section(None, nav_sec)
 
+        if track.uri:
+            danger_sec = Gio.Menu()
+            danger_sec.append("Remover da Biblioteca…", f"{p}.remove-from-library")
+            menu.append_section(None, danger_sec)
+
         popup_context_menu(
             anchor_widget=anchor_widget,
             x=x,
@@ -225,3 +232,54 @@ class TrackContextMenuController:
                 write_tags_default=write_default,
             )
             dlg.present(root)
+
+    def _on_remove_from_library(self, *_a: object) -> None:
+        track = self._track
+        if track is None or not track.uri:
+            return
+        root = self._owner.get_root()
+        if not isinstance(root, Gtk.Window):
+            return
+
+        managed = self._library.is_track_managed_by_rondino(track)
+        if managed:
+            alert = Adw.AlertDialog(
+                heading=f'Remover "{track.title}" da biblioteca?',
+                body=(
+                    "O arquivo na pasta do Rondino (e a letra sincronizada, se houver) "
+                    "será movido para a Lixeira. Qualquer cópia original fora da pasta "
+                    "do Rondino não será afetada."
+                ),
+            )
+            alert.add_response("cancel", "Cancelar")
+            alert.add_response("remove", "Remover da Biblioteca")
+            alert.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+            alert.set_default_response("cancel")
+            alert.set_close_response("cancel")
+        else:
+            alert = Adw.AlertDialog(
+                heading=f'Remover "{track.title}" da biblioteca?',
+                body=(
+                    "Esta música está fora da pasta do Rondino. Você pode removê-la "
+                    "apenas da biblioteca mantendo o arquivo no computador, ou mover "
+                    "o arquivo para a Lixeira."
+                ),
+            )
+            alert.add_response("cancel", "Cancelar")
+            alert.add_response("keep", "Manter Arquivo")
+            alert.add_response("trash", "Mover para a Lixeira")
+            alert.set_response_appearance("trash", Adw.ResponseAppearance.DESTRUCTIVE)
+            alert.set_default_response("cancel")
+            alert.set_close_response("cancel")
+
+        def _on_response(_dlg: Adw.AlertDialog, response: str) -> None:
+            if response == "cancel":
+                return
+            trash = response in ("remove", "trash")
+            self._player.remove_track_from_queue(track.track_id)
+            ok, msg = self._library.remove_track_from_library(track, trash_file=trash)
+            if msg:
+                self._emit_toast(msg)
+
+        alert.connect("response", _on_response)
+        alert.present(root)
