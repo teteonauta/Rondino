@@ -18,8 +18,9 @@
       <li>Gapless playback, smooth equal-power crossfade, ReplayGain volume normalization, 10-band live equalizer, and sleep timer</li>
       <li>Rich library organization with Albums, Artists, Genres, Composers, Playlist Folders, 1–5 star ratings, play/skip counters, and per-track playback options</li>
       <li>Smart Playlists with live rule evaluation including audio quality (Lossless / Hi-Res), codec, ratings, genres, and dates</li>
-      <li>Windowed and fullscreen Now Playing view with dynamic color palettes, synchronized LRC lyrics, on-demand LRCLIB lookup, and Up Next queue management</li>
-      <li>Batch metadata editing, real audio file tag writing, M3U/M3U8 import and export, and library maintenance tools for duplicates and missing files</li>
+      <li>Windowed and fullscreen Now Playing view with HD album artwork, dynamic color palettes, word/syllable-synced and line-synced lyrics, and Up Next queue management</li>
+      <li>Optional online services (BetterLyrics, Unison, LRCMUX, LRCLIB, Deezer, iTunes, MusicBrainz, Wikipedia) for lyrics, HD covers, metadata, and artist profiles</li>
+      <li>Batch metadata editing, multi-select track and album management, real audio file tag writing, M3U/M3U8 import and export, and library maintenance tools</li>
     </ul>
   </description>
 
@@ -67,6 +68,17 @@
   </screenshots>
 
   <releases>
+    <release version="1.0.0~beta2" date="2026-12-27" type="development">
+      <description>
+        <p>Second public beta release of Rondino 1.0:</p>
+        <ul>
+          <li>Unified Home dashboard with personalized mixes, listening highlights, top tracks, and genre shortcuts</li>
+          <li>Word- and syllable-synced karaoke lyrics (Enhanced LRC and TTML) with optional BetterLyrics, Unison, LRCMUX, and LRCLIB providers</li>
+          <li>Optional online metadata, HD cover art, artist photo, and biography lookup (Deezer, iTunes, MusicBrainz, Wikipedia) with preview pickers</li>
+          <li>Managed library import via drag-and-drop, multi-selection (Ctrl/Shift/drag) with batch removal, HD artwork rendering in Now Playing, and smoother high-refresh-rate animations</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0~beta1" date="2026-12-26" type="development">
       <description>
         <p>First public beta release of Rondino 1.0:</p>

@@ -176,7 +176,7 @@ _TEXTURE_CACHE: OrderedDict[tuple[str, int], Gdk.Texture] = OrderedDict()
 _TEXTURE_CACHE_MAX: int = 128
 _FILE_TEXTURE_CACHE: OrderedDict[tuple[str, int], tuple[Gdk.Texture, int]] = OrderedDict()
 _FILE_TEXTURE_CACHE_BYTES: int = 0
-_FILE_TEXTURE_CACHE_MAX_BYTES: int = 36 * 1024 * 1024  # 36 MB RAM cap
+_FILE_TEXTURE_CACHE_MAX_BYTES: int = 64 * 1024 * 1024  # 64 MB RAM cap (supports HD stage covers)
 _CACHE_LOCK = threading.Lock()
 _IN_FLIGHT: dict[tuple[str, int], list[Callable[[Gdk.Texture | None], None]]] = {}
 _PENDING_QUEUE: deque[tuple[str, int]] = deque()
@@ -204,8 +204,14 @@ PLAYLIST_COVER_PRESETS: list[str] = [
 
 
 def _bucket_size(size: int) -> int:
-    """Snap cover requests to 2 memory-efficient tiers (96px lists / 256px cards & heroes)."""
-    return 96 if size <= 96 else 256
+    """Snap cover requests to 4 crisp tiers (96px lists / 256px grids / 512px banners / 1000px stage HD)."""
+    if size <= 96:
+        return 96
+    if size <= 320:
+        return 256
+    if size <= 512:
+        return 512
+    return 1000
 
 
 def _get_thumb_cache_dir() -> Path:
@@ -231,7 +237,7 @@ def get_placeholder_texture() -> Gdk.Texture:
 
 def _cache_put_file_texture(key: tuple[str, int], tex: Gdk.Texture) -> None:
     global _FILE_TEXTURE_CACHE_BYTES
-    est_bytes = key[1] * key[1] * 3
+    est_bytes = max(1, tex.get_width() * tex.get_height() * 3)
     with _CACHE_LOCK:
         old = _FILE_TEXTURE_CACHE.pop(key, None)
         if old is not None:
@@ -258,19 +264,16 @@ def _cache_get_file_texture(key: tuple[str, int]) -> Gdk.Texture | None:
 def decode_square_rgb_bytes(image_path: str, size: int) -> tuple[bytes, int] | None:
     """Decode `image_path` to bucketed square RGB bytes (safe on worker threads)."""
     bucket = _bucket_size(size)
-    rgb = _decode_square_rgb_bytes(image_path, bucket)
-    if rgb is None:
-        return None
-    return rgb, bucket
+    return _decode_square_rgb_bytes(image_path, bucket)
 
 
-def rgb_bytes_to_texture(rgb_bytes: bytes, bucket: int) -> Gdk.Texture:
+def rgb_bytes_to_texture(rgb_bytes: bytes, side: int) -> Gdk.Texture:
     """Create a Gdk.MemoryTexture from RGB bytes (call on the GTK main thread)."""
-    return _rgb_bytes_to_texture(rgb_bytes, bucket)
+    return _rgb_bytes_to_texture(rgb_bytes, side)
 
 
-def _decode_square_rgb_bytes(image_path: str, bucket: int) -> bytes | None:
-    """Decode & center-crop `image_path` to `bucket x bucket` RGB bytes using disk thumb cache."""
+def _decode_square_rgb_bytes(image_path: str, bucket: int) -> tuple[bytes, int] | None:
+    """Decode & center-crop `image_path` up to `bucket x bucket` RGB bytes (never upscaling)."""
     if not image_path:
         return None
     try:
@@ -283,25 +286,33 @@ def _decode_square_rgb_bytes(image_path: str, bucket: int) -> bytes | None:
     thumb_name = f"{hashlib.sha1(key_str.encode('utf-8')).hexdigest()[:20]}_{bucket}.jpg"
     thumb_path = thumb_dir / thumb_name
 
-    # Fast path: tiny pre-scaled disk thumbnail (~4-16 KB, decodes in ~0.2 ms)
+    # Fast path: pre-scaled disk thumbnail
     if thumb_path.is_file():
         try:
             with Image.open(thumb_path) as tim:
                 if tim.mode != "RGB":
                     tim = tim.convert("RGB")
-                if tim.size != (bucket, bucket):
-                    tim = tim.resize((bucket, bucket), Image.Resampling.BILINEAR)
-                return tim.tobytes()
+                tw, th = tim.size
+                if tw > 0 and tw == th and tw <= bucket:
+                    return tim.tobytes(), tw
+                target_side = min(max(1, min(tw, th)), bucket)
+                if tw != th:
+                    s = min(tw, th)
+                    tim = tim.crop(((tw - s) // 2, (th - s) // 2, (tw + s) // 2, (th + s) // 2))
+                if tim.size != (target_side, target_side):
+                    tim = tim.resize((target_side, target_side), Image.Resampling.LANCZOS)
+                return tim.tobytes(), target_side
         except Exception:
             pass
 
     # Slow path (runs once per unique cover & bucket): decode using JPEG draft + LANCZOS
     try:
         with Image.open(image_path) as img:
-            try:
-                img.draft("RGB", (bucket * 2, bucket * 2))
-            except Exception:
-                pass
+            if bucket <= 256:
+                try:
+                    img.draft("RGB", (bucket * 2, bucket * 2))
+                except Exception:
+                    pass
             if img.mode != "RGB":
                 img = img.convert("RGB")
             w, h = img.size
@@ -312,14 +323,18 @@ def _decode_square_rgb_bytes(image_path: str, bucket: int) -> bytes | None:
             top = (h - side) // 2
             if w != h:
                 img = img.crop((left, top, left + side, top + side))
-            if img.size != (bucket, bucket):
-                img = img.resize((bucket, bucket), Image.Resampling.LANCZOS)
+            target_side = min(side, bucket)
+            if side > target_side:
+                img = img.resize((target_side, target_side), Image.Resampling.LANCZOS)
             rgb_bytes = img.tobytes()
             tmp_path = thumb_path.with_name(
                 f".{thumb_path.name}.{threading.get_ident()}.tmp"
             )
             try:
-                img.save(tmp_path, format="JPEG", quality=88)
+                if bucket >= 512:
+                    img.save(tmp_path, format="JPEG", quality=95, subsampling=0)
+                else:
+                    img.save(tmp_path, format="JPEG", quality=88)
                 os.replace(tmp_path, thumb_path)
             except OSError as exc:
                 logger.debug("Falha ao gravar thumbnail %s: %s", thumb_path, exc)
@@ -327,7 +342,7 @@ def _decode_square_rgb_bytes(image_path: str, bucket: int) -> bytes | None:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            return rgb_bytes
+            return rgb_bytes, target_side
     except Exception:
         # Fallback to GdkPixbuf for exotic formats (e.g. SVG), preserving aspect ratio via center-crop
         try:
@@ -349,21 +364,22 @@ def _decode_square_rgb_bytes(image_path: str, bucket: int) -> bytes | None:
                 left = (pw - side) // 2
                 top = (ph - side) // 2
                 im = im.crop((left, top, left + side, top + side))
-            if im.size != (bucket, bucket):
-                im = im.resize((bucket, bucket), Image.Resampling.LANCZOS)
-            return im.tobytes()
+            target_side = min(side, bucket)
+            if side > target_side:
+                im = im.resize((target_side, target_side), Image.Resampling.LANCZOS)
+            return im.tobytes(), target_side
         except Exception as exc:
             logger.debug("Falha ao decodificar imagem %s: %s", image_path, exc)
             return None
 
 
-def _rgb_bytes_to_texture(rgb_bytes: bytes, bucket: int) -> Gdk.Texture:
+def _rgb_bytes_to_texture(rgb_bytes: bytes, side: int) -> Gdk.Texture:
     return Gdk.MemoryTexture.new(
-        bucket,
-        bucket,
+        side,
+        side,
         Gdk.MemoryFormat.R8G8B8,
         GLib.Bytes.new(rgb_bytes),
-        bucket * 3,
+        side * 3,
     )
 
 
@@ -377,10 +393,11 @@ def load_square_image_texture(image_path: str, size: int = 256) -> Gdk.Texture |
     if cached is not None:
         return cached
 
-    rgb = _decode_square_rgb_bytes(image_path, bucket)
-    if rgb is None:
+    decoded = _decode_square_rgb_bytes(image_path, bucket)
+    if decoded is None:
         return None
-    tex = _rgb_bytes_to_texture(rgb, bucket)
+    rgb, actual_side = decoded
+    tex = _rgb_bytes_to_texture(rgb, actual_side)
     _cache_put_file_texture(cache_key, tex)
     return tex
 
@@ -409,17 +426,21 @@ def _pump_decode_queue() -> None:
             if _SHUTDOWN:
                 return
             try:
-                rgb = _decode_square_rgb_bytes(path, bkt)
+                decoded = _decode_square_rgb_bytes(path, bkt)
             except Exception as exc:
                 logger.debug("Erro no worker de capa %s: %s", path, exc)
-                rgb = None
+                decoded = None
 
             def _deliver() -> bool:
                 global _ACTIVE_DECODES
                 _ACTIVE_DECODES = max(0, _ACTIVE_DECODES - 1)
                 if _SHUTDOWN:
                     return False
-                tex = _rgb_bytes_to_texture(rgb, bkt) if rgb is not None else None
+                tex = (
+                    _rgb_bytes_to_texture(decoded[0], decoded[1])
+                    if decoded is not None
+                    else None
+                )
                 if tex is not None:
                     _cache_put_file_texture(key, tex)
                 with _CACHE_LOCK:

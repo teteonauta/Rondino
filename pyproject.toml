@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rondino"
-version = "1.0.0b1"
+version = "1.0.0b2"
 description = "Local music player for GNOME built with GTK 4, Libadwaita, and GStreamer"
 readme = "README.md"
 license = "GPL-3.0-or-later"

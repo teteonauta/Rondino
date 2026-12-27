@@ -1,5 +1,5 @@
 Name:           rondino
-Version:        1.0.0~beta1
+Version:        1.0.0~beta2
 Release:        1%{?dist}
 Summary:        Local music player for GNOME
 License:        GPL-3.0-or-later
@@ -64,5 +64,8 @@ chmod 0755 %{buildroot}%{_bindir}/rondino
 %{_datadir}/icons/hicolor/*/apps/rondino-*
 
 %changelog
+* Sun Dec 27 2026 Matheus <teteonauta@users.noreply.github.com> - 1.0.0~beta2-1
+- Second public beta release (1.0.0-beta.2)
+
 * Sat Dec 26 2026 Matheus <teteonauta@users.noreply.github.com> - 1.0.0~beta1-1
 - First public beta release (1.0.0-beta.1)

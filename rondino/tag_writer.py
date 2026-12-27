@@ -99,7 +99,7 @@ def _prepare_jpeg_bytes(cover_path: str) -> bytes | None:
             if max(rgb.size) > 1200:
                 rgb.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
-            rgb.save(buf, format="JPEG", quality=90)
+            rgb.save(buf, format="JPEG", quality=92, subsampling=0)
             return buf.getvalue()
     except Exception as exc:
         logger.debug("Falha ao converter capa %s para JPEG: %s", cover_path, exc)

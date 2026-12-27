@@ -415,7 +415,12 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN)
         self._cover_frame.add_css_class("stage-cover-frame")
         self._cover_frame.set_size_request(316, 316)
-        self._cover_img = Gtk.Image(pixel_size=316)
+        self._cover_img = Gtk.Picture(
+            content_fit=Gtk.ContentFit.COVER,
+            can_shrink=True,
+            hexpand=True,
+            vexpand=True,
+        )
         self._cover_frame.append(self._cover_img)
         cover_shadow.append(self._cover_frame)
         self._left_col.append(cover_shadow)
@@ -817,7 +822,6 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         if cover_px != self._cover_px:
             self._cover_px = cover_px
             self._cover_frame.set_size_request(cover_px, cover_px)
-            self._cover_img.set_pixel_size(cover_px)
             cur = self._player.current_track
             if cur is not None:
                 self._load_cover_async(cur)
@@ -980,10 +984,14 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         def _apply_cover(tex, expected=tok) -> None:
             if self._cover_token == expected:
-                self._cover_img.set_from_paintable(tex)
+                self._cover_img.set_paintable(tex)
 
-        self._cover_img.set_from_paintable(
-            load_item_cover_async(track, size=self._cover_px * 2, on_ready=_apply_cover)
+        self._cover_img.set_paintable(
+            load_item_cover_async(
+                track,
+                size=max(584, self._cover_px * 2),
+                on_ready=_apply_cover,
+            )
         )
 
     def _on_track_changed(self, _player: PlayerController, track: Track | None) -> None:
