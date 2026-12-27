@@ -21,7 +21,7 @@ gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("Gst", "1.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gio, GLib, Gst, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk
 
 from rondino.library import LibraryManager
 from rondino.models import Album, Track
@@ -509,6 +509,104 @@ class AuditEndToEndTests(unittest.TestCase):
 
     def test_musicbrainz_lucene_escaping(self) -> None:
         self.assertEqual(_escape_lucene('Say "Hello" \\ World'), "Say  Hello    World")
+
+    def test_multi_select_songs_table_and_batch_removal(self) -> None:
+        """Exercise SongsTable Gtk.MultiSelection, rubberband, Ctrl+A/Esc, and batch queue/library removal."""
+        from rondino.player import PlayerController
+        from rondino.widgets.songs_view import SongsTable
+
+        player = PlayerController()
+        try:
+            table = SongsTable(player=player, library=self.lib)
+            table.set_tracks(self.lib.tracks)
+            self.assertTrue(table._column_view.get_enable_rubberband())
+
+            # Select all & verify Bitset extraction
+            table.select_all()
+            selected = table.get_selected_tracks()
+            self.assertEqual(len(selected), len(self.lib.tracks))
+            self.assertEqual(table.get_selected_count(), len(self.lib.tracks))
+
+            # Clear selection
+            table.clear_selection()
+            self.assertEqual(table.get_selected_count(), 0)
+
+            # Queue playback & atomic batch queue removal
+            player.set_queue(list(self.lib.tracks), start_index=0, autoplay=False)
+            self.assertEqual(len(player.queue), len(self.lib.tracks))
+            player.remove_tracks_from_queue({t.track_id for t in self.lib.tracks})
+            self.assertEqual(len(player.queue), 0)
+            self.assertIsNone(player.current_track)
+
+            # Remove all tracks from library keeping external files on disk
+            removed_n, msg = self.lib.remove_tracks_from_library(
+                list(self.lib.tracks), trash_file=False
+            )
+            self.assertEqual(removed_n, len(selected))
+            self.assertEqual(len(self.lib.tracks), 0)
+            self.assertEqual(len(self.lib.albums), 0)
+            self.assertTrue(self.mp3_path.is_file())
+            self.assertIn("removidas", msg)
+        finally:
+            player.shutdown()
+
+    def test_albums_view_multi_select_and_album_deletion(self) -> None:
+        """Exercise AlbumsView Ctrl/Shift multi-select, select-all, rubberband, and album removal."""
+        from rondino.player import PlayerController
+        from rondino.widgets.albums_view import AlbumsView
+        from rondino.scanner import group_tracks_into_albums
+
+        player = PlayerController()
+        try:
+            t1 = Track("id-1", "S1", "Art A", "Album 1", "a1", 180, uri="file:///tmp/alb1_1.mp3")
+            t2 = Track("id-2", "S2", "Art B", "Album 2", "a2", 200, uri="file:///tmp/alb2_1.mp3")
+            t3 = Track("id-3", "S3", "Art C", "Album 3", "a3", 210, uri="file:///tmp/alb3_1.mp3")
+            self.lib.tracks = [t1, t2, t3]
+            self.lib.albums = group_tracks_into_albums(self.lib.tracks)
+            self.lib._rebuild_lookups()
+
+            view = AlbumsView(
+                albums=self.lib.albums,
+                library=self.lib,
+                player=player,
+            )
+            view._populate_cards()
+            _drain_main_loop()
+            self.assertEqual(len(view._cards), 3)
+
+            # Ctrl+click selects first album without opening detail
+            alb0 = view._cards[0].album
+            alb2 = view._cards[2].album
+            view._on_card_clicked(alb0, Gdk.ModifierType.CONTROL_MASK)
+            self.assertEqual([a.album_id for a in view.get_selected_albums()], [alb0.album_id])
+            self.assertEqual(view.visible_page_name, "grid")
+
+            # Shift+click selects contiguous range 0..2
+            view._on_card_clicked(alb2, Gdk.ModifierType.SHIFT_MASK)
+            self.assertEqual(len(view.get_selected_albums()), 3)
+
+            # Ctrl+click middle card toggles it off -> 2 left
+            alb1 = view._cards[1].album
+            view._on_card_clicked(alb1, Gdk.ModifierType.CONTROL_MASK)
+            self.assertEqual(len(view.get_selected_albums()), 2)
+
+            # Escape / clear_selection resets cleanly
+            view.clear_selection()
+            self.assertEqual(len(view.get_selected_albums()), 0)
+
+            # Select all visible
+            view.select_all_visible()
+            self.assertEqual(len(view.get_selected_albums()), 3)
+
+            # Open detail of album 0, then remove it from library -> returns cleanly to grid
+            view._open_album_detail(alb0)
+            self.assertEqual(view.visible_page_name, "detail")
+            self.lib.remove_tracks_from_library(alb0.tracks, trash_file=False)
+            view.set_albums(self.lib.albums)
+            self.assertEqual(view.visible_page_name, "grid")
+            self.assertEqual(len(self.lib.albums), 2)
+        finally:
+            player.shutdown()
 
 
 if __name__ == "__main__":

@@ -800,10 +800,21 @@ class PlayerController(GObject.Object):
 
     def remove_track_from_queue(self, track_id: str) -> None:
         """Remove all queue occurrences of `track_id` (stopping/advancing if currently playing)."""
-        if not track_id or not self._queue:
+        if track_id:
+            self.remove_tracks_from_queue({track_id})
+
+    def remove_tracks_from_queue(self, track_ids: set[str] | list[str]) -> None:
+        """Atomically remove multiple track IDs from the queue and playback history."""
+        target_ids = {tid for tid in track_ids if tid}
+        if not target_ids:
             return
+        self._played_history = [t for t in self._played_history if t.track_id not in target_ids]
+        self._original_queue = [t for t in self._original_queue if t.track_id not in target_ids]
+        if not self._queue:
+            return
+
         was_playing_target = (
-            self.current_track is not None and self.current_track.track_id == track_id
+            self.current_track is not None and self.current_track.track_id in target_ids
         )
         was_playing_state = self._is_playing
 
@@ -811,14 +822,11 @@ class PlayerController(GObject.Object):
         new_queue: list[Track] = []
         new_current = self._current_index
         for idx, trk in enumerate(self._queue):
-            if trk.track_id == track_id:
+            if trk.track_id in target_ids:
                 if idx < self._current_index:
                     new_current -= 1
                 continue
             new_queue.append(trk)
-
-        self._original_queue = [t for t in self._original_queue if t.track_id != track_id]
-        self._played_history = [t for t in self._played_history if t.track_id != track_id]
 
         if len(new_queue) == len(self._queue):
             return

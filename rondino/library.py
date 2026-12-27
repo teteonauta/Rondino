@@ -1836,6 +1836,85 @@ class LibraryManager(GObject.Object):
         self.clean_missing_entries([live.uri])
         return True, f'"{live.title}" removida da biblioteca (arquivo mantido)'
 
+    def remove_tracks_from_library(
+        self, tracks: list[Track], *, trash_file: bool = False
+    ) -> tuple[int, str]:
+        """Atomically remove multiple tracks from the library, optionally moving files (+ .lrc) to Trash."""
+        unique_live: list[Track] = []
+        seen_uris: set[str] = set()
+        for raw in tracks:
+            live = self._resolve_live_track(raw)
+            if live.uri and live.uri not in seen_uris:
+                seen_uris.add(live.uri)
+                unique_live.append(live)
+
+        if not unique_live:
+            return 0, "Nenhuma faixa com arquivo local selecionada"
+
+        if len(unique_live) == 1:
+            ok, msg = self.remove_track_from_library(unique_live[0], trash_file=trash_file)
+            return (1 if ok else 0), msg
+
+        removed_uris: list[str] = []
+        failed_count = 0
+        all_managed = True
+
+        if trash_file:
+            for live in unique_live:
+                local_path = uri_to_local_path(live.uri)
+                was_managed = self.is_track_managed_by_rondino(live)
+                if not was_managed:
+                    all_managed = False
+                try:
+                    gfile = Gio.File.new_for_uri(live.uri)
+                    if gfile.query_exists(None):
+                        gfile.trash(None)
+                except Exception as exc:
+                    logger.warning("Falha ao mover %s para a lixeira: %s", live.uri, exc)
+                    failed_count += 1
+                    continue
+
+                if local_path is not None:
+                    lrc = self._find_sidecar_lrc(local_path)
+                    if lrc is not None and lrc.is_file():
+                        try:
+                            Gio.File.new_for_path(str(lrc)).trash(None)
+                        except Exception:
+                            pass
+                    if was_managed:
+                        self._cleanup_empty_managed_dirs(local_path)
+                removed_uris.append(live.uri)
+
+            if removed_uris:
+                removed_set = set(removed_uris)
+                excl = self._meta_store.get("excluded_uris")
+                if isinstance(excl, list):
+                    self._meta_store["excluded_uris"] = [u for u in excl if u not in removed_set]
+                self.clean_missing_entries(removed_uris)
+
+            count = len(removed_uris)
+            if count == 0:
+                return 0, "Não foi possível mover os arquivos para a Lixeira"
+            word = "música" if count == 1 else "músicas"
+            suffix = f" ({failed_count} com erro)" if failed_count else ""
+            if all_managed:
+                return count, f"{count} {word} removidas da biblioteca{suffix}"
+            return count, f"{count} {word} movidas para a Lixeira{suffix}"
+
+        # Keep files on disk: add all URIs to excluded_uris and clean once
+        excl_list = list(self._meta_store.get("excluded_uris", []))
+        excl_set = set(excl_list)
+        for live in unique_live:
+            removed_uris.append(live.uri)
+            if live.uri not in excl_set:
+                excl_list.append(live.uri)
+                excl_set.add(live.uri)
+        self._meta_store["excluded_uris"] = excl_list
+        self.clean_missing_entries(removed_uris)
+        count = len(removed_uris)
+        word = "música" if count == 1 else "músicas"
+        return count, f"{count} {word} removidas da biblioteca (arquivos mantidos)"
+
     def trash_track_file(self, track: Track) -> tuple[bool, str]:
         """Safely move a track's audio file to the system Trash and remove it from the library."""
         return self.remove_track_from_library(track, trash_file=True)

@@ -39,7 +39,10 @@ from rondino.widgets.home_cards import (
     _HomeShelf,
 )
 from rondino.widgets.songs_view import SongsTable
-from rondino.widgets.track_menu import TrackContextMenuController
+from rondino.widgets.track_menu import (
+    TrackContextMenuController,
+    confirm_remove_tracks_dialog,
+)
 
 
 @dataclass
@@ -1174,6 +1177,7 @@ class HomeView(Adw.Bin):
             ("new-playlist", self._on_ctx_album_new_playlist),
             ("open", self._on_ctx_album_open),
             ("go-artist", self._on_ctx_album_artist),
+            ("remove-library", self._on_ctx_album_remove_library),
         ):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
@@ -1416,6 +1420,10 @@ class HomeView(Adw.Bin):
         self._mix_table.connect(
             "create-playlist-with-track",
             lambda _t, trk: self.emit("create-playlist-with-track", trk),
+        )
+        self._mix_table.connect(
+            "create-playlist-with-tracks",
+            lambda _t, trks: self.emit("create-playlist-with-tracks", trks),
         )
         root.append(self._mix_table)
         return root
@@ -2092,6 +2100,11 @@ class HomeView(Adw.Bin):
         nav_sec.append("Ir para o Artista", "home-alb.go-artist")
         menu.append_section(None, nav_sec)
 
+        if any(t.uri for t in album.tracks):
+            danger_sec = Gio.Menu()
+            danger_sec.append("Remover Álbum da Biblioteca…", "home-alb.remove-library")
+            menu.append_section(None, danger_sec)
+
         popup_context_menu(
             anchor_widget=widget,
             x=x,
@@ -2216,6 +2229,23 @@ class HomeView(Adw.Bin):
     def _on_ctx_album_artist(self, *_a: object) -> None:
         if self._ctx_album is not None and self._ctx_album.artist:
             self.emit("navigate-artist", self._ctx_album.artist)
+
+    def _on_ctx_album_remove_library(self, *_a: object) -> None:
+        alb = self._ctx_album
+        if alb is None or not alb.tracks:
+            return
+        parent = self.get_root()
+        if not isinstance(parent, Gtk.Window):
+            return
+        n = len(alb.tracks)
+        confirm_remove_tracks_dialog(
+            parent=parent,
+            library=self._library,
+            player=self._player,
+            tracks=list(alb.tracks),
+            subject_label=f'o álbum "{alb.title}" ({n} {"música" if n == 1 else "músicas"})',
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+        )
 
     def _on_ctx_pl_play(self, *_a: object) -> None:
         if self._ctx_playlist is not None:

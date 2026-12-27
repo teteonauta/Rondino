@@ -315,6 +315,15 @@ navigation-split-view.rondino-inner-split > .sidebar-pane:backdrop {
     background-color: alpha(@window_fg_color, 0.06);
 }
 
+.album-card.selected {
+    background-color: alpha(@accent_bg_color, 0.18);
+    box-shadow: inset 0 0 0 2px alpha(@accent_bg_color, 0.65);
+}
+
+.album-card.selected:hover {
+    background-color: alpha(@accent_bg_color, 0.24);
+}
+
 .album-cover-frame {
     border-radius: 8px;
     border: 1px solid alpha(@window_fg_color, 0.10);
@@ -390,7 +399,11 @@ columnview.nautilus-track-view > listview > row:hover {
 }
 
 columnview.nautilus-track-view > listview > row:selected {
-    background-color: alpha(@window_fg_color, 0.11);
+    background-color: alpha(@accent_bg_color, 0.18);
+}
+
+columnview.nautilus-track-view > listview > row:selected:hover {
+    background-color: alpha(@accent_bg_color, 0.24);
 }
 
 columnview.nautilus-track-view.zoom-small > listview > row .track-cell-hit {

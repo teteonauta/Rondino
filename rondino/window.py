@@ -882,6 +882,10 @@ class RondinoWindow(Adw.ApplicationWindow):
             "create-playlist-with-track",
             lambda _t, trk: self._on_create_playlist_requested(initial_track=trk),
         )
+        table.connect(
+            "create-playlist-with-tracks",
+            lambda _t, trks: self._on_create_playlist_requested(initial_tracks=trks),
+        )
 
     def show_toast(self, message: str) -> None:
         # Disable Pango markup parsing so playlist/track names containing '&' (e.g. "Foco & Código")
