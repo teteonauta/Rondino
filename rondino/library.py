@@ -1249,10 +1249,19 @@ class LibraryManager(GObject.Object):
         description: str = "",
         cover_id: str = "",
         cover_path: str = "",
+        initial_tracks: list[Track] | None = None,
     ) -> Playlist:
         clean_name = name.strip() or f"Nova Playlist {self._playlist_counter}"
         playlist_id = f"pl-custom-{self._playlist_counter}"
         self._playlist_counter += 1
+
+        tracks: list[Track] = []
+        if initial_tracks:
+            seen_ids: set[str] = set()
+            for trk in initial_tracks:
+                if trk.track_id not in seen_ids:
+                    seen_ids.add(trk.track_id)
+                    tracks.append(trk)
 
         playlist = Playlist(
             playlist_id=playlist_id,
@@ -1261,7 +1270,7 @@ class LibraryManager(GObject.Object):
             cover_id=cover_id or playlist_id,
             cover_path=cover_path,
             is_favorites=False,
-            tracks=[],
+            tracks=tracks,
         )
         self.playlists.append(playlist)
         self._playlists_by_id[playlist_id] = playlist

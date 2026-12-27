@@ -158,8 +158,13 @@ def _build_home_analytics(tracks: list[Track], albums: list[Album]) -> dict[str,
     essentials_heap: list[tuple[tuple[int, int, int, int], int, Track]] = []
     featured_heap: list[tuple[tuple[int, int, int, int, int], int, Track]] = []
     lossless_heap: list[tuple[tuple[int, int, int, int], int, Track]] = []
+    recent_tracks_heap: list[tuple[int, int, Track]] = []
+    no_skip_heap: list[tuple[tuple[int, int, int, int], int, Track]] = []
+    classic_heap: list[tuple[tuple[int, int, int], int, Track]] = []
+    long_tracks_heap: list[tuple[tuple[int, int, int], int, Track]] = []
     quiet_pool: list[Track] = []
     least_played_heap: list[tuple[tuple[int, int], int, Track]] = []  # negated for nsmallest
+    tracks_by_artist: dict[str, list[Track]] = defaultdict(list)
 
     for idx, t in enumerate(tracks):
         pc = t.play_count
@@ -169,6 +174,7 @@ def _build_home_analytics(tracks: list[Track], albums: list[Album]) -> dict[str,
         dur = t.duration
         if dur < 0:
             dur = 0
+        yr = t.year
         ao = t.added_order
         lpa = t.last_played_at
         aid = t.album_id
@@ -179,6 +185,9 @@ def _build_home_analytics(tracks: list[Track], albums: list[Album]) -> dict[str,
 
         total_lib_secs += dur
         fav_count += fav
+
+        if art:
+            tracks_by_artist[art].append(t)
 
         if pc > 0:
             total_plays += pc
@@ -211,10 +220,36 @@ def _build_home_analytics(tracks: list[Track], albums: list[Album]) -> dict[str,
             heapq.heapreplace(essentials_heap, (key_ess, -idx, t))
 
         key_feat = (1 if pc > 0 else 0, pc, fav, rat, ao)
-        if len(featured_heap) < 64:
+        if len(featured_heap) < 80:
             heapq.heappush(featured_heap, (key_feat, -idx, t))
         elif key_feat > featured_heap[0][0]:
             heapq.heapreplace(featured_heap, (key_feat, -idx, t))
+
+        if len(recent_tracks_heap) < 60:
+            heapq.heappush(recent_tracks_heap, (ao, -idx, t))
+        elif ao > recent_tracks_heap[0][0]:
+            heapq.heapreplace(recent_tracks_heap, (ao, -idx, t))
+
+        if sk == 0:
+            key_ns = (pc, fav, rat, ao)
+            if len(no_skip_heap) < 30:
+                heapq.heappush(no_skip_heap, (key_ns, -idx, t))
+            elif key_ns > no_skip_heap[0][0]:
+                heapq.heapreplace(no_skip_heap, (key_ns, -idx, t))
+
+        if 1900 <= yr <= 2100:
+            key_cl = (-yr, pc, rat)
+            if len(classic_heap) < 50:
+                heapq.heappush(classic_heap, (key_cl, -idx, t))
+            elif key_cl > classic_heap[0][0]:
+                heapq.heapreplace(classic_heap, (key_cl, -idx, t))
+
+        if dur >= 210:
+            key_lg = (dur, pc, fav)
+            if len(long_tracks_heap) < 50:
+                heapq.heappush(long_tracks_heap, (key_lg, -idx, t))
+            elif key_lg > long_tracks_heap[0][0]:
+                heapq.heapreplace(long_tracks_heap, (key_lg, -idx, t))
 
         if is_ll:
             lossless_count += 1
@@ -240,104 +275,10 @@ def _build_home_analytics(tracks: list[Track], albums: list[Album]) -> dict[str,
     essentials_heap.sort(reverse=True)
     featured_heap.sort(reverse=True)
     lossless_heap.sort(reverse=True)
-
-    # Assemble Personalized Mixes from the single-pass results
-    mixes: list[PersonalizedMix] = []
-    if top_played_heap:
-        top_played = [item[2] for item in top_played_heap]
-        mixes.append(
-            PersonalizedMix(
-                mix_id="home-mix-em-alta",
-                title="Em Alta",
-                eyebrow="MIX PERSONALIZADO",
-                subtitle=f"{len(top_played)} faixas mais repetidas",
-                description="As músicas que mais tocaram recentemente na sua biblioteca.",
-                style_id="style-aurora",
-                tracks=top_played,
-            )
-        )
-
-    if essentials_heap:
-        high_affinity = [item[2] for item in essentials_heap]
-        mixes.append(
-            PersonalizedMix(
-                mix_id="home-mix-essenciais",
-                title="Essenciais",
-                eyebrow="SELEÇÃO AUTORAL",
-                subtitle=f"Favoritas e melhor avaliadas • {len(high_affinity)} faixas",
-                description="Suas faixas favoritas, melhor avaliadas e mais queridas reunidas em um só lugar.",
-                style_id="style-radial",
-                tracks=high_affinity,
-            )
-        )
-
-    day_seed = datetime.now().strftime("%Y-%m-%d")
-    reouvir_src = quiet_pool if len(quiet_pool) >= 8 else [item[2] for item in least_played_heap]
-    if reouvir_src:
-        rng = random.Random(
-            int(hashlib.sha256(f"reouvir-{day_seed}".encode("utf-8")).hexdigest()[:12], 16)
-        )
-        pool = rng.sample(reouvir_src, min(len(reouvir_src), 80))
-        chosen_redisc: list[Track] = []
-        artist_counts: dict[str, int] = defaultdict(int)
-        for trk in pool:
-            a = trk.artist
-            if artist_counts[a] >= 2 and len(pool) > 20:
-                continue
-            chosen_redisc.append(trk)
-            artist_counts[a] += 1
-            if len(chosen_redisc) >= 20:
-                break
-        if chosen_redisc:
-            mixes.append(
-                PersonalizedMix(
-                    mix_id="home-mix-reouvir",
-                    title="Para Reouvir",
-                    eyebrow="MIX DIÁRIO",
-                    subtitle=f"{len(chosen_redisc)} faixas para revisitar",
-                    description="Faixas guardadas no seu acervo que merecem voltar a tocar.",
-                    style_id="style-prism",
-                    tracks=chosen_redisc,
-                )
-            )
-
-    if genre_mix_score:
-        top_mix_genre = max(
-            genre_mix_score.keys(),
-            key=lambda g: (genre_mix_score[g], len(genre_tracks[g])),
-        )
-        g_list = heapq.nlargest(
-            25,
-            genre_tracks[top_mix_genre],
-            key=lambda t: (t.play_count, t.rating, t.added_order),
-        )
-        short_name = _primary_genre_token(top_mix_genre) or top_mix_genre
-        if len(g_list) >= 3:
-            mixes.append(
-                PersonalizedMix(
-                    mix_id=f"home-mix-genre-{top_mix_genre.casefold()}",
-                    title=f"Mix {short_name}",
-                    eyebrow="SEU GÊNERO PRINCIPAL",
-                    subtitle=f"O melhor de {short_name} • {len(g_list)} faixas",
-                    description=f"Uma seleção dedicada ao gênero {top_mix_genre} presente na sua biblioteca.",
-                    style_id="style-horizon",
-                    tracks=g_list,
-                )
-            )
-
-    if lossless_heap:
-        lossless_tracks = [item[2] for item in lossless_heap]
-        mixes.append(
-            PersonalizedMix(
-                mix_id="home-mix-som-puro",
-                title="Som Puro",
-                eyebrow="ALTA FIDELIDADE",
-                subtitle=f"Lossless & Hi-Res • {len(lossless_tracks)} {'faixa' if len(lossless_tracks) == 1 else 'faixas'}",
-                description="Suas gravações sem perda (FLAC, ALAC, WAV e Hi-Res) prontas para audição crítica.",
-                style_id="style-aurora",
-                tracks=lossless_tracks,
-            )
-        )
+    recent_tracks_heap.sort(reverse=True)
+    no_skip_heap.sort(reverse=True)
+    classic_heap.sort(reverse=True)
+    long_tracks_heap.sort(reverse=True)
 
     # Albums single pass: artists count, first album per artist, top played albums & recent added
     artist_first_album: dict[str, Album] = {}
@@ -363,6 +304,265 @@ def _build_home_analytics(tracks: list[Track], albums: list[Album]) -> dict[str,
         artist_plays.items(),
         key=lambda kv: (kv[1], -ord(kv[0][0]) if kv[0] else 0),
     )
+
+    def _diverse_pick(candidates: list[Track], limit: int = 25, max_per_artist: int = 2) -> list[Track]:
+        picked: list[Track] = []
+        counts: dict[str, int] = defaultdict(int)
+        for trk in candidates:
+            a = trk.artist
+            if counts[a] >= max_per_artist and len(candidates) > limit:
+                continue
+            picked.append(trk)
+            counts[a] += 1
+            if len(picked) >= limit:
+                break
+        return picked if len(picked) >= min(4, len(candidates)) else candidates[:limit]
+
+    # Assemble up to 10 curated Personalized Mixes from the single-pass results
+    mixes: list[PersonalizedMix] = []
+    day_seed = datetime.now().strftime("%Y-%m-%d")
+
+    # 1. Em Alta (Músicas Mais Ouvidas)
+    if top_played_heap:
+        top_played = [item[2] for item in top_played_heap]
+        mixes.append(
+            PersonalizedMix(
+                mix_id="home-mix-em-alta",
+                title="Em Alta",
+                eyebrow="MAIS OUVIDAS",
+                subtitle=f"{len(top_played)} faixas mais repetidas",
+                description="As músicas mais ouvidas da sua biblioteca reunidas em ordem de destaque.",
+                style_id="style-aurora",
+                tracks=top_played,
+            )
+        )
+
+    # 2. Essenciais
+    if essentials_heap:
+        high_affinity = [item[2] for item in essentials_heap]
+        mixes.append(
+            PersonalizedMix(
+                mix_id="home-mix-essenciais",
+                title="Essenciais",
+                eyebrow="SELEÇÃO AUTORAL",
+                subtitle=f"Favoritas e melhor avaliadas • {len(high_affinity)} faixas",
+                description="Suas faixas favoritas, melhor avaliadas e mais queridas reunidas em um só lugar.",
+                style_id="style-radial",
+                tracks=high_affinity,
+            )
+        )
+
+    # 3. Para Reouvir (daily rediscovery)
+    reouvir_src = quiet_pool if len(quiet_pool) >= 8 else [item[2] for item in least_played_heap]
+    if reouvir_src:
+        rng = random.Random(
+            int(hashlib.sha256(f"reouvir-{day_seed}".encode("utf-8")).hexdigest()[:12], 16)
+        )
+        pool = rng.sample(reouvir_src, min(len(reouvir_src), 80))
+        chosen_redisc = _diverse_pick(pool, limit=20, max_per_artist=2)
+        if chosen_redisc:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-reouvir",
+                    title="Para Reouvir",
+                    eyebrow="MIX DIÁRIO",
+                    subtitle=f"{len(chosen_redisc)} faixas para revisitar",
+                    description="Faixas guardadas no seu acervo que merecem voltar a tocar.",
+                    style_id="style-prism",
+                    tracks=chosen_redisc,
+                )
+            )
+
+    # Ranked genres for Mix Gênero #1 & #2
+    ranked_genres = sorted(
+        genre_mix_score.keys(),
+        key=lambda g: (genre_mix_score[g], len(genre_tracks[g])),
+        reverse=True,
+    )
+    used_short_genres: set[str] = set()
+
+    # 4. Mix Gênero #1
+    for gname in ranked_genres:
+        short_name = _primary_genre_token(gname) or gname
+        if short_name.casefold() in used_short_genres:
+            continue
+        g_list = heapq.nlargest(
+            25,
+            genre_tracks[gname],
+            key=lambda t: (t.play_count, t.rating, t.added_order),
+        )
+        if len(g_list) >= 3:
+            used_short_genres.add(short_name.casefold())
+            mixes.append(
+                PersonalizedMix(
+                    mix_id=f"home-mix-genre-{gname.casefold()}",
+                    title=f"Mix {short_name}",
+                    eyebrow="SEU GÊNERO PRINCIPAL",
+                    subtitle=f"O melhor de {short_name} • {len(g_list)} faixas",
+                    description=f"Uma seleção dedicada ao gênero {gname} presente na sua biblioteca.",
+                    style_id="style-horizon",
+                    tracks=g_list,
+                )
+            )
+            break
+
+    # 5. Novidades (recém-adicionadas)
+    if recent_tracks_heap:
+        recent_pick = _diverse_pick([item[2] for item in recent_tracks_heap], limit=25, max_per_artist=2)
+        if len(recent_pick) >= 3:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-novidades",
+                    title="Novidades",
+                    eyebrow="RECÉM-ADICIONADAS",
+                    subtitle=f"Últimas entradas • {len(recent_pick)} faixas",
+                    description="As faixas mais recentes adicionadas à sua biblioteca local.",
+                    style_id="style-aurora",
+                    tracks=recent_pick,
+                )
+            )
+
+    # 6. Top Artistas (suas vozes mais presentes)
+    top_artist_names = [a for a, _p in top_artists[:5]]
+    if not top_artist_names:
+        top_artist_names = [
+            a for a, _ts in heapq.nlargest(5, tracks_by_artist.items(), key=lambda kv: len(kv[1]))
+        ]
+    if top_artist_names:
+        ta_tracks: list[Track] = []
+        for aname in top_artist_names:
+            atrks = heapq.nlargest(
+                5,
+                tracks_by_artist.get(aname, []),
+                key=lambda t: (t.play_count, t.rating, t.added_order),
+            )
+            ta_tracks.extend(atrks)
+        if len(ta_tracks) >= 3:
+            preview_names = ", ".join(top_artist_names[:2])
+            if len(top_artist_names) > 2:
+                preview_names += " e mais"
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-top-artistas",
+                    title="Top Artistas",
+                    eyebrow="SEUS DESTAQUES",
+                    subtitle=f"{preview_names} • {len(ta_tracks)} faixas",
+                    description="Uma seleção com as melhores faixas dos artistas que mais dominam a sua biblioteca.",
+                    style_id="style-radial",
+                    tracks=ta_tracks[:25],
+                )
+            )
+
+    # 7. Sem Pulos (faixas que você nunca pula)
+    if no_skip_heap:
+        ns_pick = _diverse_pick([item[2] for item in no_skip_heap], limit=25, max_per_artist=2)
+        if len(ns_pick) >= 3:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-sem-pulos",
+                    title="Sem Pulos",
+                    eyebrow="APROVADAS POR VOCÊ",
+                    subtitle=f"Zero pulos • {len(ns_pick)} faixas",
+                    description="Músicas da sua biblioteca que tocam do começo ao fim sem você pular.",
+                    style_id="style-prism",
+                    tracks=ns_pick,
+                )
+            )
+
+    # 8. Mix Gênero #2
+    for gname in ranked_genres:
+        short_name = _primary_genre_token(gname) or gname
+        if short_name.casefold() in used_short_genres:
+            continue
+        g_list = heapq.nlargest(
+            25,
+            genre_tracks[gname],
+            key=lambda t: (t.play_count, t.rating, t.added_order),
+        )
+        if len(g_list) >= 2:
+            used_short_genres.add(short_name.casefold())
+            mixes.append(
+                PersonalizedMix(
+                    mix_id=f"home-mix-genre2-{gname.casefold()}",
+                    title=f"Mix {short_name}",
+                    eyebrow="ESTILO EM ALTA",
+                    subtitle=f"Seleção de {short_name} • {len(g_list)} faixas",
+                    description=f"Mais do universo {gname} separado direto do seu acervo.",
+                    style_id="style-horizon",
+                    tracks=g_list,
+                )
+            )
+            break
+
+    # 9. Túnel do Tempo (clássicos / lançamentos mais antigos do acervo)
+    if classic_heap:
+        classic_pick = _diverse_pick([item[2] for item in classic_heap], limit=25, max_per_artist=2)
+        if len(classic_pick) >= 3:
+            oldest_yr = min(t.year for t in classic_pick if t.year > 0)
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-tunel-tempo",
+                    title="Túnel do Tempo",
+                    eyebrow="CLÁSSICOS DO ACERVO",
+                    subtitle=f"Desde {oldest_yr} • {len(classic_pick)} faixas",
+                    description="Os lançamentos mais clássicos e nostálgicos guardados na sua biblioteca.",
+                    style_id="style-horizon",
+                    tracks=classic_pick,
+                )
+            )
+
+    # 10. Som Puro (Lossless / Hi-Res) — when available
+    if lossless_heap:
+        lossless_tracks = [item[2] for item in lossless_heap]
+        mixes.append(
+            PersonalizedMix(
+                mix_id="home-mix-som-puro",
+                title="Som Puro",
+                eyebrow="ALTA FIDELIDADE",
+                subtitle=f"Lossless & Hi-Res • {len(lossless_tracks)} {'faixa' if len(lossless_tracks) == 1 else 'faixas'}",
+                description="Suas gravações sem perda (FLAC, ALAC, WAV e Hi-Res) prontas para audição crítica.",
+                style_id="style-aurora",
+                tracks=lossless_tracks,
+            )
+        )
+
+    # 11. Noite Adentro (faixas mais longas e imersivas, completa até 10 mixes)
+    if len(mixes) < 10 and long_tracks_heap:
+        long_pick = _diverse_pick([item[2] for item in long_tracks_heap], limit=20, max_per_artist=2)
+        if len(long_pick) >= 3:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-noite-adentro",
+                    title="Noite Adentro",
+                    eyebrow="AUDIÇÃO IMERSIVA",
+                    subtitle=f"Faixas estendidas • {len(long_pick)} faixas",
+                    description="Faixas mais longas e envolventes para ouvir sem pressa.",
+                    style_id="style-radial",
+                    tracks=long_pick,
+                )
+            )
+
+    # 12. Mix Aleatório Diário (completa até 10 mixes quando necessário)
+    if len(mixes) < 10 and len(tracks) >= 4:
+        rng2 = random.Random(
+            int(hashlib.sha256(f"descoberta-{day_seed}".encode("utf-8")).hexdigest()[:12], 16)
+        )
+        sample_all = rng2.sample(tracks, min(len(tracks), 80))
+        disc_pick = _diverse_pick(sample_all, limit=25, max_per_artist=1)
+        if disc_pick:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-descoberta",
+                    title="Descoberta",
+                    eyebrow="MIX VARIADO",
+                    subtitle=f"Um pouco de tudo • {len(disc_pick)} faixas",
+                    description="Uma mistura renovada todos os dias com artistas variados do seu acervo.",
+                    style_id="style-prism",
+                    tracks=disc_pick,
+                )
+            )
+
+    mixes = mixes[:10]
 
     return {
         "total_plays": total_plays,
@@ -499,8 +699,9 @@ class _GenreBentoCard(Gtk.Box):
         ico.set_pixel_size(14)
         ico.add_css_class("dim-label")
 
+        eyebrow_text = f"#{rank} • {pct:.0f}%" if pct > 0.0 else f"#{rank}"
         eyebrow = Gtk.Label(
-            label=f"#{rank} • {pct:.0f}%",
+            label=eyebrow_text,
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             lines=1,
@@ -521,11 +722,11 @@ class _GenreBentoCard(Gtk.Box):
         )
         name_lbl.add_css_class("retro-genre-bento-title")
 
-        bar = Gtk.ProgressBar(fraction=max(0.06, min(1.0, fraction)), hexpand=True)
+        bar = Gtk.ProgressBar(fraction=max(0.05, min(1.0, fraction)), hexpand=True)
         bar.add_css_class("retro-genre-bar")
 
         t_word = "faixa" if track_count == 1 else "faixas"
-        if by_plays:
+        if by_plays and count > 0:
             p_word = "reprodução" if count == 1 else "reproduções"
             detail_text = f"{count} {p_word} • {track_count} {t_word}"
         else:
@@ -1184,9 +1385,14 @@ class HomeView(Adw.Bin):
         play_btn.connect("clicked", lambda _b: self._active_mix and self._play_mix(self._active_mix, shuffle=False))
         actions.append(play_btn)
 
-        save_btn = Gtk.Button(valign=Gtk.Align.CENTER, tooltip_text="Salvar este mix como playlist permanente")
-        save_btn.add_css_class("pill")
-        save_btn.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label="Salvar como Playlist"))
+        save_btn = Gtk.Button(
+            icon_name="list-add-symbolic",
+            tooltip_text="Salvar como Playlist",
+            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.CENTER,
+        )
+        save_btn.add_css_class("circular")
+        save_btn.add_css_class("banner-circle-btn")
         save_btn.connect("clicked", self._on_save_mix_as_playlist)
         actions.append(save_btn)
 
@@ -1560,15 +1766,19 @@ class HomeView(Adw.Bin):
                 )
             self._append_shelf(alb_shelf)
 
-        # --- Section 5: Músicas Mais Ouvidas (4-track-per-column compact layout) ---
-        featured_tracks_shelf = self._build_featured_tracks_shelf(featured_candidates)
+        # --- Section 5: Músicas Mais Ouvidas (20 tracks = 5 columns of 4; opens 'Em Alta' mix) ---
+        em_alta_mix = next((m for m in mixes if m.mix_id == "home-mix-em-alta"), None)
+        featured_tracks_shelf = self._build_featured_tracks_shelf(
+            featured_candidates,
+            em_alta_mix=em_alta_mix,
+        )
         if featured_tracks_shelf is not None:
             self._append_shelf(featured_tracks_shelf)
 
-        # --- Section 6: Seus Gêneros (Side-by-side bento cards matching top KPIs) ---
-        if genre_counts:
+        # --- Section 6: Seus Gêneros (up to 10 side-by-side bento cards) ---
+        if genre_tracks:
             genres_shelf = self._build_genres_bento_shelf(
-                genre_counts=genre_counts,
+                genre_plays=genre_plays,
                 genre_tracks=genre_tracks,
                 genre_album_ids=genre_album_ids,
                 by_plays=by_plays,
@@ -1661,29 +1871,40 @@ class HomeView(Adw.Bin):
 
         return shelf
 
-    def _build_featured_tracks_shelf(self, top_candidates: list[Track]) -> _HomeShelf | None:
-        """Build 4-row multi-column compact tracks shelf ('Músicas Mais Ouvidas')."""
+    def _build_featured_tracks_shelf(
+        self,
+        top_candidates: list[Track],
+        em_alta_mix: PersonalizedMix | None = None,
+    ) -> _HomeShelf | None:
+        """Build 4-row multi-column compact tracks shelf (20 tracks = 5 columns of 4)."""
         if not top_candidates:
             return None
 
         chosen: list[Track] = []
         album_counts: dict[str, int] = defaultdict(int)
         for trk in top_candidates:
-            if album_counts[trk.album_id] >= 2 and len(top_candidates) > 16:
+            if album_counts[trk.album_id] >= 2 and len(top_candidates) > 20:
                 continue
             chosen.append(trk)
             album_counts[trk.album_id] += 1
-            if len(chosen) >= 16:
+            if len(chosen) >= 20:
                 break
         if len(chosen) < 4:
-            chosen = top_candidates[:16]
+            chosen = top_candidates[:20]
 
         has_plays = any(t.play_count > 0 for t in chosen)
         title = "Músicas Mais Ouvidas" if has_plays else "Músicas em Destaque"
+        if em_alta_mix is not None:
+            action_label = "Abrir mix Em Alta"
+            on_action = lambda m=em_alta_mix: self._open_mix_detail(m)
+        else:
+            action_label = "Ver todas as músicas"
+            on_action = lambda: self.emit("navigate-view", "songs")
+
         shelf = _HomeShelf(
             title=title,
-            action_label="Ver todas as músicas",
-            on_action=lambda: self.emit("navigate-view", "songs"),
+            action_label=action_label,
+            on_action=on_action,
             card_spacing=18,
         )
         for i in range(0, len(chosen), 4):
@@ -1701,25 +1922,38 @@ class HomeView(Adw.Bin):
 
     def _build_genres_bento_shelf(
         self,
-        genre_counts: dict[str, int],
+        genre_plays: dict[str, int],
         genre_tracks: dict[str, list[Track]],
         genre_album_ids: dict[str, set[str]],
         by_plays: bool,
     ) -> _HomeShelf | None:
-        top_genres = sorted(genre_counts.items(), key=lambda kv: (-kv[1], kv[0].casefold()))[:10]
-        if not top_genres:
+        if not genre_tracks:
             return None
 
-        total = max(1, sum(v for _g, v in top_genres))
+        if by_plays:
+            ranked_names = sorted(
+                genre_tracks.keys(),
+                key=lambda g: (-genre_plays.get(g, 0), -len(genre_tracks[g]), g.casefold()),
+            )[:10]
+            total_metric = max(1, sum(genre_plays.get(g, 0) for g in ranked_names))
+        else:
+            ranked_names = sorted(
+                genre_tracks.keys(),
+                key=lambda g: (-len(genre_tracks[g]), g.casefold()),
+            )[:10]
+            total_metric = max(1, sum(len(genre_tracks[g]) for g in ranked_names))
+
         shelf = _HomeShelf(
             title="Seus Gêneros",
             action_label="Ver todos",
             on_action=lambda: self.emit("navigate-view", "genres"),
             card_spacing=12,
         )
-        for rank, (gname, count) in enumerate(top_genres, start=1):
+        for rank, gname in enumerate(ranked_names, start=1):
             ts = genre_tracks.get(gname, [])
-            pct = (count / total) * 100.0
+            count = genre_plays.get(gname, 0) if by_plays else len(ts)
+            frac = (count / total_metric) if count > 0 else 0.0
+            pct = frac * 100.0
             shelf.append_card(
                 _GenreBentoCard(
                     rank=rank,
@@ -1727,7 +1961,7 @@ class HomeView(Adw.Bin):
                     count=count,
                     track_count=len(ts),
                     album_count=len(genre_album_ids.get(gname, set())),
-                    fraction=count / total,
+                    fraction=frac,
                     pct=pct,
                     by_plays=by_plays,
                     on_open=lambda g: self.emit("navigate-genre", g),

@@ -130,6 +130,31 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                 prefs = PreferencesStore()
                 self.assertEqual(prefs.startup_view, "home")
 
+    def test_create_playlist_with_initial_tracks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
+                lib = LibraryManager(
+                    music_dirs=[Path(tmp) / "empty"],
+                    auto_sync_on_startup=False,
+                )
+                try:
+                    t1 = Track("t1", "A", "Art", "Alb", "a1", 200, uri="file:///tmp/a.mp3")
+                    t2 = Track("t2", "B", "Art", "Alb", "a1", 210, uri="file:///tmp/b.mp3")
+                    lib.tracks = [t1, t2]
+                    lib.albums = group_tracks_into_albums(lib.tracks)
+                    lib._rebuild_lookups()
+
+                    pl = lib.create_playlist(
+                        name="Mix Teste",
+                        description="Desc",
+                        cover_id="style-aurora",
+                        initial_tracks=[t1, t2, t1],
+                    )
+                    self.assertEqual(pl.name, "Mix Teste")
+                    self.assertEqual([t.track_id for t in pl.tracks], ["t1", "t2"])
+                finally:
+                    lib.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()
