@@ -54,6 +54,7 @@ class _FloatingBarTintLayer(Gtk.Widget):
         self._progress: float = 1.0
         self._tick_id: int = 0
         self._last_time_us: int = 0
+        self._cached_colors: tuple[bool, RGB, RGB, RGB] | None = None
 
         self.connect("map", lambda *_a: self._sync_tick())
         self.connect("unmap", lambda *_a: self._stop_tick())
@@ -78,6 +79,7 @@ class _FloatingBarTintLayer(Gtk.Widget):
             self._from_c2 = self._to_c2 = self._cur_c2 = new_c2
             self._from_alpha = self._to_alpha = self._cur_alpha = new_alpha
             self._progress = 1.0
+            self._cached_colors = None
             self.queue_draw()
             return
 
@@ -142,6 +144,7 @@ class _FloatingBarTintLayer(Gtk.Widget):
             self._from_c2[2] + (self._to_c2[2] - self._from_c2[2]) * t,
         )
         self._cur_alpha = self._from_alpha + (self._to_alpha - self._from_alpha) * t
+        self._cached_colors = None
         self.queue_draw()
 
         if self._progress >= 1.0:
@@ -158,15 +161,22 @@ class _FloatingBarTintLayer(Gtk.Widget):
             return
 
         is_dark = self._style_manager.get_dark()
-        pr, pg, pb = tune_surface_color(
-            self._cur_c0, is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30
-        )
-        sr, sg, sb = tune_surface_color(
-            self._cur_c1, is_dark=is_dark, sat_mult=1.18, val_cap=0.62, val_floor=0.26
-        )
-        br, bg, bb = tune_surface_color(
-            self._cur_c2, is_dark=is_dark, sat_mult=0.90, val_cap=0.26, val_floor=0.12
-        )
+        cached = self._cached_colors
+        if cached is None or cached[0] != is_dark:
+            c_p = tune_surface_color(
+                self._cur_c0, is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30
+            )
+            c_s = tune_surface_color(
+                self._cur_c1, is_dark=is_dark, sat_mult=1.18, val_cap=0.62, val_floor=0.26
+            )
+            c_b = tune_surface_color(
+                self._cur_c2, is_dark=is_dark, sat_mult=0.90, val_cap=0.26, val_floor=0.12
+            )
+            cached = (is_dark, c_p, c_s, c_b)
+            self._cached_colors = cached
+        pr, pg, pb = cached[1]
+        sr, sg, sb = cached[2]
+        br, bg, bb = cached[3]
 
         a = self._cur_alpha
         if is_dark:
@@ -970,12 +980,18 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
     def _apply_progress_ui(self, position: float, duration: float) -> None:
         clamped = min(max(0.0, position), duration)
-        self._updating_scale = True
-        if abs(self._adjustment.get_upper() - duration) > 0.5:
-            self._adjustment.set_upper(duration)
-        if abs(self._adjustment.get_value() - clamped) >= 0.002:
-            self._adjustment.set_value(clamped)
-        self._updating_scale = False
+        # Update slider only when movement is visually meaningful (~1/3 px) to avoid
+        # 120-240 Hz redundant GTK layout/composite passes over the floating overlay.
+        min_step = max(0.08, duration / 900.0)
+        upper_changed = abs(self._adjustment.get_upper() - duration) > 0.5
+        val_changed = abs(self._adjustment.get_value() - clamped) >= min_step
+        if upper_changed or val_changed:
+            self._updating_scale = True
+            if upper_changed:
+                self._adjustment.set_upper(duration)
+            if val_changed:
+                self._adjustment.set_value(clamped)
+            self._updating_scale = False
 
         elapsed_txt = format_duration(clamped)
         if elapsed_txt != self._last_elapsed_text:

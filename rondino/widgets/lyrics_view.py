@@ -88,6 +88,8 @@ class _ProgressiveLyricLabel(Gtk.Widget):
             layout = self.create_pango_layout(self._text)
             layout.set_wrap(Pango.WrapMode.WORD_CHAR)
             layout.set_alignment(Pango.Alignment.LEFT)
+            layout.set_justify(True)
+            layout.set_justify_last_line(False)
             layout.set_line_spacing(1.24)
             self._layout = layout
             self._layout_width = -1
@@ -257,7 +259,7 @@ class LyricsPanel(Adw.Bin):
         # Each entry: (start_ts, end_ts, button, progressive_label)
         self._synced_lines: list[tuple[float, float, Gtk.Button, _ProgressiveLyricLabel]] = []
         self._active_index: int = -1
-        self._scroll_anim: Adw.TimedAnimation | None = None
+        self._scroll_anim: Adw.Animation | None = None
         self._tick_id: int = 0
         self._anchor_pos: float = 0.0
         self._anchor_time_us: int = GLib.get_monotonic_time()
@@ -715,6 +717,7 @@ class LyricsPanel(Adw.Bin):
                 xalign=0.0,
                 wrap=True,
                 wrap_mode=Pango.WrapMode.WORD_CHAR,
+                justify=Gtk.Justification.FILL,
                 selectable=True,
                 hexpand=True,
             )
@@ -827,13 +830,15 @@ class LyricsPanel(Adw.Bin):
             self._scroll_anim.pause()
 
         target = Adw.CallbackAnimationTarget.new(lambda val: vadj.set_value(val))
-        self._scroll_anim = Adw.TimedAnimation.new(
+        spring = Adw.SpringParams.new(0.95, 1.0, 175.0)
+        anim = Adw.SpringAnimation.new(
             self._synced_scroll,
             vadj.get_value(),
             target_val,
-            420,
+            spring,
             target,
         )
-        self._scroll_anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
-        self._scroll_anim.play()
+        anim.set_clamp(True)
+        self._scroll_anim = anim
+        anim.play()
         return False

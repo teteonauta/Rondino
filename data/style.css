@@ -220,8 +220,16 @@ list.navigation-sidebar row.drop-highlight {
  * Content Area Headers
  * ========================================================================== */
 
+.rondino-surface-backdrop {
+    background-color: @window_bg_color;
+}
+
 toolbarview.rondino-content-surface {
-    transition: background-color 320ms ease;
+    background-color: transparent;
+}
+
+toolbarview.rondino-content-surface.album-detail-tinted {
+    background-color: transparent;
 }
 
 toolbarview.rondino-content-surface.album-detail-tinted headerbar {
@@ -308,7 +316,8 @@ navigation-split-view.rondino-inner-split > .sidebar-pane:backdrop {
     padding: 6px;
     border-radius: 11px;
     background-color: transparent;
-    transition: background-color 140ms ease;
+    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .album-card:hover {
@@ -486,7 +495,12 @@ button.song-fav-button.is-favorite {
 .right-drawer-surface {
     background-color: @window_bg_color;
     border-left: 1px solid @borders;
-    transition: background-color 320ms ease, border-color 320ms ease;
+    transition: background-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.right-drawer-surface.lyrics-tinted {
+    background-color: transparent;
 }
 
 .right-drawer-surface.lyrics-tinted headerbar {

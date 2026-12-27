@@ -269,7 +269,7 @@ class AlbumsView(Adw.Bin):
 
         self._stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
-            transition_duration=180,
+            transition_duration=240,
             vexpand=True,
             hexpand=True,
         )

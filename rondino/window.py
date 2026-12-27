@@ -12,8 +12,10 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("GObject", "2.0")
+gi.require_version("Graphene", "1.0")
+gi.require_version("Gsk", "4.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk
 
 from rondino import APP_ID, APP_NAME
 from rondino.artwork import shutdown_artwork_pool
@@ -60,6 +62,188 @@ VIEW_TITLES: dict[str, str] = {
     "all-playlists": "Todas as Playlists",
 }
 
+_SURFACE_TINT_TRANSITION_SECONDS = 0.44
+
+
+class _SurfaceTintBackdrop(Gtk.Widget):
+    """Zero-CSS-recalc GPU backdrop with smooth color crossfade for Album Detail & Lyrics Drawer."""
+
+    def __init__(self, mode: str = "album") -> None:
+        super().__init__(hexpand=True, vexpand=True, can_target=False)
+        self._mode = mode  # "album" | "drawer"
+        self._style_manager = Adw.StyleManager.get_default()
+        self._style_manager.connect("notify::dark", self._on_theme_changed)
+
+        neutral: list[RGB] = [(0.16, 0.16, 0.18)] * 4
+        self._from_pal: list[RGB] = list(neutral)
+        self._to_pal: list[RGB] = list(neutral)
+        self._cur_pal: list[RGB] = list(neutral)
+        self._from_alpha: float = 0.0
+        self._to_alpha: float = 0.0
+        self._cur_alpha: float = 0.0
+        self._progress: float = 1.0
+        self._tick_id: int = 0
+        self._last_time_us: int = 0
+        self._cached_tuned: tuple[bool, RGB, RGB, RGB, RGB] | None = None
+
+        self.connect("map", lambda *_a: self._sync_tick())
+        self.connect("unmap", lambda *_a: self._stop_tick())
+
+    def _on_theme_changed(self, *_a: object) -> None:
+        self._cached_tuned = None
+        self.queue_draw()
+
+    def set_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
+        has_pal = bool(palette and len(palette) >= 2)
+        if has_pal:
+            target_pal = normalize_surface_palette(palette)
+            target_alpha = 1.0
+        else:
+            target_pal = list(self._cur_pal)
+            target_alpha = 0.0
+
+        if not animate or not self.get_mapped():
+            self._from_pal = list(target_pal)
+            self._to_pal = list(target_pal)
+            self._cur_pal = list(target_pal)
+            self._from_alpha = self._to_alpha = self._cur_alpha = target_alpha
+            self._progress = 1.0
+            self._cached_tuned = None
+            self.queue_draw()
+            return
+
+        if self._cur_alpha <= 0.01 and target_alpha > 0.0:
+            self._from_pal = list(target_pal)
+        else:
+            self._from_pal = list(self._cur_pal)
+        self._to_pal = list(target_pal)
+        self._from_alpha = self._cur_alpha
+        self._to_alpha = target_alpha
+        self._progress = 0.0
+        self._cached_tuned = None
+        self._sync_tick()
+        self.queue_draw()
+
+    def pause_animation(self) -> None:
+        self._stop_tick()
+
+    def _stop_tick(self) -> None:
+        if self._tick_id != 0:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        self._last_time_us = 0
+
+    def _sync_tick(self) -> None:
+        if self.get_mapped() and self._progress < 1.0 and self._tick_id == 0:
+            self._last_time_us = GLib.get_monotonic_time()
+            self._tick_id = self.add_tick_callback(self._on_tick)
+        elif not self.get_mapped() or self._progress >= 1.0:
+            self._stop_tick()
+
+    def _on_tick(self, _widget: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
+        if not self.get_mapped() or self._progress >= 1.0:
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+
+        now_us = clock.get_frame_time()
+        dt = 0.0
+        if self._last_time_us > 0:
+            dt = max(0.0, min(0.1, (now_us - self._last_time_us) / 1_000_000.0))
+        self._last_time_us = now_us
+
+        self._progress = min(1.0, self._progress + dt / _SURFACE_TINT_TRANSITION_SECONDS)
+        inv = 1.0 - self._progress
+        t = 1.0 - inv * inv * inv
+
+        self._cur_pal = [
+            (
+                self._from_pal[i][0] + (self._to_pal[i][0] - self._from_pal[i][0]) * t,
+                self._from_pal[i][1] + (self._to_pal[i][1] - self._from_pal[i][1]) * t,
+                self._from_pal[i][2] + (self._to_pal[i][2] - self._from_pal[i][2]) * t,
+            )
+            for i in range(4)
+        ]
+        self._cur_alpha = self._from_alpha + (self._to_alpha - self._from_alpha) * t
+        self._cached_tuned = None
+        self.queue_draw()
+
+        if self._progress >= 1.0:
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
+        a = self._cur_alpha
+        if a <= 0.005:
+            return
+        w = float(self.get_width())
+        h = float(self.get_height())
+        if w <= 0 or h <= 0:
+            return
+
+        is_dark = self._style_manager.get_dark()
+        cached = self._cached_tuned
+        if cached is None or cached[0] != is_dark:
+            c_base = tune_surface_color(
+                self._cur_pal[0], is_dark=is_dark, sat_mult=0.88, val_cap=0.22, val_floor=0.10
+            )
+            c_pri = tune_surface_color(
+                self._cur_pal[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30
+            )
+            c_sec = tune_surface_color(
+                self._cur_pal[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.64, val_floor=0.28
+            )
+            c_acc = tune_surface_color(
+                self._cur_pal[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.60, val_floor=0.26
+            )
+            cached = (is_dark, c_base, c_pri, c_sec, c_acc)
+            self._cached_tuned = cached
+
+        _dark, (dr, dg, db), (pr, pg, pb), (sr, sg, sb), (ar, ag, ab) = cached
+        rect = Graphene.Rect().init(0.0, 0.0, w, h)
+
+        # Base wash tinted with dominant color
+        base_alpha = (0.72 if is_dark else 0.14) * a
+        snapshot.append_color(Gdk.RGBA(red=dr, green=dg, blue=db, alpha=base_alpha), rect)
+
+        # Two soft radial color clouds (exact visual match with unified palette)
+        if self._mode == "drawer":
+            clouds = (
+                (0.22, 0.14, 0.62, pr, pg, pb, (0.42 if is_dark else 0.24) * a),
+                (0.82, 0.84, 0.64, sr, sg, sb, (0.36 if is_dark else 0.20) * a),
+            )
+        else:
+            clouds = (
+                (0.18, 0.18, 0.56, pr, pg, pb, (0.44 if is_dark else 0.24) * a),
+                (0.82, 0.24, 0.58, sr, sg, sb, (0.34 if is_dark else 0.18) * a),
+            )
+
+        diag = max(w, h)
+        for cx, cy, rf, cr, cg, cb, alpha in clouds:
+            center = Graphene.Point().init(w * cx, h * cy)
+            rad = diag * rf
+            s0 = Gsk.ColorStop()
+            s0.offset = 0.0
+            s0.color = Gdk.RGBA(red=cr, green=cg, blue=cb, alpha=alpha)
+            s1 = Gsk.ColorStop()
+            s1.offset = 1.0
+            s1.color = Gdk.RGBA(red=cr, green=cg, blue=cb, alpha=0.0)
+            snapshot.append_radial_gradient(rect, center, rad, rad, 0.0, 1.0, [s0, s1])
+
+        # Gentle vertical atmospheric gradient
+        p0 = Graphene.Point().init(0.0, 0.0)
+        p1 = Graphene.Point().init(w * 0.08, h)
+        gs0 = Gsk.ColorStop()
+        gs0.offset = 0.0
+        gs0.color = Gdk.RGBA(red=ar, green=ag, blue=ab, alpha=(0.22 if is_dark else 0.14) * a)
+        gs1 = Gsk.ColorStop()
+        gs1.offset = 0.48
+        gs1.color = Gdk.RGBA(red=dr, green=dg, blue=db, alpha=(0.34 if is_dark else 0.08) * a)
+        gs2 = Gsk.ColorStop()
+        gs2.offset = 1.0
+        gs2.color = Gdk.RGBA(red=dr, green=dg, blue=db, alpha=(0.16 if is_dark else 0.02) * a)
+        snapshot.append_linear_gradient(rect, p0, p1, [gs0, gs1, gs2])
+
 
 class RondinoWindow(Adw.ApplicationWindow):
     """Main window following GNOME HIG with floating Apple Music bottom player bar."""
@@ -105,19 +289,11 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._force_quit: bool = False
         self._is_shutdown: bool = False
         self._in_now_playing: bool = False
-        self._tint_css_provider = Gtk.CssProvider()
         self._tint_token: int = 0
         self._active_tint_palette: list[RGB] | None = None
         self._album_tint_token: int = 0
         self._album_tint_palette: list[RGB] | None = None
         self._album_tint_cover_path: str = ""
-        display = Gdk.Display.get_default()
-        if display is not None:
-            Gtk.StyleContext.add_provider_for_display(
-                display,
-                self._tint_css_provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-            )
         self._style_manager = Adw.StyleManager.get_default()
         self._style_manager.connect("notify::dark", lambda *_a: self._apply_dynamic_tint_css())
 
@@ -253,8 +429,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self.connect("notify::fullscreened", self._on_window_fullscreened_changed)
 
         self._stage_stack = Gtk.Stack(
-            transition_type=Gtk.StackTransitionType.CROSSFADE,
-            transition_duration=220,
+            transition_type=Gtk.StackTransitionType.SLIDE_UP_DOWN,
+            transition_duration=320,
             hhomogeneous=False,
             vhomogeneous=False,
             vexpand=True,
@@ -568,7 +744,13 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         self._toast_overlay = Adw.ToastOverlay(child=self._main_overlay)
         content_toolbar.set_content(self._toast_overlay)
-        return content_toolbar
+
+        self._album_tint_backdrop = _SurfaceTintBackdrop(mode="album")
+        content_wrap = Gtk.Overlay(child=self._album_tint_backdrop)
+        content_wrap.add_css_class("rondino-surface-backdrop")
+        content_wrap.add_overlay(content_toolbar)
+        content_wrap.set_measure_overlay(content_toolbar, True)
+        return content_wrap
 
     def _build_right_drawer_panel(self) -> Gtk.Widget:
         """Full-height overlay drawer panel (Lyrics & Up Next) floating over the entire window."""
@@ -618,7 +800,13 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._drawer_stack.set_visible_child_name("lyrics")
 
         drawer_toolbar.set_content(self._drawer_stack)
-        return drawer_toolbar
+
+        self._drawer_tint_backdrop = _SurfaceTintBackdrop(mode="drawer")
+        drawer_wrap = Gtk.Overlay(child=self._drawer_tint_backdrop)
+        drawer_wrap.add_css_class("rondino-surface-backdrop")
+        drawer_wrap.add_overlay(drawer_toolbar)
+        drawer_wrap.set_measure_overlay(drawer_toolbar, True)
+        return drawer_wrap
 
     def _build_content_stack(self) -> Gtk.Stack:
         stack = Gtk.Stack(
@@ -1027,157 +1215,28 @@ class RondinoWindow(Adw.ApplicationWindow):
             self._drawer_toolbar.add_css_class("lyrics-tinted")
         else:
             self._drawer_toolbar.remove_css_class("lyrics-tinted")
-
-    @staticmethod
-    def _clamp_tint_rgb(rgb: RGB, *, is_dark: bool) -> tuple[int, int, int]:
-        """Regulate saturation & luminance so bright/pastel covers never hurt text contrast."""
-        h, s, v = colorsys.rgb_to_hsv(*rgb)
-        if is_dark:
-            s = min(0.76, max(0.18, s))
-            v = min(0.56, max(0.18, v))
-        else:
-            s = min(0.62, max(0.18, s))
-            v = min(0.74, max(0.38, v))
-        r, g, b = colorsys.hsv_to_rgb(h, s, v)
-        return (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+        if hasattr(self, "_drawer_tint_backdrop"):
+            self._drawer_tint_backdrop.set_palette(
+                self._active_tint_palette if show_lyrics_tint else None,
+                animate=True,
+            )
 
     def _apply_dynamic_tint_css(self) -> None:
-        is_dark = self._style_manager.get_dark()
-        css_chunks: list[str] = []
-
-        # 1. Playing track tint -> Floating Player Bar (GPU) & Lyrics Drawer (unified palette!)
+        """Apply unified GPU surface tinting without triggering display-wide CSS restyles."""
         palette = self._active_tint_palette
         has_track_tint = bool(palette and len(palette) >= 2)
-        if has_track_tint and palette is not None:
-            norm = normalize_surface_palette(palette)
-            dr, dg, db = rgb_to_u8(
-                tune_surface_color(norm[0], is_dark=is_dark, sat_mult=0.88, val_cap=0.22, val_floor=0.10)
-            )
-            pr, pg, pb = rgb_to_u8(
-                tune_surface_color(norm[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30)
-            )
-            sr, sg, sb = rgb_to_u8(
-                tune_surface_color(norm[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.64, val_floor=0.28)
-            )
-            ar, ag, ab = rgb_to_u8(
-                tune_surface_color(norm[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.60, val_floor=0.26)
-            )
-            if is_dark:
-                css_chunks.append(
-                    f"""
-.floating-player-bar.has-track-tint {{
-    border-color: rgba({sr}, {sg}, {sb}, 0.34);
-}}
-.right-drawer-surface.lyrics-tinted {{
-    background-color: mix(@window_bg_color, rgb({dr}, {dg}, {db}), 0.72);
-    background-image:
-        radial-gradient(ellipse at 22% 14%, rgba({pr}, {pg}, {pb}, 0.42) 0%, transparent 62%),
-        radial-gradient(ellipse at 82% 84%, rgba({sr}, {sg}, {sb}, 0.36) 0%, transparent 64%),
-        linear-gradient(
-            170deg,
-            rgba({ar}, {ag}, {ab}, 0.24) 0%,
-            rgba({dr}, {dg}, {db}, 0.36) 60%,
-            rgba({dr}, {dg}, {db}, 0.20) 100%
-        );
-    border-left-color: rgba({sr}, {sg}, {sb}, 0.28);
-}}
-"""
-                )
-            else:
-                css_chunks.append(
-                    f"""
-.floating-player-bar.has-track-tint {{
-    border-color: rgba({pr}, {pg}, {pb}, 0.28);
-}}
-.right-drawer-surface.lyrics-tinted {{
-    background-color: mix(@window_bg_color, rgb({dr}, {dg}, {db}), 0.14);
-    background-image:
-        radial-gradient(ellipse at 22% 14%, rgba({pr}, {pg}, {pb}, 0.24) 0%, transparent 62%),
-        radial-gradient(ellipse at 82% 84%, rgba({sr}, {sg}, {sb}, 0.20) 0%, transparent 64%),
-        linear-gradient(
-            170deg,
-            rgba({ar}, {ag}, {ab}, 0.14) 0%,
-            rgba({dr}, {dg}, {db}, 0.08) 60%,
-            rgba({dr}, {dg}, {db}, 0.03) 100%
-        );
-    border-left-color: rgba({pr}, {pg}, {pb}, 0.22);
-}}
-"""
-                )
-
-        # 2. Viewed Album Detail tint -> Right Content Pane + soft bottom dissolve (unified palette!)
         alb_pal = self._album_tint_palette
         has_album_tint = bool(alb_pal and len(alb_pal) >= 2)
-        if has_album_tint and alb_pal is not None:
-            anorm = normalize_surface_palette(alb_pal)
-            adr, adg, adb = rgb_to_u8(
-                tune_surface_color(anorm[0], is_dark=is_dark, sat_mult=0.88, val_cap=0.22, val_floor=0.10)
-            )
-            apr, apg, apb = rgb_to_u8(
-                tune_surface_color(anorm[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30)
-            )
-            asr, asg, asb = rgb_to_u8(
-                tune_surface_color(anorm[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.64, val_floor=0.28)
-            )
-            aar, aag, aab = rgb_to_u8(
-                tune_surface_color(anorm[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.60, val_floor=0.26)
-            )
-            if is_dark:
-                css_chunks.append(
-                    f"""
-toolbarview.rondino-content-surface.album-detail-tinted {{
-    background-color: mix(@window_bg_color, rgb({adr}, {adg}, {adb}), 0.72);
-    background-image:
-        radial-gradient(ellipse at 18% 18%, rgba({apr}, {apg}, {apb}, 0.44) 0%, transparent 56%),
-        radial-gradient(ellipse at 82% 24%, rgba({asr}, {asg}, {asb}, 0.34) 0%, transparent 58%),
-        linear-gradient(
-            175deg,
-            rgba({aar}, {aag}, {aab}, 0.22) 0%,
-            rgba({adr}, {adg}, {adb}, 0.34) 44%,
-            rgba({adr}, {adg}, {adb}, 0.16) 100%
-        );
-}}
-toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
-    background-image: linear-gradient(
-        to top,
-        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.84) 0%,
-        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.42) 48%,
-        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.0) 100%
-    );
-}}
-"""
-                )
-            else:
-                css_chunks.append(
-                    f"""
-toolbarview.rondino-content-surface.album-detail-tinted {{
-    background-color: mix(@window_bg_color, rgb({adr}, {adg}, {adb}), 0.14);
-    background-image:
-        radial-gradient(ellipse at 18% 18%, rgba({apr}, {apg}, {apb}, 0.24) 0%, transparent 56%),
-        radial-gradient(ellipse at 82% 24%, rgba({asr}, {asg}, {asb}, 0.18) 0%, transparent 58%),
-        linear-gradient(
-            175deg,
-            rgba({aar}, {aag}, {aab}, 0.14) 0%,
-            rgba({adr}, {adg}, {adb}, 0.08) 44%,
-            rgba({adr}, {adg}, {adb}, 0.02) 100%
-        );
-}}
-toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
-    background-image: linear-gradient(
-        to top,
-        alpha(@window_bg_color, 0.78) 0%,
-        alpha(@window_bg_color, 0.38) 48%,
-        alpha(@window_bg_color, 0.0) 100%
-    );
-}}
-"""
-                )
 
-        self._tint_css_provider.load_from_string("\n".join(css_chunks))
         if hasattr(self, "_floating_player"):
             self._floating_player.set_tinted(has_track_tint)
             self._floating_player.set_tint_palette(palette if has_track_tint else None)
         self._sync_drawer_tint_class()
+        if hasattr(self, "_album_tint_backdrop"):
+            self._album_tint_backdrop.set_palette(
+                alb_pal if has_album_tint else None,
+                animate=True,
+            )
         if hasattr(self, "_content_toolbar"):
             if has_album_tint:
                 self._content_toolbar.add_css_class("album-detail-tinted")
@@ -2259,12 +2318,10 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         self._lyrics_panel.pause_animations()
         self._home_view.pause_animations()
         self._fullscreen_view.pause_animations()
-        display = Gdk.Display.get_default()
-        if display is not None:
-            try:
-                Gtk.StyleContext.remove_provider_for_display(display, self._tint_css_provider)
-            except Exception:
-                pass
+        if hasattr(self, "_album_tint_backdrop"):
+            self._album_tint_backdrop.pause_animation()
+        if hasattr(self, "_drawer_tint_backdrop"):
+            self._drawer_tint_backdrop.pause_animation()
         self._mpris.shutdown()
         self._player.shutdown()
         self._library.shutdown()

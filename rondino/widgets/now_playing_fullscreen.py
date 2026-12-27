@@ -87,15 +87,22 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         self._animated: bool = True
         self._tick_id: int = 0
         self._last_time_us: int = 0
+        self._ambient_accum_s: float = 0.0
+        self._cached_stage_rgba: tuple[bool, Gdk.RGBA, Gdk.RGBA, Gdk.RGBA, Gdk.RGBA, Gdk.RGBA] | None = None
 
         self._style_manager = Adw.StyleManager.get_default()
-        self._style_manager.connect("notify::dark", lambda *_a: self.queue_draw())
+        self._style_manager.connect("notify::dark", self._on_theme_changed)
 
         self.connect("map", lambda *_a: self._sync_tick())
         self.connect("unmap", lambda *_a: self.pause_animation())
 
+    def _on_theme_changed(self, *_a: object) -> None:
+        self._cached_stage_rgba = None
+        self.queue_draw()
+
     def set_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
         target = normalize_surface_palette(palette)
+        self._cached_stage_rgba = None
         if not self._has_initialized_palette or not animate or not self.get_mapped():
             self._has_initialized_palette = True
             self._from_palette = list(target)
@@ -150,15 +157,25 @@ class _AnimatedStageBackdrop(Gtk.Widget):
             speed = 0.62 if self._playing else 0.20
             self._phase = (self._phase + dt * speed) % (math.tau * 100.0)
 
-        if self._transition_t < 1.0:
+        in_transition = self._transition_t < 1.0
+        if in_transition:
             self._transition_t = min(1.0, self._transition_t + dt / _COLOR_TRANSITION_SECONDS)
             eased = _ease_out_cubic(self._transition_t)
             self._cur_palette = [
                 _lerp_rgb(self._from_palette[i], self._to_palette[i], eased)
                 for i in range(4)
             ]
+            self._cached_stage_rgba = None
+            self._ambient_accum_s = 0.0
+            self.queue_draw()
+        elif self._animated:
+            # Pace slow 10-second ambient drift to ~30fps so fullscreen GPU fill-rate stays
+            # whisper-quiet while karaoke lyrics & spring transitions run at full 120-240Hz.
+            self._ambient_accum_s += dt
+            if self._ambient_accum_s >= 0.032:
+                self._ambient_accum_s = 0.0
+                self.queue_draw()
 
-        self.queue_draw()
         if not self._needs_tick():
             self._tick_id = 0
             return GLib.SOURCE_REMOVE
@@ -174,14 +191,31 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         rect = Graphene.Rect().init(0.0, 0.0, w, h)
         p = self._phase
 
-        # Deep or airy base harmonized with album dominant color
-        base = _stage_rgba(
-            self._cur_palette[0],
-            is_dark=is_dark,
-            sat_mult=0.85,
-            val_cap=0.14,
-            val_floor=0.07,
-        )
+        cached = self._cached_stage_rgba
+        if cached is None or cached[0] != is_dark:
+            base = _stage_rgba(
+                self._cur_palette[0],
+                is_dark=is_dark,
+                sat_mult=0.85,
+                val_cap=0.14,
+                val_floor=0.07,
+            )
+            c1 = _stage_rgba(
+                self._cur_palette[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.72, val_floor=0.34
+            )
+            c2 = _stage_rgba(
+                self._cur_palette[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.68, val_floor=0.32
+            )
+            c3 = _stage_rgba(
+                self._cur_palette[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.64, val_floor=0.30
+            )
+            c4 = _stage_rgba(
+                self._cur_palette[1], is_dark=is_dark, sat_mult=1.20, val_cap=0.70, val_floor=0.32
+            )
+            cached = (is_dark, base, c1, c2, c3, c4)
+            self._cached_stage_rgba = cached
+
+        _dark, base, c1, c2, c3, c4 = cached
         snapshot.append_color(base, rect)
 
         # 4 distinct, vivid color clouds orbiting across separate quadrants so complementary
@@ -192,28 +226,28 @@ class _AnimatedStageBackdrop(Gtk.Widget):
                 0.20 + 0.18 * math.sin(p * 0.73),
                 0.22 + 0.18 * math.cos(p * 0.59),
                 0.42 + 0.06 * math.sin(p * 0.41),
-                _stage_rgba(self._cur_palette[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.72, val_floor=0.34),
+                c1,
                 0.88 * alpha_boost,
             ),
             (
                 0.82 + 0.16 * math.cos(p * 0.67 + 1.2),
                 0.24 + 0.18 * math.sin(p * 0.53 + 0.7),
                 0.40 + 0.06 * math.cos(p * 0.47 + 1.1),
-                _stage_rgba(self._cur_palette[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.68, val_floor=0.32),
+                c2,
                 0.84 * alpha_boost,
             ),
             (
                 0.76 + 0.18 * math.sin(p * 0.61 + 2.5),
                 0.80 + 0.15 * math.cos(p * 0.83 + 1.6),
                 0.44 + 0.06 * math.sin(p * 0.37 + 2.0),
-                _stage_rgba(self._cur_palette[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.64, val_floor=0.30),
+                c3,
                 0.80 * alpha_boost,
             ),
             (
                 0.24 + 0.18 * math.cos(p * 0.89 + 3.8),
                 0.78 + 0.16 * math.sin(p * 0.71 + 2.9),
                 0.38 + 0.06 * math.cos(p * 0.55 + 0.4),
-                _stage_rgba(self._cur_palette[1], is_dark=is_dark, sat_mult=1.20, val_cap=0.70, val_floor=0.32),
+                c4,
                 0.68 * alpha_boost,
             ),
         )
@@ -272,7 +306,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._syncing_volume: bool = False
         self._syncing_side_toggles: bool = False
         self._active_side_panel: str = "lyrics"  # "lyrics" | "queue" | ""
-        self._side_opacity_anim: Adw.TimedAnimation | None = None
+        self._side_opacity_anim: Adw.Animation | None = None
         self._is_fullscreen: bool = False
         self._header_hide_timer_id: int = 0
         self._pointer_in_top_zone: bool = False
@@ -877,9 +911,11 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             self._side_wrap.set_opacity(target_opacity)
             return
         target = Adw.CallbackAnimationTarget.new(lambda v: self._side_wrap.set_opacity(v))
-        duration = 280 if reveal else 210
-        anim = Adw.TimedAnimation.new(self._side_wrap, cur_op, target_opacity, duration, target)
-        anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+        spring = Adw.SpringParams.new(0.92, 1.0, 260.0 if reveal else 340.0)
+        anim = Adw.SpringAnimation.new(
+            self._side_wrap, cur_op, target_opacity, spring, target
+        )
+        anim.set_clamp(True)
         self._side_opacity_anim = anim
         anim.play()
 

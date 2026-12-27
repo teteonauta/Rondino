@@ -99,6 +99,7 @@ class LibraryManager(GObject.Object):
         self._meta_store: dict[str, object] = self._read_metadata_store()
         self._meta_dirty: bool = False
         self._meta_save_timer_id: int = 0
+        self._meta_io_lock = threading.Lock()
 
         self.albums: list[Album] = []
         self.tracks: list[Track] = []
@@ -311,18 +312,46 @@ class LibraryManager(GObject.Object):
             GLib.source_remove(self._meta_save_timer_id)
             self._meta_save_timer_id = 0
         self._meta_dirty = False
-        _atomic_write_json(self._metadata_path, self._meta_store)
+        with self._meta_io_lock:
+            _atomic_write_json(self._metadata_path, self._meta_store)
 
     def _schedule_metadata_save(self, delay_ms: int = 1200) -> None:
-        """Coalesce frequent play-history writes without blocking every track transition."""
+        """Coalesce frequent play-history writes and flush off the GTK main thread."""
         self._meta_dirty = True
         if self._meta_save_timer_id != 0:
             return
 
         def _flush() -> bool:
             self._meta_save_timer_id = 0
-            if self._meta_dirty:
+            if not self._meta_dirty:
+                return False
+            self._meta_dirty = False
+            try:
+                raw_json = json.dumps(self._meta_store, indent=2, ensure_ascii=False)
+            except Exception:
                 self._save_metadata_store()
+                return False
+
+            path = self._metadata_path
+            lock = self._meta_io_lock
+
+            def _io_worker() -> None:
+                with lock:
+                    tmp_path = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_path.write_text(raw_json, encoding="utf-8")
+                        os.replace(tmp_path, path)
+                    except OSError as exc:
+                        logger.warning("Falha ao salvar %s: %s", path, exc)
+                        try:
+                            tmp_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+
+            threading.Thread(
+                target=_io_worker, name="rondino-meta-io", daemon=True
+            ).start()
             return False
 
         self._meta_save_timer_id = GLib.timeout_add(delay_ms, _flush)

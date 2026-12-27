@@ -181,8 +181,11 @@ _CACHE_LOCK = threading.Lock()
 _IN_FLIGHT: dict[tuple[str, int], list[Callable[[Gdk.Texture | None], None]]] = {}
 _PENDING_QUEUE: deque[tuple[str, int]] = deque()
 _ACTIVE_DECODES: int = 0
-_MAX_CONCURRENT_DECODES: int = 8  # caps in-flight RGB buffers to ~1.5 MB, zero exit deadlock
-_DECODE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="rondino-art")
+_MAX_CONCURRENT_DECODES: int = 12  # caps in-flight RGB buffers while saturating fast CPUs
+_DECODE_POOL = ThreadPoolExecutor(
+    max_workers=min(4, max(2, (os.cpu_count() or 4) // 2)),
+    thread_name_prefix="rondino-art",
+)
 _SHUTDOWN: bool = False
 _THUMB_CACHE_DIR: Path | None = None
 _PLACEHOLDER_TEX: Gdk.Texture | None = None
