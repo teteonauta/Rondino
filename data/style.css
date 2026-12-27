@@ -1530,9 +1530,9 @@ button.queue-history-toggle {
 }
 
 .rondino-drop-card {
-    background-color: alpha(@card_bg_color, 0.94);
-    border: 2px dashed alpha(@accent_bg_color, 0.72);
+    background-color: @popover_bg_color;
+    border: 2px dashed alpha(@accent_bg_color, 0.78);
     border-radius: 22px;
     padding: 36px 48px;
-    box-shadow: 0 12px 36px alpha(black, 0.24);
+    box-shadow: 0 12px 36px alpha(black, 0.32);
 }
