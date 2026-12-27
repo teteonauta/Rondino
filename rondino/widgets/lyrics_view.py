@@ -235,84 +235,8 @@ class _ProgressiveLyricLabel(Gtk.Widget):
             snapshot.pop()
             return
 
-        # Standard line-level progressive sweep fallback
-        if not self._active or self._progress >= 0.999:
-            snapshot.append_layout(layout, fg)
-            return
-
-        # Active line at start (0%): dimmed base only
-        dim_fg = Gdk.RGBA(
-            red=fg.red,
-            green=fg.green,
-            blue=fg.blue,
-            alpha=fg.alpha * 0.34,
-        )
-        snapshot.append_layout(layout, dim_fg)
-        if self._progress <= 0.001:
-            return
-
-        # Collect visual line bounding boxes from Pango so the wipe sweeps across wrapped lines
-        lines: list[tuple[float, float, float, float]] = []
-        p_iter = layout.get_iter()
-        while True:
-            _ink, logical = p_iter.get_line_extents()
-            lx = logical.x / Pango.SCALE
-            ly = logical.y / Pango.SCALE
-            lw = logical.width / Pango.SCALE
-            lh = logical.height / Pango.SCALE
-            lines.append((lx, ly, max(1.0, lw), max(1.0, lh)))
-            if not p_iter.next_line():
-                break
-
-        total_w = sum(line[2] for line in lines)
-        if total_w <= 0.0:
-            return
-
-        feather = _SWEEP_FEATHER_PX
-        head_px = self._progress * (total_w + feather)
-
-        # GPU alpha mask: solid white behind the sweep head + soft linear gradient at the leading edge
-        snapshot.push_mask(Gsk.MaskMode.ALPHA)
-        cum_x = 0.0
-        for lx, ly, lw, lh in lines:
-            local_head = head_px - cum_x
-            cum_x += lw
-            if local_head <= 0.0:
-                break
-
-            solid_end = local_head - feather
-            if solid_end >= lw:
-                # Entire visual line is already sung
-                r = Graphene.Rect().init(0.0, ly - 2.0, float(alloc_w), lh + 4.0)
-                snapshot.append_color(_WHITE_OPAQUE, r)
-            else:
-                if solid_end > 0.0:
-                    r_solid = Graphene.Rect().init(
-                        0.0, ly - 2.0, lx + solid_end, lh + 4.0
-                    )
-                    snapshot.append_color(_WHITE_OPAQUE, r_solid)
-                gx0 = lx + max(0.0, solid_end)
-                gx1 = lx + min(lw + feather, local_head)
-                gw = gx1 - gx0
-                if gw > 0.5:
-                    # Interpolate start alpha if the feather is still entering from the left edge
-                    start_alpha = 1.0 if solid_end >= 0.0 else max(0.0, min(1.0, local_head / feather))
-                    c_start = Gdk.RGBA(red=1.0, green=1.0, blue=1.0, alpha=start_alpha)
-                    stop0 = Gsk.ColorStop()
-                    stop0.offset = 0.0
-                    stop0.color = c_start
-                    stop1 = Gsk.ColorStop()
-                    stop1.offset = 1.0
-                    stop1.color = _WHITE_CLEAR
-                    g_rect = Graphene.Rect().init(gx0, ly - 2.0, gw, lh + 4.0)
-                    p_start = Graphene.Point().init(gx0, ly)
-                    p_end = Graphene.Point().init(gx1, ly)
-                    snapshot.append_linear_gradient(g_rect, p_start, p_end, [stop0, stop1])
-        snapshot.pop()
-
-        # Render full-brightness foreground text clipped cleanly through the soft alpha mask
+        # Standard line-by-line synced lyrics: highlight whole active line cleanly (no progressive wipe)
         snapshot.append_layout(layout, fg)
-        snapshot.pop()
 
 
 class LyricsPanel(Adw.Bin):
@@ -488,9 +412,12 @@ class LyricsPanel(Adw.Bin):
         self._anchor_time_us = GLib.get_monotonic_time()
 
     def _sync_tick_callback(self) -> None:
+        has_word_timing = any(
+            lbl.has_word_timing for _s, _e, _b, lbl in self._synced_lines
+        )
         should_run = (
             self.get_mapped()
-            and bool(self._synced_lines)
+            and has_word_timing
             and self._player.is_playing
         )
         if should_run and self._tick_id == 0:
@@ -819,13 +746,9 @@ class LyricsPanel(Adw.Bin):
         idx = self._active_index
         if not (0 <= idx < len(self._synced_lines)):
             return
-        start_ts, end_ts, _btn, lbl = self._synced_lines[idx]
+        _start_ts, _end_ts, _btn, lbl = self._synced_lines[idx]
         if lbl.has_word_timing:
             lbl.set_active_time(True, position)
-            return
-        span = max(0.25, end_ts - start_ts)
-        raw_p = max(0.0, min(1.0, (position - start_ts) / span))
-        lbl.set_active_progress(True, raw_p)
 
     def _update_active_line(self, position: float, animate: bool) -> None:
         new_index = -1
@@ -850,20 +773,14 @@ class LyricsPanel(Adw.Bin):
                     btn.add_css_class("past")
                     if lbl.has_word_timing:
                         lbl.set_active_time(False, 0.0)
-                    else:
-                        lbl.set_active_progress(False, 1.0)
                 elif idx == new_index:
                     btn.add_css_class("active")
                     if lbl.has_word_timing:
                         lbl.set_active_time(True, position)
-                    else:
-                        lbl.set_active_progress(True, 0.0)
                 else:
                     btn.add_css_class("upcoming")
                     if lbl.has_word_timing:
                         lbl.set_active_time(False, 0.0)
-                    else:
-                        lbl.set_active_progress(False, 0.0)
         else:
             if 0 <= prev_index < len(self._synced_lines):
                 _pts, _pend, pbtn, plbl = self._synced_lines[prev_index]
@@ -871,8 +788,6 @@ class LyricsPanel(Adw.Bin):
                 pbtn.add_css_class("past" if prev_index < new_index else "upcoming")
                 if plbl.has_word_timing:
                     plbl.set_active_time(False, 0.0)
-                else:
-                    plbl.set_active_progress(False, 1.0 if prev_index < new_index else 0.0)
             if 0 <= new_index < len(self._synced_lines):
                 _nts, _nend, nbtn, nlbl = self._synced_lines[new_index]
                 nbtn.remove_css_class("past")
@@ -880,8 +795,6 @@ class LyricsPanel(Adw.Bin):
                 nbtn.add_css_class("active")
                 if nlbl.has_word_timing:
                     nlbl.set_active_time(True, position)
-                else:
-                    nlbl.set_active_progress(True, 0.0)
 
         if 0 <= new_index < len(self._synced_lines):
             target_btn = self._synced_lines[new_index][2]
