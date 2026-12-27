@@ -458,19 +458,40 @@ class GenresView(Adw.BreakpointBin):
         )
 
     def select_genre(self, genre_name: str) -> bool:
-        """Select a genre row by name (case-insensitive) and show its albums."""
+        """Select a genre row by exact name (or compound genre token fallback) and show its albums."""
         if self._list_dirty:
             self._rebuild_genres_list(genre_name)
         target_cf = genre_name.strip().casefold()
+        if not target_cf:
+            return False
+
+        # Pass 1: exact case-insensitive match
+        fallback_row: Gtk.ListBoxRow | None = None
         row = self._listbox.get_first_child()
         while row is not None:
             gname: str = getattr(row, "genre_name", "")
-            if gname.casefold() == target_cf:
+            g_cf = gname.casefold()
+            if g_cf == target_cf:
                 self._listbox.select_row(row)
                 if self._collapsed:
                     self._nav_split.set_show_content(True)
                 return True
+            if fallback_row is None:
+                tokens = [
+                    chunk.strip()
+                    for chunk in g_cf.replace("/", ";").replace(",", ";").split(";")
+                    if chunk.strip()
+                ]
+                if target_cf in tokens:
+                    fallback_row = row
             row = row.get_next_sibling()
+
+        # Pass 2: compound genre token fallback
+        if fallback_row is not None:
+            self._listbox.select_row(fallback_row)
+            if self._collapsed:
+                self._nav_split.set_show_content(True)
+            return True
         return False
 
     def _on_genre_selected(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import hashlib
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ from rondino.scanner import (
     ScanResult,
     cache_cover_file,
     get_music_directory,
+    get_rondino_library_dir,
     group_tracks_into_albums,
     load_cached_library,
     scan_music_directories_incremental,
@@ -76,6 +78,7 @@ class LibraryManager(GObject.Object):
         self,
         music_dirs: list[Path] | None = None,
         *,
+        managed_dir: Path | None = None,
         auto_sync_on_startup: bool = True,
     ) -> None:
         super().__init__()
@@ -84,6 +87,11 @@ class LibraryManager(GObject.Object):
             if music_dirs is not None
             else [get_music_directory()]
         )
+        self._managed_dir: Path = (
+            Path(managed_dir).expanduser()
+            if managed_dir is not None
+            else get_rondino_library_dir()
+        )
         config_dir = Path(GLib.get_user_config_dir()) / "rondino"
         self._state_path = config_dir / "playlists.json"
         self._metadata_path = config_dir / "metadata.json"
@@ -91,6 +99,7 @@ class LibraryManager(GObject.Object):
         self._meta_store: dict[str, object] = self._read_metadata_store()
         self._meta_dirty: bool = False
         self._meta_save_timer_id: int = 0
+        self._meta_io_lock = threading.Lock()
 
         self.albums: list[Album] = []
         self.tracks: list[Track] = []
@@ -107,7 +116,8 @@ class LibraryManager(GObject.Object):
 
         # Instant startup from disk index (zero blocking GStreamer calls);
         # optionally reconcile disk changes in a background thread.
-        cached = load_cached_library(self._music_dirs)
+        scan_dirs = self._effective_scan_dirs()
+        cached = load_cached_library(scan_dirs)
         if cached is not None:
             self._initial_scan_completed = True
             self._apply_scan_result(cached, initial=True)
@@ -117,10 +127,35 @@ class LibraryManager(GObject.Object):
             # First-ever run: initialize empty playlists immediately so the window
             # appears instantly, then populate as soon as the background scan finishes.
             self._apply_scan_result(
-                ScanResult(music_dirs=list(self._music_dirs), albums=[], tracks=[]),
+                ScanResult(music_dirs=list(scan_dirs), albums=[], tracks=[]),
                 initial=True,
             )
             self._start_background_sync(force_reload=True)
+
+    @property
+    def managed_library_dir(self) -> Path:
+        return self._managed_dir
+
+    def _effective_scan_dirs(self) -> list[Path]:
+        """Return configured music folders plus Rondino's own managed folder (deduplicated)."""
+        dirs = list(self._music_dirs)
+        try:
+            managed_res = self._managed_dir.resolve()
+        except OSError:
+            managed_res = self._managed_dir
+
+        already_covered = False
+        for d in dirs:
+            try:
+                d_res = d.resolve()
+            except OSError:
+                d_res = d
+            if managed_res == d_res or d_res in managed_res.parents:
+                already_covered = True
+                break
+        if not already_covered:
+            dirs.append(self._managed_dir)
+        return dirs
 
     @property
     def music_dirs(self) -> list[Path]:
@@ -128,7 +163,7 @@ class LibraryManager(GObject.Object):
 
     @property
     def music_dir(self) -> Path:
-        return self._music_dirs[0] if self._music_dirs else get_music_directory()
+        return self._music_dirs[0] if self._music_dirs else self._managed_dir
 
     def set_music_dirs(self, dirs: list[Path]) -> int:
         """Replace configured music directories and rescan the library synchronously."""
@@ -145,19 +180,19 @@ class LibraryManager(GObject.Object):
         self.rescan_async(on_done=on_done)
 
     def rescan(self) -> int:
-        """Rescan all configured Music directories synchronously."""
+        """Rescan all configured Music directories plus Rondino's managed library synchronously."""
         if self._initial_scan_completed:
             self._save_playlists_state()
         self.flush_pending_saves()
         self._scan_generation += 1
-        scan, _changed = scan_music_directories_incremental(self._music_dirs)
+        scan, _changed = scan_music_directories_incremental(self._effective_scan_dirs())
         self._initial_scan_completed = True
         self._apply_scan_result(scan, initial=False)
         self.emit("library-reloaded")
         return len(self.tracks)
 
     def rescan_async(self, on_done: Callable[[int], None] | None = None) -> None:
-        """Rescan all configured Music directories without blocking the UI thread."""
+        """Rescan all configured Music directories plus Rondino's managed library asynchronously."""
         if self._initial_scan_completed:
             self._save_playlists_state()
         self.flush_pending_saves()
@@ -170,7 +205,7 @@ class LibraryManager(GObject.Object):
     ) -> None:
         self._scan_generation += 1
         gen = self._scan_generation
-        dirs = list(self._music_dirs)
+        dirs = self._effective_scan_dirs()
 
         def _worker() -> None:
             scan, changed = scan_music_directories_incremental(dirs)
@@ -277,18 +312,46 @@ class LibraryManager(GObject.Object):
             GLib.source_remove(self._meta_save_timer_id)
             self._meta_save_timer_id = 0
         self._meta_dirty = False
-        _atomic_write_json(self._metadata_path, self._meta_store)
+        with self._meta_io_lock:
+            _atomic_write_json(self._metadata_path, self._meta_store)
 
     def _schedule_metadata_save(self, delay_ms: int = 1200) -> None:
-        """Coalesce frequent play-history writes without blocking every track transition."""
+        """Coalesce frequent play-history writes and flush off the GTK main thread."""
         self._meta_dirty = True
         if self._meta_save_timer_id != 0:
             return
 
         def _flush() -> bool:
             self._meta_save_timer_id = 0
-            if self._meta_dirty:
+            if not self._meta_dirty:
+                return False
+            self._meta_dirty = False
+            try:
+                raw_json = json.dumps(self._meta_store, indent=2, ensure_ascii=False)
+            except Exception:
                 self._save_metadata_store()
+                return False
+
+            path = self._metadata_path
+            lock = self._meta_io_lock
+
+            def _io_worker() -> None:
+                with lock:
+                    tmp_path = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_path.write_text(raw_json, encoding="utf-8")
+                        os.replace(tmp_path, path)
+                    except OSError as exc:
+                        logger.warning("Falha ao salvar %s: %s", path, exc)
+                        try:
+                            tmp_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+
+            threading.Thread(
+                target=_io_worker, name="rondino-meta-io", daemon=True
+            ).start()
             return False
 
         self._meta_save_timer_id = GLib.timeout_add(delay_ms, _flush)
@@ -378,6 +441,22 @@ class LibraryManager(GObject.Object):
                         for p in ov["synced_lyrics"]
                         if isinstance(p, (list, tuple)) and len(p) == 2
                     ]
+                if "word_synced_lyrics" in ov and isinstance(ov["word_synced_lyrics"], list):
+                    parsed_words: list[list[tuple[float, float, str]]] = []
+                    for line in ov["word_synced_lyrics"]:
+                        if isinstance(line, list):
+                            parsed_words.append(
+                                [
+                                    (float(seg[0]), float(seg[1]), str(seg[2]))
+                                    for seg in line
+                                    if isinstance(seg, (list, tuple)) and len(seg) == 3
+                                ]
+                            )
+                        else:
+                            parsed_words.append([])
+                    track.word_synced_lyrics = (
+                        parsed_words if any(bool(w) for w in parsed_words) else []
+                    )
                 if "plain_lyrics" in ov and isinstance(ov["plain_lyrics"], str):
                     track.plain_lyrics = ov["plain_lyrics"]
 
@@ -698,8 +777,11 @@ class LibraryManager(GObject.Object):
     # ------------------------------------------------------------------
 
     def _apply_scan_result(self, scan: ScanResult, initial: bool) -> None:
-        self._music_dirs = scan.music_dirs
-        self.tracks = scan.tracks
+        excluded_uris = set(self._meta_store.get("excluded_uris", []))
+        if excluded_uris:
+            self.tracks = [t for t in scan.tracks if t.uri not in excluded_uris]
+        else:
+            self.tracks = scan.tracks
 
         self._apply_saved_metadata(self.tracks)
         self.albums = group_tracks_into_albums(self.tracks)
@@ -966,6 +1048,7 @@ class LibraryManager(GObject.Object):
         cover_path: str,
         synced_lyrics: list[tuple[float, str]],
         plain_lyrics: str,
+        word_synced_lyrics: list[list[tuple[float, float, str]]] | None = None,
         album_artist: str = "",
         composer: str = "",
         disc_number: int = 1,
@@ -1032,6 +1115,11 @@ class LibraryManager(GObject.Object):
             self._persist_playback_options(track)
 
         track.synced_lyrics = list(synced_lyrics)
+        track.word_synced_lyrics = (
+            [list(line) for line in word_synced_lyrics]
+            if word_synced_lyrics is not None
+            else []
+        )
         track.plain_lyrics = plain_lyrics
 
         new_group_sig = (
@@ -1097,6 +1185,94 @@ class LibraryManager(GObject.Object):
                 name="rondino-tag-writer",
                 daemon=True,
             ).start()
+
+    def update_tracks_lyrics_batch(
+        self,
+        items: list[
+            tuple[Track, list[tuple[float, str]], str]
+            | tuple[Track, list[tuple[float, str]], list[list[tuple[float, float, str]]], str]
+        ],
+        *,
+        write_to_file: bool = False,
+    ) -> int:
+        """Update only synced/word-synced/plain lyrics for tracks without touching other tags or covers."""
+        if not items:
+            return 0
+
+        tracks_meta = self._meta_store.setdefault("tracks", {})
+        updated_tracks: list[Track] = []
+
+        for item in items:
+            if len(item) == 4:
+                raw_track, synced_lyrics, word_lyrics, plain_lyrics = item
+            else:
+                raw_track, synced_lyrics, plain_lyrics = item
+                word_lyrics = []
+
+            live = self._resolve_live_track(raw_track)
+            live.synced_lyrics = list(synced_lyrics)
+            live.word_synced_lyrics = [list(line) for line in word_lyrics] if word_lyrics else []
+            live.plain_lyrics = str(plain_lyrics or "")
+            if live is not raw_track:
+                raw_track.synced_lyrics = list(synced_lyrics)
+                raw_track.word_synced_lyrics = (
+                    [list(line) for line in word_lyrics] if word_lyrics else []
+                )
+                raw_track.plain_lyrics = str(plain_lyrics or "")
+
+            if live.uri:
+                entry = dict(tracks_meta.get(live.uri, {}))
+                entry["synced_lyrics"] = [[ts, txt] for ts, txt in live.synced_lyrics]
+                entry["word_synced_lyrics"] = (
+                    [[[s, e, t] for s, e, t in line] for line in live.word_synced_lyrics]
+                    if live.word_synced_lyrics
+                    else []
+                )
+                entry["plain_lyrics"] = live.plain_lyrics
+                tracks_meta[live.uri] = entry
+
+            updated_tracks.append(live)
+
+        self._save_metadata_store()
+        self.reevaluate_smart_playlists()
+
+        for trk in updated_tracks:
+            self.emit("track-updated", trk)
+
+        if write_to_file:
+            write_targets = [t for t in updated_tracks if t.uri]
+            if write_targets:
+                def _write_lyrics_worker() -> None:
+                    for trk in write_targets:
+                        try:
+                            ok, msg = write_track_tags_to_file(trk)
+                            if not ok:
+                                logger.warning("Falha ao gravar letra em %s: %s", trk.uri, msg)
+                        except Exception as exc:
+                            logger.warning("Erro ao gravar letra em %s: %s", trk.uri, exc)
+
+                threading.Thread(
+                    target=_write_lyrics_worker,
+                    name="rondino-lyrics-tag-writer",
+                    daemon=True,
+                ).start()
+
+        return len(updated_tracks)
+
+    def update_track_lyrics(
+        self,
+        track: Track,
+        synced_lyrics: list[tuple[float, str]],
+        plain_lyrics: str,
+        *,
+        word_synced_lyrics: list[list[tuple[float, float, str]]] | None = None,
+        write_to_file: bool = False,
+    ) -> None:
+        """Update only synced/word-synced/plain lyrics for a single track without altering cover/tags."""
+        self.update_tracks_lyrics_batch(
+            [(track, synced_lyrics, word_synced_lyrics or [], plain_lyrics)],
+            write_to_file=write_to_file,
+        )
 
     def _persist_playback_options(self, track: Track) -> None:
         if not track.uri:
@@ -1182,6 +1358,11 @@ class LibraryManager(GObject.Object):
             "cover_path": track.cover_path,
             "cover_removed": cover_removed,
             "synced_lyrics": [[ts, txt] for ts, txt in track.synced_lyrics],
+            "word_synced_lyrics": (
+                [[[s, e, t] for s, e, t in line] for line in track.word_synced_lyrics]
+                if track.word_synced_lyrics
+                else []
+            ),
             "plain_lyrics": track.plain_lyrics,
         }
 
@@ -1249,10 +1430,19 @@ class LibraryManager(GObject.Object):
         description: str = "",
         cover_id: str = "",
         cover_path: str = "",
+        initial_tracks: list[Track] | None = None,
     ) -> Playlist:
         clean_name = name.strip() or f"Nova Playlist {self._playlist_counter}"
         playlist_id = f"pl-custom-{self._playlist_counter}"
         self._playlist_counter += 1
+
+        tracks: list[Track] = []
+        if initial_tracks:
+            seen_ids: set[str] = set()
+            for trk in initial_tracks:
+                if trk.track_id not in seen_ids:
+                    seen_ids.add(trk.track_id)
+                    tracks.append(trk)
 
         playlist = Playlist(
             playlist_id=playlist_id,
@@ -1261,7 +1451,7 @@ class LibraryManager(GObject.Object):
             cover_id=cover_id or playlist_id,
             cover_path=cover_path,
             is_favorites=False,
-            tracks=[],
+            tracks=tracks,
         )
         self.playlists.append(playlist)
         self._playlists_by_id[playlist_id] = playlist
@@ -1629,20 +1819,180 @@ class LibraryManager(GObject.Object):
             self.emit("library-reloaded")
         return len(target_uris)
 
+    def _all_managed_roots(self) -> list[Path]:
+        candidates = [self._managed_dir]
+        for mdir in self._music_dirs:
+            candidates.append(mdir / "Rondino" / "Músicas")
+        out: list[Path] = []
+        for c in candidates:
+            try:
+                res = c.resolve()
+            except OSError:
+                res = c
+            if res not in out:
+                out.append(res)
+        return out
+
+    def is_track_managed_by_rondino(self, track: Track) -> bool:
+        """Return True if the track's file lives inside Rondino's managed `Rondino/Músicas/` folder."""
+        local = uri_to_local_path(track.uri)
+        if local is None:
+            return False
+        try:
+            resolved = local.resolve()
+        except OSError:
+            resolved = local
+        return any(mr in resolved.parents for mr in self._all_managed_roots())
+
+    def _cleanup_empty_managed_dirs(self, audio_path: Path) -> None:
+        """Remove empty Album / Artist subfolders inside `Rondino/Músicas/` without touching parent roots."""
+        managed_roots = set(self._all_managed_roots())
+
+        cur = audio_path.parent
+        for _ in range(3):
+            try:
+                cur_res = cur.resolve()
+            except OSError:
+                break
+            if cur_res in managed_roots:
+                break
+            if not any(mr in cur_res.parents for mr in managed_roots):
+                break
+            try:
+                cur.rmdir()  # succeeds ONLY if directory is completely empty
+            except OSError:
+                break
+            cur = cur.parent
+
+    def remove_track_from_library(
+        self, track: Track, *, trash_file: bool = False
+    ) -> tuple[bool, str]:
+        """Remove a track from Rondino's library, optionally trashing its file (+ .lrc sidecar)."""
+        live = self._resolve_live_track(track)
+        if not live.uri:
+            return False, "Faixa sem arquivo local associado"
+
+        local_path = uri_to_local_path(live.uri)
+        was_managed = self.is_track_managed_by_rondino(live)
+
+        if trash_file:
+            try:
+                gfile = Gio.File.new_for_uri(live.uri)
+                if gfile.query_exists(None):
+                    gfile.trash(None)
+            except Exception as exc:
+                logger.warning("Falha ao mover %s para a lixeira: %s", live.uri, exc)
+                return False, f"Não foi possível mover para a Lixeira: {exc}"
+
+            if local_path is not None:
+                lrc = self._find_sidecar_lrc(local_path)
+                if lrc is not None and lrc.is_file():
+                    try:
+                        Gio.File.new_for_path(str(lrc)).trash(None)
+                    except Exception:
+                        pass
+                if was_managed:
+                    self._cleanup_empty_managed_dirs(local_path)
+
+            # Ensure URI is not left in excluded_uris if file was trashed
+            excl = self._meta_store.get("excluded_uris")
+            if isinstance(excl, list) and live.uri in excl:
+                self._meta_store["excluded_uris"] = [u for u in excl if u != live.uri]
+            self.clean_missing_entries([live.uri])
+            if was_managed:
+                return True, f'"{live.title}" removida da biblioteca'
+            return True, f'"{live.title}" movida para a Lixeira'
+
+        # Keep file on disk: remember excluded URI so rescans don't re-add it
+        excl_list = list(self._meta_store.get("excluded_uris", []))
+        if live.uri not in excl_list:
+            excl_list.append(live.uri)
+            self._meta_store["excluded_uris"] = excl_list
+        self.clean_missing_entries([live.uri])
+        return True, f'"{live.title}" removida da biblioteca (arquivo mantido)'
+
+    def remove_tracks_from_library(
+        self, tracks: list[Track], *, trash_file: bool = False
+    ) -> tuple[int, str]:
+        """Atomically remove multiple tracks from the library, optionally moving files (+ .lrc) to Trash."""
+        unique_live: list[Track] = []
+        seen_uris: set[str] = set()
+        for raw in tracks:
+            live = self._resolve_live_track(raw)
+            if live.uri and live.uri not in seen_uris:
+                seen_uris.add(live.uri)
+                unique_live.append(live)
+
+        if not unique_live:
+            return 0, "Nenhuma faixa com arquivo local selecionada"
+
+        if len(unique_live) == 1:
+            ok, msg = self.remove_track_from_library(unique_live[0], trash_file=trash_file)
+            return (1 if ok else 0), msg
+
+        removed_uris: list[str] = []
+        failed_count = 0
+        all_managed = True
+
+        if trash_file:
+            for live in unique_live:
+                local_path = uri_to_local_path(live.uri)
+                was_managed = self.is_track_managed_by_rondino(live)
+                if not was_managed:
+                    all_managed = False
+                try:
+                    gfile = Gio.File.new_for_uri(live.uri)
+                    if gfile.query_exists(None):
+                        gfile.trash(None)
+                except Exception as exc:
+                    logger.warning("Falha ao mover %s para a lixeira: %s", live.uri, exc)
+                    failed_count += 1
+                    continue
+
+                if local_path is not None:
+                    lrc = self._find_sidecar_lrc(local_path)
+                    if lrc is not None and lrc.is_file():
+                        try:
+                            Gio.File.new_for_path(str(lrc)).trash(None)
+                        except Exception:
+                            pass
+                    if was_managed:
+                        self._cleanup_empty_managed_dirs(local_path)
+                removed_uris.append(live.uri)
+
+            if removed_uris:
+                removed_set = set(removed_uris)
+                excl = self._meta_store.get("excluded_uris")
+                if isinstance(excl, list):
+                    self._meta_store["excluded_uris"] = [u for u in excl if u not in removed_set]
+                self.clean_missing_entries(removed_uris)
+
+            count = len(removed_uris)
+            if count == 0:
+                return 0, "Não foi possível mover os arquivos para a Lixeira"
+            word = "música" if count == 1 else "músicas"
+            suffix = f" ({failed_count} com erro)" if failed_count else ""
+            if all_managed:
+                return count, f"{count} {word} removidas da biblioteca{suffix}"
+            return count, f"{count} {word} movidas para a Lixeira{suffix}"
+
+        # Keep files on disk: add all URIs to excluded_uris and clean once
+        excl_list = list(self._meta_store.get("excluded_uris", []))
+        excl_set = set(excl_list)
+        for live in unique_live:
+            removed_uris.append(live.uri)
+            if live.uri not in excl_set:
+                excl_list.append(live.uri)
+                excl_set.add(live.uri)
+        self._meta_store["excluded_uris"] = excl_list
+        self.clean_missing_entries(removed_uris)
+        count = len(removed_uris)
+        word = "música" if count == 1 else "músicas"
+        return count, f"{count} {word} removidas da biblioteca (arquivos mantidos)"
+
     def trash_track_file(self, track: Track) -> tuple[bool, str]:
         """Safely move a track's audio file to the system Trash and remove it from the library."""
-        if not track.uri:
-            return False, "Faixa sem arquivo local associado"
-        try:
-            gfile = Gio.File.new_for_uri(track.uri)
-            if gfile.query_exists(None):
-                gfile.trash(None)
-        except Exception as exc:
-            logger.warning("Falha ao mover %s para a lixeira: %s", track.uri, exc)
-            return False, f"Não foi possível mover para a lixeira: {exc}"
-
-        self.clean_missing_entries([track.uri])
-        return True, f'"{track.title}" movida para a Lixeira'
+        return self.remove_track_from_library(track, trash_file=True)
 
     def update_tracks_metadata_batch(
         self,
@@ -1663,19 +2013,24 @@ class LibraryManager(GObject.Object):
         if not live_tracks:
             return 0
 
-        should_write = (
-            self.write_tags_to_files if write_to_file is None else bool(write_to_file)
-        )
+        should_write = True if write_to_file is None else bool(write_to_file)
         cached_cover = ""
         if cover_path is not _UNSET and isinstance(cover_path, str) and cover_path:
             cached_cover = self.add_cover_to_history(
-                live_tracks[0], cover_path, apply_to_album=False
+                live_tracks[0], cover_path, apply_to_album=True
             )
 
         regroup_needed = (
             album is not _UNSET
             or artist is not _UNSET
             or album_artist is not _UNSET
+        )
+        album_meta_changed = bool(
+            cached_cover
+            or genre is not _UNSET
+            or year is not _UNSET
+            or content_rating is not _UNSET
+            or composer is not _UNSET
         )
         tracks_meta = self._meta_store.setdefault("tracks", {})
 
@@ -1716,6 +2071,8 @@ class LibraryManager(GObject.Object):
                         "cover_path": trk.cover_path,
                     }
                 )
+                if cached_cover:
+                    entry["cover_removed"] = False
                 tracks_meta[trk.uri] = entry
 
         if regroup_needed:
@@ -1744,23 +2101,11 @@ class LibraryManager(GObject.Object):
                     if not trk.uri:
                         continue
                     try:
-                        write_track_tags(
-                            trk.uri,
-                            title=trk.title,
-                            artist=trk.artist,
-                            album=trk.album,
-                            album_artist=trk.album_artist,
-                            composer=trk.composer,
-                            genre=trk.genre,
-                            year=trk.year,
-                            track_number=trk.track_number,
-                            disc_number=trk.disc_number,
-                            is_compilation=trk.is_compilation,
-                            content_rating=trk.content_rating,
-                            cover_path=cached_cover or None,
-                        )
-                    except Exception:
-                        pass
+                        ok, msg = write_track_tags_to_file(trk)
+                        if not ok:
+                            logger.warning("Falha ao gravar tags em %s: %s", trk.uri, msg)
+                    except Exception as exc:
+                        logger.warning("Erro ao gravar tags em %s: %s", trk.uri, exc)
 
             threading.Thread(
                 target=_write_batch,
@@ -1768,11 +2113,10 @@ class LibraryManager(GObject.Object):
                 daemon=True,
             ).start()
 
-        if regroup_needed:
+        for trk in live_tracks:
+            self.emit("track-updated", trk)
+        if regroup_needed or album_meta_changed:
             self.emit("library-reloaded")
-        else:
-            for trk in live_tracks:
-                self.emit("track-updated", trk)
         return len(live_tracks)
 
     def get_track_by_uri(self, uri: str) -> Track | None:
@@ -1823,6 +2167,285 @@ class LibraryManager(GObject.Object):
             if discovered is not None:
                 results.append(discovered)
         return results
+
+    @staticmethod
+    def _sanitize_folder_component(name: str, fallback: str) -> str:
+        """Sanitize an artist or album name for safe cross-filesystem directory creation."""
+        cleaned = name.strip()
+        for ch in ('/', '\\', '\x00', ':', '*', '?', '"', '<', '>', '|'):
+            cleaned = cleaned.replace(ch, " ")
+        cleaned = " ".join(cleaned.split()).strip(" .")
+        if not cleaned or cleaned in (".", ".."):
+            return fallback
+        return cleaned[:120].rstrip(" .") or fallback
+
+    @staticmethod
+    def _find_sidecar_lrc(audio_path: Path) -> Path | None:
+        """Locate a matching .lrc synced-lyrics sidecar alongside `audio_path` (case-insensitive)."""
+        direct = audio_path.with_suffix(".lrc")
+        if direct.is_file():
+            return direct
+        stem_cf = audio_path.stem.casefold()
+        try:
+            for sibling in audio_path.parent.iterdir():
+                if (
+                    sibling.is_file()
+                    and sibling.suffix.lower() == ".lrc"
+                    and sibling.stem.casefold() == stem_cf
+                ):
+                    return sibling
+        except OSError:
+            pass
+        return None
+
+    @staticmethod
+    def _files_identical(path_a: Path, path_b: Path) -> bool:
+        """Fast check whether two local files have identical size and SHA-256 content."""
+        try:
+            if path_a.stat().st_size != path_b.stat().st_size:
+                return False
+            ha, hb = hashlib.sha256(), hashlib.sha256()
+            for p, h in ((path_a, ha), (path_b, hb)):
+                with p.open("rb") as fh:
+                    while chunk := fh.read(65536):
+                        h.update(chunk)
+            return ha.digest() == hb.digest()
+        except OSError:
+            return False
+
+    def import_external_audio_paths(
+        self,
+        paths: list[Path],
+        dest_base_dir: Path | None = None,
+    ) -> tuple[list[Path], int, int]:
+        """Copy external audio files (and matching .lrc lyrics) into `Rondino/Músicas/<Artista>/<Álbum>/`.
+
+        Returns `(copied_paths, imported_count, already_present_count)`.
+        """
+        import shutil
+        from rondino.scanner import AUDIO_EXTENSIONS, discover_audio_file
+
+        managed_root = (
+            dest_base_dir.expanduser() / "Rondino" / "Músicas"
+            if dest_base_dir is not None
+            else self._managed_dir
+        )
+
+        # Only treat actively watched scan roots (configured folders + Rondino/Músicas) as
+        # already-in-library locations so removing ~/Músicas still lets the user drag songs
+        # from ~/Músicas into Rondino's own managed folder!
+        watched_roots: list[Path] = []
+        for mdir in self._effective_scan_dirs():
+            try:
+                r = mdir.resolve()
+            except OSError:
+                r = mdir
+            if r not in watched_roots:
+                watched_roots.append(r)
+        try:
+            managed_res = managed_root.resolve()
+        except OSError:
+            managed_res = managed_root
+        if managed_res not in watched_roots:
+            watched_roots.append(managed_res)
+
+        expanded: list[Path] = []
+        seen_src: set[Path] = set()
+        for raw in paths:
+            try:
+                p = raw.resolve()
+            except OSError:
+                continue
+            if p.is_dir():
+                for child in sorted(p.rglob("*")):
+                    if child.is_file() and child.suffix.lower() in AUDIO_EXTENSIONS:
+                        if child not in seen_src:
+                            seen_src.add(child)
+                            expanded.append(child)
+            elif p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS:
+                if p not in seen_src:
+                    seen_src.add(p)
+                    expanded.append(p)
+
+        copied_paths: list[Path] = []
+        already_present = 0
+
+        def _norm_meta(s: str) -> str:
+            return " ".join(s.strip().casefold().split())
+
+        def _meta_identity(trk: Track | None) -> tuple[str, str, str] | None:
+            if trk is None:
+                return None
+            t = _norm_meta(trk.title)
+            a = _norm_meta(trk.artist)
+            alb = _norm_meta(trk.album)
+            if not t:
+                return None
+            return (t, a, alb)
+
+        # Index existing library tracks by metadata identity (title, artist, album) + duration
+        # so re-dropping a song whose cover art was edited never duplicates it!
+        existing_by_meta: dict[tuple[str, str, str], list[tuple[int, Path | None]]] = defaultdict(list)
+        for lib_trk in self.tracks:
+            ident = _meta_identity(lib_trk)
+            if ident is not None:
+                existing_by_meta[ident].append(
+                    (int(lib_trk.duration), uri_to_local_path(lib_trk.uri))
+                )
+
+        def _copy_lrc_if_missing(src_audio: Path, existing_audio: Path | None) -> None:
+            if existing_audio is None:
+                return
+            src_lrc = self._find_sidecar_lrc(src_audio)
+            if src_lrc is None:
+                return
+            dest_lrc = existing_audio.with_suffix(".lrc")
+            if not dest_lrc.exists():
+                try:
+                    shutil.copy2(src_lrc, dest_lrc)
+                except OSError:
+                    pass
+
+        for src in expanded:
+            src_uri = src.as_uri()
+            # If the user explicitly drops a previously hidden file back into Rondino, un-hide it!
+            excl = self._meta_store.get("excluded_uris")
+            if isinstance(excl, list) and src_uri in excl:
+                self._meta_store["excluded_uris"] = [u for u in excl if u != src_uri]
+                self._save_metadata_store()
+                copied_paths.append(src)
+                continue
+
+            # Skip copying if file is already inside any watched music folder or indexed by URI
+            inside_library = any(
+                src == root or root in src.parents for root in watched_roots
+            )
+            if inside_library or self.get_track_by_uri(src_uri) is not None:
+                already_present += 1
+                continue
+
+            meta_track = discover_audio_file(src)
+
+            # Check if an existing track in the library already has the exact same metadata
+            # identity (title + artist + album + ~same duration) — e.g. only cover art was changed!
+            src_ident = _meta_identity(meta_track)
+            if src_ident is not None and src_ident in existing_by_meta:
+                src_dur = int(meta_track.duration) if meta_track is not None else 0
+                matched_existing: Path | None = None
+                is_same_track = False
+                for ex_dur, ex_path in existing_by_meta[src_ident]:
+                    if src_dur <= 0 or ex_dur <= 0 or abs(src_dur - ex_dur) <= 2:
+                        is_same_track = True
+                        matched_existing = ex_path
+                        break
+                if is_same_track:
+                    _copy_lrc_if_missing(src, matched_existing)
+                    already_present += 1
+                    continue
+
+            raw_artist = ""
+            raw_album = ""
+            if meta_track is not None:
+                raw_artist = (meta_track.album_artist or meta_track.artist or "").strip()
+                raw_album = (meta_track.album or "").strip()
+
+            safe_artist = self._sanitize_folder_component(raw_artist, "Artista Desconhecido")
+            safe_album = self._sanitize_folder_component(raw_album, "Álbum Desconhecido")
+
+            target_dir = managed_root / safe_artist / safe_album
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                logger.warning("Não foi possível criar pasta %s: %s", target_dir, exc)
+                continue
+
+            def _same_song_file(path_a: Path, path_b: Path) -> bool:
+                if self._files_identical(path_a, path_b):
+                    return True
+                if src_ident is None:
+                    return False
+                other_meta = discover_audio_file(path_b)
+                other_ident = _meta_identity(other_meta)
+                if other_ident != src_ident:
+                    return False
+                d_a = int(meta_track.duration) if meta_track is not None else 0
+                d_b = int(other_meta.duration) if other_meta is not None else 0
+                return d_a <= 0 or d_b <= 0 or abs(d_a - d_b) <= 2
+
+            dest_file: Path | None = target_dir / src.name
+            if dest_file.exists():
+                if _same_song_file(src, dest_file):
+                    _copy_lrc_if_missing(src, dest_file)
+                    already_present += 1
+                    continue
+                counter = 2
+                while True:
+                    cand = target_dir / f"{src.stem} ({counter}){src.suffix}"
+                    if not cand.exists():
+                        dest_file = cand
+                        break
+                    if _same_song_file(src, cand):
+                        _copy_lrc_if_missing(src, cand)
+                        already_present += 1
+                        dest_file = None
+                        break
+                    counter += 1
+                if dest_file is None:
+                    continue
+
+            try:
+                shutil.copy2(src, dest_file)
+            except OSError as exc:
+                logger.warning("Falha ao copiar %s para %s: %s", src, dest_file, exc)
+                continue
+
+            # Copy matching .lrc synced lyrics sidecar alongside the audio file
+            src_lrc = self._find_sidecar_lrc(src)
+            if src_lrc is not None:
+                dest_lrc = dest_file.with_suffix(".lrc")
+                try:
+                    shutil.copy2(src_lrc, dest_lrc)
+                except OSError as exc:
+                    logger.warning("Falha ao copiar letra %s: %s", src_lrc, exc)
+
+            if src_ident is not None:
+                existing_by_meta[src_ident].append(
+                    (int(meta_track.duration) if meta_track is not None else 0, dest_file)
+                )
+            copied_paths.append(dest_file)
+
+        return copied_paths, len(copied_paths), already_present
+
+    def import_external_audio_paths_async(
+        self,
+        paths: list[Path],
+        on_done=None,
+    ) -> None:
+        """Import dropped audio files (+ .lrc) in a background thread and refresh the library."""
+
+        def _worker() -> None:
+            copied, imported_count, already_count = self.import_external_audio_paths(paths)
+
+            def _after_copy() -> bool:
+                if imported_count > 0:
+                    self.rescan_async(
+                        on_done=(
+                            (lambda _total: on_done(copied, imported_count, already_count))
+                            if on_done is not None
+                            else None
+                        )
+                    )
+                elif on_done is not None:
+                    on_done(copied, imported_count, already_count)
+                return False
+
+            GLib.idle_add(_after_copy)
+
+        threading.Thread(
+            target=_worker,
+            name="rondino-drop-importer",
+            daemon=True,
+        ).start()
 
     def import_m3u_playlist(self, src_path: Path) -> tuple[Playlist | None, int, int]:
         """Import an M3U/M3U8 file as a new manual playlist.

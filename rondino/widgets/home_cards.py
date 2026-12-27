@@ -631,7 +631,7 @@ class _HomeShelf(Gtk.Box):
             hexpand=True,
             vexpand=False,
         )
-        self._scroll_anim: Adw.TimedAnimation | None = None
+        self._scroll_anim: Adw.Animation | None = None
         self._nav_sync_idle_id: int = 0
         self.cards: list[Gtk.Widget] = []
 
@@ -817,6 +817,8 @@ class _HomeShelf(Gtk.Box):
         if self._scroll_anim is not None:
             self._scroll_anim.pause()
         anim_target = Adw.CallbackAnimationTarget.new(lambda v: hadj.set_value(v))
-        self._scroll_anim = Adw.TimedAnimation.new(self._scrolled, cur, target, 240, anim_target)
-        self._scroll_anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
-        self._scroll_anim.play()
+        spring = Adw.SpringParams.new(0.96, 1.0, 220.0)
+        anim = Adw.SpringAnimation.new(self._scrolled, cur, target, spring, anim_target)
+        anim.set_clamp(True)
+        self._scroll_anim = anim
+        anim.play()

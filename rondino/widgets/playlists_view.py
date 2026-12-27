@@ -33,6 +33,7 @@ class PlaylistsOverview(Gtk.Box):
         on_edit_playlist,
         on_delete_playlist,
         on_create_smart_playlist=None,
+        on_import_playlist=None,
         zoom_level: str = "medium",
         show_track_covers: bool = True,
     ) -> None:
@@ -110,6 +111,18 @@ class PlaylistsOverview(Gtk.Box):
             valign=Gtk.Align.CENTER,
         )
 
+        if on_import_playlist is not None:
+            import_btn = Gtk.Button(
+                icon_name="document-open-symbolic",
+                tooltip_text="Importar Playlist",
+                valign=Gtk.Align.CENTER,
+                halign=Gtk.Align.CENTER,
+            )
+            import_btn.add_css_class("circular")
+            import_btn.add_css_class("banner-circle-btn")
+            import_btn.connect("clicked", lambda _b: on_import_playlist())
+            btn_row.append(import_btn)
+
         if on_create_smart_playlist is not None:
             smart_btn = Gtk.Button(
                 tooltip_text="Criar playlist automática baseada em regras",
@@ -155,6 +168,8 @@ class PlaylistsOverview(Gtk.Box):
         self._content_stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             transition_duration=140,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -183,6 +198,11 @@ class PlaylistsOverview(Gtk.Box):
         self._cover_manager.connect("accent-changed", self._on_accent_changed)
 
     def _on_mapped(self, _widget: Gtk.Widget) -> None:
+        if self._dirty_cards:
+            self._dirty_cards = False
+            self._refresh_all_cards()
+
+    def prewarm(self) -> None:
         if self._dirty_cards:
             self._dirty_cards = False
             self._refresh_all_cards()
@@ -597,7 +617,9 @@ class PlaylistDetailView(Gtk.Box):
             vexpand=True,
         )
 
-        self._body_stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._body_stack = Gtk.Stack(
+            hhomogeneous=False, vhomogeneous=False, vexpand=True, hexpand=True
+        )
         self._body_stack.add_named(self._table, "tracks")
         self._body_stack.add_named(self._empty, "empty")
         self.append(self._body_stack)

@@ -1,0 +1,1010 @@
+"""Libadwaita dialogs for per-item and batch online metadata, artwork, artist & lyrics preview."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import threading
+
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
+gi.require_version("GLib", "2.0")
+gi.require_version("Gtk", "4.0")
+gi.require_version("Pango", "1.0")
+from gi.repository import Adw, GLib, Gtk, Pango
+
+from rondino.artwork import load_square_image_texture
+from rondino.library import LibraryManager
+from rondino.lrclib import fetch_lyrics_online_detailed
+from rondino.models import Album, Track
+from rondino.online_metadata import (
+    ArtistInfoCandidate,
+    TrackMetadataCandidate,
+    download_online_image,
+    search_album_metadata,
+    search_artist_info,
+    search_track_metadata,
+)
+from rondino.preferences import PreferencesStore
+from rondino.scanner import parse_lrc_rich
+
+
+# ======================================================================
+# 1. Per-Item Online Candidate Picker (Track / Album / Artist)
+# ======================================================================
+
+
+class OnlineCandidatePickerDialog(Adw.Dialog):
+    """Search online APIs for one Track, Album, or Artist with live preview & field selection."""
+
+    def __init__(
+        self,
+        parent: Gtk.Window,
+        prefs: PreferencesStore,
+        *,
+        mode: str,  # "track" | "album" | "artist"
+        initial_title: str = "",
+        initial_artist: str = "",
+        initial_album: str = "",
+        on_apply,
+    ) -> None:
+        titles = {
+            "track": "Buscar Dados da Faixa",
+            "album": "Buscar Dados do Álbum",
+            "artist": "Buscar Foto e Biografia",
+        }
+        super().__init__(
+            title=titles.get(mode, "Buscar Online"),
+            content_width=560,
+            content_height=620,
+        )
+        self._parent = parent
+        self._prefs = prefs
+        self._mode = mode
+        self._on_apply = on_apply
+        self._search_token = 0
+        self._candidates: list[object] = []
+        self._downloaded_images: dict[str, str] = {}
+        self._selected_index: int = -1
+        self._closed = False
+
+        self.connect("closed", lambda *_a: setattr(self, "_closed", True))
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
+
+        cancel_btn = Gtk.Button(label="Cancelar")
+        cancel_btn.connect("clicked", lambda _b: self.close())
+        header.pack_start(cancel_btn)
+
+        header.set_title_widget(Adw.WindowTitle(title=titles.get(mode, "Buscar Online")))
+
+        self._apply_btn = Gtk.Button(label="Aplicar", sensitive=False)
+        self._apply_btn.add_css_class("suggested-action")
+        self._apply_btn.connect("clicked", self._on_apply_clicked)
+        header.pack_end(self._apply_btn)
+        toolbar.add_top_bar(header)
+
+        root = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            margin_top=12,
+            margin_bottom=16,
+            margin_start=16,
+            margin_end=16,
+            vexpand=True,
+        )
+
+        # Editable search query bar
+        search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        default_q = (
+            initial_artist.strip()
+            if mode == "artist"
+            else " ".join(
+                p
+                for p in (
+                    initial_artist.strip(),
+                    initial_album.strip() if mode == "album" else initial_title.strip(),
+                )
+                if p
+            )
+        )
+        self._query_entry = Gtk.SearchEntry(
+            text=default_q,
+            placeholder_text="Pesquisar nome…",
+            hexpand=True,
+        )
+        self._query_entry.connect("activate", lambda _e: self._start_search())
+        search_row.append(self._query_entry)
+
+        self._search_btn = Gtk.Button(label="Buscar")
+        self._search_btn.connect("clicked", lambda _b: self._start_search())
+        search_row.append(self._search_btn)
+        root.append(search_row)
+
+        # Keep structured query hints for initial search
+        self._init_title = initial_title
+        self._init_artist = initial_artist
+        self._init_album = initial_album
+        self._initial_query_str = default_q
+
+        # Main results stack (loading / empty / list)
+        self._stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=140,
+            vexpand=True,
+            hexpand=True,
+        )
+
+        loading_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            vexpand=True,
+        )
+        spinner = Adw.Spinner()
+        spinner.set_size_request(32, 32)
+        loading_lbl = Gtk.Label(label="Consultando fontes online…")
+        loading_lbl.add_css_class("dim-label")
+        loading_box.append(spinner)
+        loading_box.append(loading_lbl)
+        self._stack.add_named(loading_box, "loading")
+
+        self._empty_status = Adw.StatusPage(
+            icon_name="edit-find-symbolic",
+            title="Nenhum resultado encontrado",
+            description="Tente ajustar o termo de busca ou verifique as fontes ativas em Configurações → Serviços.",
+            vexpand=True,
+        )
+        self._empty_status.add_css_class("compact")
+        self._stack.add_named(self._empty_status, "empty")
+
+        self._listbox = Gtk.ListBox(
+            selection_mode=Gtk.SelectionMode.SINGLE,
+            activate_on_single_click=True,
+        )
+        self._listbox.add_css_class("boxed-list")
+        self._listbox.connect("row-selected", self._on_row_selected)
+
+        list_scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            vexpand=True,
+            hexpand=True,
+            child=self._listbox,
+        )
+        self._stack.add_named(list_scroll, "results")
+        root.append(self._stack)
+
+        # Per-field checkboxes so the user picks exactly what to apply
+        self._field_checks: dict[str, Gtk.CheckButton] = {}
+        fields_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        flbl = Gtk.Label(label="O que aplicar do resultado selecionado:", xalign=0.0)
+        flbl.add_css_class("caption")
+        flbl.add_css_class("dim-label")
+        fields_box.append(flbl)
+
+        wrap = Adw.WrapBox(child_spacing=12, line_spacing=6)
+        if mode == "artist":
+            specs = (("photo", "Foto oficial", True), ("bio", "Biografia em português", True))
+        elif mode == "album":
+            specs = (
+                ("cover", "Capa do álbum", True),
+                ("genre_year", "Gênero e Ano", True),
+                ("names", "Álbum e Artista", False),
+                ("rating", "Classificação (E/C)", True),
+            )
+        else:
+            specs = (
+                ("cover", "Capa do álbum", True),
+                ("genre_year", "Gênero e Ano", True),
+                ("names", "Título, Artista e Álbum", False),
+                ("track_num", "Nº da Faixa/Disco", True),
+                ("rating", "Classificação (E/C)", True),
+            )
+
+        for key, label, default_on in specs:
+            chk = Gtk.CheckButton(label=label, active=default_on)
+            self._field_checks[key] = chk
+            wrap.append(chk)
+        fields_box.append(wrap)
+        root.append(fields_box)
+
+        toolbar.set_content(root)
+        self.set_child(toolbar)
+
+        GLib.idle_add(self._start_search)
+
+    def _start_search(self) -> bool:
+        self._search_token += 1
+        tok = self._search_token
+        query = self._query_entry.get_text().strip()
+        if not query:
+            return False
+
+        self._stack.set_visible_child_name("loading")
+        self._apply_btn.set_sensitive(False)
+        self._search_btn.set_sensitive(False)
+
+        use_structured = query == self._initial_query_str
+        mode = self._mode
+        use_itunes = self._prefs.service_itunes
+        use_deezer = self._prefs.service_deezer
+        use_mb = self._prefs.service_musicbrainz
+        use_wiki = self._prefs.service_wikipedia
+
+        def _worker() -> None:
+            if mode == "artist":
+                res: list[object] = list(
+                    search_artist_info(
+                        query,
+                        use_deezer=use_deezer,
+                        use_wikipedia=use_wiki,
+                    )
+                )
+            elif mode == "album":
+                alb_q = self._init_album if use_structured else query
+                art_q = self._init_artist if use_structured else ""
+                res = list(
+                    search_album_metadata(
+                        alb_q,
+                        art_q,
+                        use_itunes=use_itunes,
+                        use_deezer=use_deezer,
+                        use_musicbrainz=use_mb,
+                    )
+                )
+            else:
+                t_q = self._init_title if use_structured else query
+                a_q = self._init_artist if use_structured else ""
+                alb_q = self._init_album if use_structured else ""
+                res = list(
+                    search_track_metadata(
+                        t_q,
+                        a_q,
+                        alb_q,
+                        use_itunes=use_itunes,
+                        use_deezer=use_deezer,
+                        use_musicbrainz=use_mb,
+                    )
+                )
+
+            # Pre-download thumbnails for the top 6 candidates so previews look crisp immediately!
+            dl_map: dict[str, str] = {}
+            for cand in res[:6]:
+                url = getattr(cand, "photo_url", "") or getattr(cand, "cover_url", "")
+                if url and url not in dl_map:
+                    local = download_online_image(url)
+                    if local:
+                        dl_map[url] = local
+
+            GLib.idle_add(self._on_search_finished, tok, res, dl_map)
+
+        threading.Thread(
+            target=_worker,
+            name="rondino-online-picker",
+            daemon=True,
+        ).start()
+        return False
+
+    def _on_search_finished(
+        self, token: int, results: list[object], dl_map: dict[str, str]
+    ) -> bool:
+        if self._closed or token != self._search_token:
+            return False
+        self._search_btn.set_sensitive(True)
+        self._candidates = results
+        self._downloaded_images.update(dl_map)
+        self._selected_index = -1
+
+        child = self._listbox.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._listbox.remove(child)
+            child = nxt
+
+        if not results:
+            self._stack.set_visible_child_name("empty")
+            self._apply_btn.set_sensitive(False)
+            return False
+
+        for idx, cand in enumerate(results):
+            row = Gtk.ListBoxRow()
+            row._cand_index = idx  # type: ignore[attr-defined]
+            hbox = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=12,
+                margin_top=8,
+                margin_bottom=8,
+                margin_start=10,
+                margin_end=10,
+                valign=Gtk.Align.CENTER,
+            )
+
+            # Thumbnail preview
+            frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
+            frame.add_css_class("artist-avatar" if self._mode == "artist" else "track-row-cover")
+            frame.set_size_request(52, 52)
+            img = Gtk.Image(pixel_size=52)
+            url = getattr(cand, "photo_url", "") or getattr(cand, "cover_url", "")
+            local = self._downloaded_images.get(url, "")
+            tex = load_square_image_texture(local, size=104) if local else None
+            if tex is not None:
+                img.set_from_paintable(tex)
+            else:
+                img.set_from_icon_name(
+                    "avatar-default-symbolic" if self._mode == "artist" else "folder-music-symbolic"
+                )
+            frame.append(img)
+            hbox.append(frame)
+
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.CENTER)
+
+            if isinstance(cand, ArtistInfoCandidate):
+                title_text = cand.name
+                sub_parts: list[str] = []
+                if cand.photo_url:
+                    sub_parts.append("Foto oficial")
+                if cand.bio:
+                    sub_parts.append("Biografia em português")
+                sub_text = " • ".join(sub_parts) or "Sem mídia adicional"
+                extra_text = cand.bio[:130].strip() + ("…" if len(cand.bio) > 130 else "") if cand.bio else ""
+            elif isinstance(cand, TrackMetadataCandidate):
+                title_text = (
+                    cand.album if self._mode == "album" else (cand.title or cand.album)
+                )
+                meta_parts = [p for p in (cand.artist, cand.album if self._mode != "album" else "") if p]
+                sub_text = " — ".join(meta_parts)
+                det_parts: list[str] = []
+                if cand.year:
+                    det_parts.append(str(cand.year))
+                if cand.genre:
+                    det_parts.append(cand.genre)
+                if cand.content_rating == "explicit":
+                    det_parts.append("Explícito (E)")
+                elif cand.content_rating == "clean":
+                    det_parts.append("Limpo (C)")
+                if cand.cover_url:
+                    det_parts.append("Capa HD")
+                extra_text = " • ".join(det_parts)
+            else:
+                title_text, sub_text, extra_text = "", "", ""
+
+            t_lbl = Gtk.Label(
+                label=title_text,
+                xalign=0.0,
+                ellipsize=Pango.EllipsizeMode.END,
+                lines=1,
+                width_chars=1,
+            )
+            t_lbl.add_css_class("heading")
+            col.append(t_lbl)
+
+            if sub_text:
+                s_lbl = Gtk.Label(
+                    label=sub_text,
+                    xalign=0.0,
+                    ellipsize=Pango.EllipsizeMode.END,
+                    lines=1,
+                    width_chars=1,
+                )
+                s_lbl.add_css_class("caption")
+                col.append(s_lbl)
+
+            if extra_text:
+                e_lbl = Gtk.Label(
+                    label=extra_text,
+                    xalign=0.0,
+                    ellipsize=Pango.EllipsizeMode.END,
+                    lines=2 if self._mode == "artist" else 1,
+                    wrap=self._mode == "artist",
+                    width_chars=1,
+                )
+                e_lbl.add_css_class("caption")
+                e_lbl.add_css_class("dim-label")
+                col.append(e_lbl)
+
+            hbox.append(col)
+
+            src_lbl = Gtk.Label(
+                label=getattr(cand, "source", ""),
+                valign=Gtk.Align.CENTER,
+            )
+            src_lbl.add_css_class("caption")
+            src_lbl.add_css_class("lyrics-mode-badge")
+            hbox.append(src_lbl)
+
+            row.set_child(hbox)
+            self._listbox.append(row)
+
+        first = self._listbox.get_row_at_index(0)
+        if first is not None:
+            self._listbox.select_row(first)
+        self._stack.set_visible_child_name("results")
+        return False
+
+    def _on_row_selected(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
+        if row is None:
+            self._selected_index = -1
+            self._apply_btn.set_sensitive(False)
+            return
+        self._selected_index = int(getattr(row, "_cand_index", -1))
+        self._apply_btn.set_sensitive(0 <= self._selected_index < len(self._candidates))
+
+    def _on_apply_clicked(self, _btn: Gtk.Button) -> None:
+        if not (0 <= self._selected_index < len(self._candidates)):
+            return
+        cand = self._candidates[self._selected_index]
+        selected_fields = {k for k, chk in self._field_checks.items() if chk.get_active()}
+        url = getattr(cand, "photo_url", "") or getattr(cand, "cover_url", "")
+        local_img = self._downloaded_images.get(url, "")
+
+        if url and not local_img and (("photo" in selected_fields) or ("cover" in selected_fields)):
+            self._apply_btn.set_sensitive(False)
+
+            def _dl_and_finish() -> None:
+                path = download_online_image(url)
+
+                def _done() -> bool:
+                    if not self._closed:
+                        self._on_apply(cand, path, selected_fields)
+                        self.close()
+                    return False
+
+                GLib.idle_add(_done)
+
+            threading.Thread(target=_dl_and_finish, daemon=True).start()
+            return
+
+        self._on_apply(cand, local_img, selected_fields)
+        self.close()
+
+
+# ======================================================================
+# 2. Batch Online Preview Dialog (launched from Configurações → Serviços)
+# ======================================================================
+
+
+@dataclass
+class _BatchPreviewItem:
+    key: str
+    title: str
+    summary: str
+    source: str
+    image_path: str
+    payload: object
+    check: Gtk.CheckButton | None = None
+
+
+class BatchOnlineMetadataDialog(Adw.Dialog):
+    """Automatic library-wide online lookup with visual preview & per-item approval."""
+
+    def __init__(
+        self,
+        parent: Gtk.Window,
+        library: LibraryManager,
+        prefs: PreferencesStore,
+        *,
+        mode: str,  # "artists" | "albums" | "lyrics"
+        on_toast=None,
+    ) -> None:
+        titles = {
+            "artists": "Buscar Fotos e Biografias",
+            "albums": "Buscar Capas e Metadados",
+            "lyrics": "Buscar Letras Faltando",
+        }
+        super().__init__(
+            title=titles.get(mode, "Buscar Metadados Online"),
+            content_width=620,
+            content_height=650,
+        )
+        self._parent = parent
+        self._library = library
+        self._prefs = prefs
+        self._mode = mode
+        self._on_toast = on_toast
+        self._cancel_event = threading.Event()
+        self._closed = False
+        self._items: list[_BatchPreviewItem] = []
+
+        def _on_closed(*_a: object) -> None:
+            self._closed = True
+            self._cancel_event.set()
+
+        self.connect("closed", _on_closed)
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
+
+        close_btn = Gtk.Button(label="Fechar")
+        close_btn.connect("clicked", lambda _b: self.close())
+        header.pack_start(close_btn)
+
+        header.set_title_widget(Adw.WindowTitle(title=titles.get(mode, "Buscar Online")))
+
+        self._apply_btn = Gtk.Button(label="Aplicar", sensitive=False)
+        self._apply_btn.add_css_class("suggested-action")
+        self._apply_btn.connect("clicked", self._on_apply_selected)
+        header.pack_end(self._apply_btn)
+        toolbar.add_top_bar(header)
+
+        root = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            margin_top=12,
+            margin_bottom=14,
+            margin_start=16,
+            margin_end=16,
+            vexpand=True,
+        )
+
+        # Progress header
+        self._progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        prog_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._status_lbl = Gtk.Label(
+            label="Preparando busca…",
+            xalign=0.0,
+            hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END,
+        )
+        self._status_lbl.add_css_class("caption")
+        self._status_lbl.add_css_class("dim-label")
+        prog_top.append(self._status_lbl)
+
+        self._stop_btn = Gtk.Button(label="Parar")
+        self._stop_btn.add_css_class("flat")
+        self._stop_btn.connect("clicked", self._on_stop_clicked)
+        prog_top.append(self._stop_btn)
+        self._progress_box.append(prog_top)
+
+        self._progress_bar = Gtk.ProgressBar(fraction=0.0, hexpand=True)
+        self._progress_box.append(self._progress_bar)
+        root.append(self._progress_box)
+
+        # Selection toolbar
+        sel_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, visible=False)
+        self._sel_bar = sel_bar
+        sel_hint = Gtk.Label(
+            label="Revise a prévia abaixo e marque apenas o que deseja aplicar:",
+            xalign=0.0,
+            hexpand=True,
+        )
+        sel_hint.add_css_class("caption")
+        sel_hint.add_css_class("dim-label")
+        sel_bar.append(sel_hint)
+
+        all_btn = Gtk.Button(label="Todos")
+        all_btn.add_css_class("flat")
+        all_btn.connect("clicked", lambda _b: self._set_all_checked(True))
+        sel_bar.append(all_btn)
+
+        none_btn = Gtk.Button(label="Nenhum")
+        none_btn.add_css_class("flat")
+        none_btn.connect("clicked", lambda _b: self._set_all_checked(False))
+        sel_bar.append(none_btn)
+        root.append(sel_bar)
+
+        # Content stack: results list or empty state
+        self._stack = Gtk.Stack(vexpand=True, hexpand=True)
+
+        self._listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self._listbox.add_css_class("boxed-list")
+        scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            vexpand=True,
+            hexpand=True,
+            child=self._listbox,
+        )
+        self._stack.add_named(scroll, "list")
+
+        self._empty_page = Adw.StatusPage(
+            icon_name="emblem-ok-symbolic",
+            title="Tudo já está completo!",
+            description="Nenhum item pendente encontrado para atualizar com as fontes ativas.",
+            vexpand=True,
+        )
+        self._empty_page.add_css_class("compact")
+        self._stack.add_named(self._empty_page, "empty")
+        self._stack.set_visible_child_name("list")
+        root.append(self._stack)
+
+        toolbar.set_content(root)
+        self.set_child(toolbar)
+
+        GLib.idle_add(self._start_batch_worker)
+
+    def _on_stop_clicked(self, _btn: Gtk.Button) -> None:
+        self._cancel_event.set()
+        self._stop_btn.set_sensitive(False)
+        self._status_lbl.set_label("Busca interrompida — você pode aplicar os itens encontrados.")
+
+    def _set_all_checked(self, state: bool) -> None:
+        for item in self._items:
+            if item.check is not None:
+                item.check.set_active(state)
+        self._sync_apply_btn()
+
+    def _sync_apply_btn(self) -> None:
+        count = sum(1 for it in self._items if it.check is not None and it.check.get_active())
+        self._apply_btn.set_sensitive(count > 0)
+        self._apply_btn.set_label(f"Aplicar ({count})" if count > 0 else "Aplicar")
+
+    def _append_preview_item(self, item: _BatchPreviewItem) -> bool:
+        if self._closed or (self._cancel_event.is_set() and not self._items):
+            return False
+        self._items.append(item)
+        self._sel_bar.set_visible(True)
+
+        row = Gtk.ListBoxRow(activatable=False, selectable=False)
+        hbox = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=12,
+            margin_top=8,
+            margin_bottom=8,
+            margin_start=10,
+            margin_end=10,
+            valign=Gtk.Align.CENTER,
+        )
+
+        chk = Gtk.CheckButton(active=True, valign=Gtk.Align.CENTER)
+        chk.connect("toggled", lambda _c: self._sync_apply_btn())
+        item.check = chk
+        hbox.append(chk)
+
+        if self._mode in ("artists", "albums"):
+            frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
+            frame.add_css_class("artist-avatar" if self._mode == "artists" else "track-row-cover")
+            frame.set_size_request(46, 46)
+            img = Gtk.Image(pixel_size=46)
+            tex = load_square_image_texture(item.image_path, size=92) if item.image_path else None
+            if tex is not None:
+                img.set_from_paintable(tex)
+            else:
+                img.set_from_icon_name(
+                    "avatar-default-symbolic" if self._mode == "artists" else "folder-music-symbolic"
+                )
+            frame.append(img)
+            hbox.append(frame)
+
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.CENTER)
+        t_lbl = Gtk.Label(
+            label=item.title,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        t_lbl.add_css_class("heading")
+        s_lbl = Gtk.Label(
+            label=item.summary,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=2,
+            wrap=True,
+            width_chars=1,
+        )
+        s_lbl.add_css_class("caption")
+        s_lbl.add_css_class("dim-label")
+        col.append(t_lbl)
+        col.append(s_lbl)
+        hbox.append(col)
+
+        badge = Gtk.Label(label=item.source, valign=Gtk.Align.CENTER)
+        badge.add_css_class("caption")
+        badge.add_css_class("lyrics-mode-badge")
+        hbox.append(badge)
+
+        row.set_child(hbox)
+        self._listbox.append(row)
+        self._sync_apply_btn()
+        return False
+
+    def _update_progress(self, fraction: float, text: str) -> bool:
+        if self._closed:
+            return False
+        self._progress_bar.set_fraction(max(0.0, min(1.0, fraction)))
+        self._status_lbl.set_label(text)
+        return False
+
+    def _finish_batch(self, total_scanned: int) -> bool:
+        if self._closed:
+            return False
+        self._stop_btn.set_visible(False)
+        self._progress_bar.set_fraction(1.0)
+        found = len(self._items)
+        if found == 0:
+            self._progress_box.set_visible(False)
+            if total_scanned == 0:
+                self._empty_page.set_title("Tudo já está completo!")
+                self._empty_page.set_description(
+                    "Nenhum item da sua biblioteca estava sem esses dados."
+                )
+            else:
+                self._empty_page.set_title("Nenhuma correspondência encontrada")
+                self._empty_page.set_description(
+                    f"{total_scanned} itens verificados com as fontes ativas, sem novas sugestões."
+                )
+            self._stack.set_visible_child_name("empty")
+        else:
+            word = "sugestão encontrada" if found == 1 else "sugestões encontradas"
+            self._status_lbl.set_label(f"Concluído — {found} {word}. Revise e clique em Aplicar.")
+        self._sync_apply_btn()
+        return False
+
+    def _start_batch_worker(self) -> bool:
+        if self._closed:
+            return False
+        mode = self._mode
+        use_deezer = self._prefs.service_deezer
+        use_itunes = self._prefs.service_itunes
+        use_mb = self._prefs.service_musicbrainz
+        use_wiki = self._prefs.service_wikipedia
+        use_bl = self._prefs.service_betterlyrics
+        use_unison = self._prefs.service_unison
+        use_lrcmux = self._prefs.service_lrcmux
+        use_lrclib = self._prefs.service_lrclib
+        want_word_upgrade = use_bl or use_unison or use_lrcmux
+
+        # Snapshot library targets on the GTK main thread to avoid cross-thread races
+        artist_targets: list[tuple[str, bool, bool]] = []
+        album_targets: list[tuple[Album, bool, bool, bool]] = []
+        track_targets: list[Track] = []
+
+        if mode == "artists":
+            placeholder_names = {"vários artistas", "varios artistas", "artista desconhecido", "unknown artist"}
+            seen: set[str] = set()
+            candidate_artists: list[str] = []
+            for alb in self._library.albums:
+                art = alb.artist.strip()
+                if art and art.casefold() not in placeholder_names and art.casefold() not in seen:
+                    seen.add(art.casefold())
+                    candidate_artists.append(art)
+                for trk in alb.tracks:
+                    tart = trk.artist.strip()
+                    if tart and tart.casefold() not in placeholder_names and tart.casefold() not in seen:
+                        seen.add(tart.casefold())
+                        candidate_artists.append(tart)
+            for art in candidate_artists:
+                prof = self._library.get_artist_profile(art)
+                need_photo = use_deezer and not prof["photo_path"]
+                need_bio = use_wiki and not prof["description"]
+                if need_photo or need_bio:
+                    artist_targets.append((art, need_photo, need_bio))
+        elif mode == "albums":
+            for alb in self._library.albums:
+                need_cov = not alb.cover_path
+                need_year = alb.year <= 0
+                need_genre = not alb.genre.strip()
+                if need_cov or need_year or need_genre:
+                    album_targets.append((alb, need_cov, need_year, need_genre))
+        elif mode == "lyrics":
+            track_targets = [
+                t
+                for t in self._library.tracks
+                if (not t.synced_lyrics and not t.plain_lyrics.strip())
+                or (want_word_upgrade and not t.has_word_synced_lyrics)
+            ]
+
+        def _worker() -> None:
+            if mode == "artists":
+                total = len(artist_targets)
+                for idx, (art, need_photo, need_bio) in enumerate(artist_targets, start=1):
+                    if self._cancel_event.is_set():
+                        break
+                    GLib.idle_add(
+                        self._update_progress,
+                        (idx - 1) / max(1, total),
+                        f"Buscando artista {idx} de {total}: {art}…",
+                    )
+                    hits = search_artist_info(
+                        art,
+                        use_deezer=need_photo,
+                        use_wikipedia=need_bio,
+                    )
+                    if not hits or hits[0].score < 0.65:
+                        continue
+                    best = hits[0]
+                    photo_local = (
+                        download_online_image(best.photo_url)
+                        if (need_photo and best.photo_url)
+                        else ""
+                    )
+                    bio_val = best.bio if need_bio else ""
+                    if not photo_local and not bio_val:
+                        continue
+                    parts: list[str] = []
+                    if photo_local:
+                        parts.append("Foto oficial HD")
+                    if bio_val:
+                        parts.append(f"Biografia: {bio_val[:80].strip()}…")
+                    GLib.idle_add(
+                        self._append_preview_item,
+                        _BatchPreviewItem(
+                            key=art,
+                            title=art,
+                            summary=" • ".join(parts),
+                            source=best.source,
+                            image_path=photo_local,
+                            payload=(art, photo_local, bio_val),
+                        ),
+                    )
+                GLib.idle_add(self._finish_batch, total)
+
+            elif mode == "albums":
+                total = len(album_targets)
+                for idx, (alb, need_cov, need_year, need_genre) in enumerate(album_targets, start=1):
+                    if self._cancel_event.is_set():
+                        break
+                    GLib.idle_add(
+                        self._update_progress,
+                        (idx - 1) / max(1, total),
+                        f"Buscando álbum {idx} de {total}: {alb.title}…",
+                    )
+                    hits = search_album_metadata(
+                        alb.title,
+                        alb.artist,
+                        use_itunes=use_itunes,
+                        use_deezer=use_deezer,
+                        use_musicbrainz=use_mb,
+                    )
+                    if not hits or hits[0].score < 0.58:
+                        continue
+                    best = hits[0]
+                    cov_local = (
+                        download_online_image(best.cover_url)
+                        if (need_cov and best.cover_url)
+                        else ""
+                    )
+                    changes: dict[str, object] = {}
+                    parts = []
+                    if cov_local:
+                        changes["cover_path"] = cov_local
+                        parts.append("Capa HD")
+                    if need_year and best.year > 0:
+                        changes["year"] = best.year
+                        parts.append(f"Ano: {best.year}")
+                    if need_genre and best.genre:
+                        changes["genre"] = best.genre
+                        parts.append(f"Gênero: {best.genre}")
+                    if best.content_rating and alb.content_rating is None:
+                        changes["content_rating"] = best.content_rating
+                        parts.append(
+                            "Explícito (E)" if best.content_rating == "explicit" else "Limpo (C)"
+                        )
+                    if not changes:
+                        continue
+                    GLib.idle_add(
+                        self._append_preview_item,
+                        _BatchPreviewItem(
+                            key=alb.album_id,
+                            title=f"{alb.title} — {alb.artist}",
+                            summary=" • ".join(parts),
+                            source=best.source,
+                            image_path=cov_local or alb.cover_path,
+                            payload=(alb, changes),
+                        ),
+                    )
+                GLib.idle_add(self._finish_batch, total)
+
+            elif mode == "lyrics":
+                total = len(track_targets)
+                for idx, trk in enumerate(track_targets, start=1):
+                    if self._cancel_event.is_set():
+                        break
+                    GLib.idle_add(
+                        self._update_progress,
+                        (idx - 1) / max(1, total),
+                        f"Buscando letra {idx} de {total}: {trk.title}…",
+                    )
+                    had_line_sync = bool(trk.synced_lyrics)
+                    synced, plain, source_name, is_word, _status = fetch_lyrics_online_detailed(
+                        trk,
+                        use_betterlyrics=use_bl,
+                        use_unison=use_unison,
+                        use_lrcmux=use_lrcmux,
+                        use_lrclib=use_lrclib and not had_line_sync,
+                    )
+                    # Never downgrade a track that already has line-synced lyrics
+                    if had_line_sync and not is_word:
+                        continue
+                    raw_text = synced or plain
+                    if not raw_text:
+                        continue
+                    if is_word:
+                        kind_label = "Palavra por palavra"
+                    elif synced:
+                        kind_label = "Letra sincronizada"
+                    else:
+                        kind_label = "Letra em texto"
+                    parsed_s, _parsed_w, parsed_p = parse_lrc_rich(raw_text)
+                    first_line = (
+                        parsed_s[0][1]
+                        if parsed_s
+                        else next((ln.strip() for ln in parsed_p.splitlines() if ln.strip()), "")
+                    )
+                    GLib.idle_add(
+                        self._append_preview_item,
+                        _BatchPreviewItem(
+                            key=trk.track_id,
+                            title=f"{trk.title} — {trk.artist}",
+                            summary=f"{kind_label} • {first_line[:70]}",
+                            source=source_name or "Online",
+                            image_path="",
+                            payload=(trk, raw_text),
+                        ),
+                    )
+                GLib.idle_add(self._finish_batch, total)
+
+        threading.Thread(
+            target=_worker,
+            name=f"rondino-batch-{mode}",
+            daemon=True,
+        ).start()
+        return False
+
+    def _on_apply_selected(self, _btn: Gtk.Button) -> None:
+        self._cancel_event.set()
+        chosen = [it for it in self._items if it.check is not None and it.check.get_active()]
+        if not chosen:
+            self.close()
+            return
+
+        write_tags = bool(self._prefs.write_tags_to_files)
+        applied = 0
+
+        if self._mode == "artists":
+            for it in chosen:
+                art, photo_local, bio_val = it.payload  # type: ignore[misc]
+                prof = self._library.get_artist_profile(art)
+                self._library.update_artist_profile(
+                    old_name=art,
+                    new_name=art,
+                    photo_path=photo_local or prof["photo_path"],
+                    description=bio_val or prof["description"],
+                )
+                applied += 1
+            msg = (
+                "1 artista atualizado" if applied == 1 else f"{applied} artistas atualizados"
+            )
+
+        elif self._mode == "albums":
+            for it in chosen:
+                alb, changes = it.payload  # type: ignore[misc]
+                if alb.tracks:
+                    self._library.update_tracks_metadata_batch(
+                        list(alb.tracks),
+                        write_to_file=write_tags,
+                        **changes,
+                    )
+                    applied += 1
+            msg = (
+                "1 álbum atualizado" if applied == 1 else f"{applied} álbuns atualizados"
+            )
+
+        else:
+            lyrics_updates: list[
+                tuple[
+                    Track,
+                    list[tuple[float, str]],
+                    list[list[tuple[float, float, str]]],
+                    str,
+                ]
+            ] = []
+            for it in chosen:
+                trk, raw_text = it.payload  # type: ignore[misc]
+                synced, word_synced, plain = parse_lrc_rich(raw_text)
+                lyrics_updates.append((trk, synced, word_synced, plain))
+            applied = self._library.update_tracks_lyrics_batch(
+                lyrics_updates,
+                write_to_file=write_tags,
+            )
+            msg = (
+                "1 letra salva" if applied == 1 else f"{applied} letras salvas"
+            )
+
+        self.close()
+        if self._on_toast is not None and applied > 0:
+            self._on_toast(msg)

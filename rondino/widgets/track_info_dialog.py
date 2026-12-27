@@ -18,26 +18,25 @@ from rondino.artwork import get_playlist_cover_texture, load_square_image_textur
 from rondino.library import LibraryManager
 from rondino.lrclib import fetch_lyrics_online
 from rondino.models import Track, format_duration
-from rondino.scanner import cache_cover_file, parse_lrc_text
+from rondino.online_metadata import TrackMetadataCandidate
+from rondino.scanner import cache_cover_file, format_lrc_rich, parse_lrc_rich
 from rondino.smart_playlists import parse_duration_value
 from rondino.widgets.context_menu import popup_context_menu
+from rondino.widgets.online_metadata_dialog import OnlineCandidatePickerDialog
 
 
 def format_lyrics_for_editor(track: Track) -> str:
-    """Serialize synced lyrics to LRC format or return plain lyrics."""
+    """Serialize synced / word-synced lyrics to (Enhanced) LRC format or return plain lyrics."""
     if track.synced_lyrics:
-        lines: list[str] = []
-        for ts, text in track.synced_lyrics:
-            mins = int(ts // 60)
-            secs = ts - mins * 60
-            lines.append(f"[{mins:02d}:{secs:05.2f}] {text}")
-        return "\n".join(lines)
+        return format_lrc_rich(track.synced_lyrics, track.word_synced_lyrics)
     return track.plain_lyrics.strip()
 
 
-def parse_lyrics_from_editor(raw_text: str) -> tuple[list[tuple[float, str]], str]:
-    """Parse editor text into (synced_lyrics, plain_lyrics) using the shared LRC parser."""
-    return parse_lrc_text(raw_text)
+def parse_lyrics_from_editor(
+    raw_text: str,
+) -> tuple[list[tuple[float, str]], list[list[tuple[float, float, str]]], str]:
+    """Parse editor text into (synced_lyrics, word_synced_lyrics, plain_lyrics)."""
+    return parse_lrc_rich(raw_text)
 
 
 def _format_play_count(count: int) -> str:
@@ -65,6 +64,7 @@ class TrackInfoDialog(Adw.Dialog):
             content_height=660,
         )
         self._parent = parent
+        self._prefs = getattr(parent, "_prefs", None)
         self._track = track
         self._library = library
         self._on_saved = on_saved
@@ -72,6 +72,8 @@ class TrackInfoDialog(Adw.Dialog):
         self._rating_value: int = max(0, min(5, int(track.rating)))
         self._star_buttons: list[Gtk.Button] = []
         self._reset_saved_pos: bool = False
+        self._closed: bool = False
+        self.connect("closed", lambda *_a: setattr(self, "_closed", True))
 
         self._cover_path: str = track.cover_path
         self._history_paths: list[str] = list(library.get_cover_history(track))
@@ -161,9 +163,10 @@ class TrackInfoDialog(Adw.Dialog):
         cover_frame.append(self._preview_img)
         cover_section.append(cover_frame)
 
-        btn_row = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=8,
+        btn_row = Adw.WrapBox(
+            child_spacing=8,
+            line_spacing=6,
+            align=0.5,
             halign=Gtk.Align.CENTER,
         )
         pick_btn = Gtk.Button()
@@ -178,6 +181,18 @@ class TrackInfoDialog(Adw.Dialog):
         self._remove_cover_btn.add_css_class("pill")
         self._remove_cover_btn.connect("clicked", self._on_remove_cover)
         btn_row.append(self._remove_cover_btn)
+
+        has_meta_svc = bool(getattr(self._prefs, "has_any_metadata_service", True))
+        self._search_online_btn = Gtk.Button(
+            tooltip_text="Buscar capa e metadados nas fontes online ativas",
+            visible=has_meta_svc,
+        )
+        self._search_online_btn.add_css_class("pill")
+        self._search_online_btn.set_child(
+            Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar online")
+        )
+        self._search_online_btn.connect("clicked", self._on_search_metadata_online)
+        btn_row.append(self._search_online_btn)
         cover_section.append(btn_row)
 
         # Cover history container (populated dynamically; right-click to delete)
@@ -356,8 +371,8 @@ class TrackInfoDialog(Adw.Dialog):
 
         hint = Gtk.Label(
             label=(
-                "Cole texto simples ou letra sincronizada no formato LRC "
-                "(ex.: [00:12.50] Primeiro verso)."
+                "Cole texto simples, LRC sincronizado ([00:12.50] verso), LRC palavra por palavra "
+                "(<00:12.50>palavra) ou TTML."
             ),
             xalign=0.0,
             wrap=True,
@@ -397,9 +412,11 @@ class TrackInfoDialog(Adw.Dialog):
             hexpand=True,
         )
 
+        has_lyrics_svc = bool(getattr(self._prefs, "has_any_lyrics_service", True))
         self._fetch_lyrics_btn = Gtk.Button(
-            tooltip_text="Buscar letra sincronizada sob demanda via LRCLIB",
+            tooltip_text="Buscar letra sincronizada ou palavra por palavra nas fontes online ativas",
             valign=Gtk.Align.CENTER,
+            visible=has_lyrics_svc,
         )
         self._fetch_lyrics_btn.set_child(
             Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar letra online")
@@ -425,10 +442,66 @@ class TrackInfoDialog(Adw.Dialog):
 
         return box
 
+    def _on_search_metadata_online(self, _btn: Gtk.Button) -> None:
+        if self._prefs is None:
+            return
+        dlg = OnlineCandidatePickerDialog(
+            parent=self._parent,
+            prefs=self._prefs,
+            mode="track",
+            initial_title=self._title_row.get_text().strip() or self._track.title,
+            initial_artist=self._artist_row.get_text().strip() or self._track.artist,
+            initial_album=self._album_row.get_text().strip() or self._track.album,
+            on_apply=self._on_online_metadata_applied,
+        )
+        dlg.present(self)
+
+    def _on_online_metadata_applied(
+        self, cand: TrackMetadataCandidate, local_cover: str, fields: set[str]
+    ) -> None:
+        if "cover" in fields and local_cover:
+            cached = cache_cover_file(local_cover)
+            self._cover_path = cached or local_cover
+            if self._cover_path and self._cover_path not in self._history_paths:
+                self._history_paths.insert(0, self._cover_path)
+            self._rebuild_history_strip()
+            self._refresh_cover_preview()
+        if "names" in fields:
+            if cand.title:
+                self._title_row.set_text(cand.title)
+            if cand.artist:
+                self._artist_row.set_text(cand.artist)
+            if cand.album_artist:
+                self._album_artist_row.set_text(cand.album_artist)
+            if cand.album:
+                self._album_row.set_text(cand.album)
+            if cand.composer:
+                self._composer_row.set_text(cand.composer)
+        if "genre_year" in fields:
+            if cand.genre:
+                self._genre_row.set_text(cand.genre)
+            if cand.year > 0:
+                self._year_row.set_value(float(cand.year))
+        if "track_num" in fields:
+            if cand.track_number > 0:
+                self._track_num_row.set_value(float(cand.track_number))
+            if cand.disc_number > 0:
+                self._disc_num_row.set_value(float(cand.disc_number))
+        if "rating" in fields and cand.content_rating in ("explicit", "clean"):
+            self._content_rating_row.set_selected(
+                1 if cand.content_rating == "explicit" else 2
+            )
+        self._update_save_sensitivity()
+
     def _on_fetch_lyrics_online(self, _btn: Gtk.Button) -> None:
         self._fetch_lyrics_btn.set_sensitive(False)
-        self._lyrics_status_lbl.set_label("Buscando no LRCLIB…")
+        self._lyrics_status_lbl.set_label("Buscando letra nas fontes online…")
         self._lyrics_status_lbl.set_visible(True)
+
+        use_bl = bool(getattr(self._prefs, "service_betterlyrics", True))
+        use_unison = bool(getattr(self._prefs, "service_unison", True))
+        use_lrcmux = bool(getattr(self._prefs, "service_lrcmux", True))
+        use_lrclib = bool(getattr(self._prefs, "service_lrclib", True))
 
         query_track = Track(
             track_id=self._track.track_id,
@@ -440,7 +513,13 @@ class TrackInfoDialog(Adw.Dialog):
         )
 
         def _worker() -> None:
-            synced, plain, status = fetch_lyrics_online(query_track)
+            synced, plain, status = fetch_lyrics_online(
+                query_track,
+                use_betterlyrics=use_bl,
+                use_unison=use_unison,
+                use_lrcmux=use_lrcmux,
+                use_lrclib=use_lrclib,
+            )
             GLib.idle_add(self._on_lyrics_fetched, synced, plain, status)
 
         threading.Thread(
@@ -450,6 +529,8 @@ class TrackInfoDialog(Adw.Dialog):
         ).start()
 
     def _on_lyrics_fetched(self, synced: str, plain: str, status: str) -> bool:
+        if self._closed:
+            return False
         self._fetch_lyrics_btn.set_sensitive(True)
         self._lyrics_status_lbl.set_label(status)
         self._lyrics_status_lbl.set_visible(True)
@@ -724,7 +805,7 @@ class TrackInfoDialog(Adw.Dialog):
 
         start_it, end_it = self._lyrics_buffer.get_bounds()
         raw_lyrics = self._lyrics_buffer.get_text(start_it, end_it, False)
-        synced, plain = parse_lyrics_from_editor(raw_lyrics)
+        synced, word_synced, plain = parse_lyrics_from_editor(raw_lyrics)
 
         start_time = 0.0
         if self._start_enable_row.get_active():
@@ -767,6 +848,7 @@ class TrackInfoDialog(Adw.Dialog):
             reset_saved_position=self._reset_saved_pos,
             cover_path=self._cover_path,
             synced_lyrics=synced,
+            word_synced_lyrics=word_synced,
             plain_lyrics=plain,
             apply_cover_to_album=self._apply_album_cover_row.get_active(),
             write_to_file=write_to_file,

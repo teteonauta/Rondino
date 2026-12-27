@@ -26,13 +26,16 @@ from rondino.widgets.harmonic_grid import (
     HarmonicGrid,
 )
 from rondino.widgets.songs_view import SongsTable
-from rondino.widgets.track_menu import TrackContextMenuController
+from rondino.widgets.track_menu import (
+    TrackContextMenuController,
+    confirm_remove_tracks_dialog,
+)
 
 
 class _AlbumCard(Gtk.Box):
     """Fixed-size 1:1 album tile with crisp HiDPI cover and left-aligned metadata."""
 
-    def __init__(self, album: Album, cover_size: int, on_play, on_open, on_right_click) -> None:
+    def __init__(self, album: Album, cover_size: int, on_play, on_click, on_right_click) -> None:
         super().__init__(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=2,
@@ -44,6 +47,7 @@ class _AlbumCard(Gtk.Box):
         self.album = album
         self._cover_size = cover_size
         self._cover_token: int = 0
+        self._selected: bool = False
         self.add_css_class("album-card")
 
         overlay = Gtk.Overlay(
@@ -78,8 +82,12 @@ class _AlbumCard(Gtk.Box):
         overlay.add_overlay(play_btn)
 
         gesture = Gtk.GestureClick.new()
-        gesture.connect("released", lambda _g, _n, _x, _y: on_open(album))
-        self._cover_frame.add_controller(gesture)
+        gesture.set_button(Gdk.BUTTON_PRIMARY)
+        gesture.connect(
+            "released",
+            lambda g, _n, _x, _y: on_click(album, g.get_current_event_state()),
+        )
+        self.add_controller(gesture)
 
         right_click = Gtk.GestureClick.new()
         right_click.set_button(Gdk.BUTTON_SECONDARY)
@@ -150,6 +158,16 @@ class _AlbumCard(Gtk.Box):
         )
         self._cover_img.set_from_paintable(initial)
 
+    def set_selected(self, selected: bool) -> None:
+        flag = bool(selected)
+        if flag == self._selected:
+            return
+        self._selected = flag
+        if flag:
+            self.add_css_class("selected")
+        else:
+            self.remove_css_class("selected")
+
     def set_subtitle_for_sort(self, sort_mode: str) -> None:
         if sort_mode == "genre" and self.album.genre:
             self._artist_lbl.set_label(f"{self.album.genre} • {self.album.artist}")
@@ -199,6 +217,15 @@ class AlbumsView(Adw.Bin):
         self._query = ""
         self._selected_album: Album | None = None
         self._context_album: Album | None = None
+        self._context_albums: list[Album] = []
+        self._selected_album_ids: set[str] = set()
+        self._selection_anchor_id: str | None = None
+        self._drag_active: bool = False
+        self._just_dragged: bool = False
+        self._drag_start_x: float = 0.0
+        self._drag_start_y: float = 0.0
+        self._drag_initial_sel: set[str] = set()
+        self._rubberband_rect: tuple[float, float, float, float] | None = None
         self._disc_track_rows: list[tuple[Track, Gtk.Image, Gtk.Label]] = []
         self._cards: list[_AlbumCard] = []
         self._grid_dirty: bool = True
@@ -214,6 +241,9 @@ class AlbumsView(Adw.Bin):
             show_album_nav=False,
             on_toast=lambda msg: self.emit("toast-requested", msg),
             on_create_playlist_with_track=lambda t: self.emit("create-playlist-with-track", t),
+            on_create_playlist_with_tracks=lambda trks: self.emit(
+                "create-playlist-with-tracks", trks
+            ),
             on_navigate_artist=lambda a: self.emit("navigate-artist", a),
         )
 
@@ -222,16 +252,26 @@ class AlbumsView(Adw.Bin):
             ("play", self._ctx_play),
             ("play-next", self._ctx_play_next),
             ("play-later", self._ctx_play_later),
+            ("toggle-favorites", self._ctx_toggle_favorites),
+            ("new-playlist", self._ctx_new_playlist),
             ("open", self._ctx_open),
             ("go-artist", self._ctx_go_artist),
+            ("edit-batch", self._ctx_edit_batch),
+            ("remove-library", self._ctx_remove_from_library),
         ):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self._album_actions.add_action(act)
 
+        alb_to_pl = Gio.SimpleAction.new("to-playlist", GLib.VariantType.new("s"))
+        alb_to_pl.connect("activate", self._ctx_to_playlist)
+        self._album_actions.add_action(alb_to_pl)
+
         self._stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
-            transition_duration=180,
+            transition_duration=240,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -249,6 +289,10 @@ class AlbumsView(Adw.Bin):
         self._player.connect("track-changed", self._on_player_track_changed)
 
     def _on_mapped(self, _widget: Gtk.Widget) -> None:
+        if self._grid_dirty:
+            self._populate_cards()
+
+    def prewarm(self) -> None:
         if self._grid_dirty:
             self._populate_cards()
 
@@ -307,6 +351,34 @@ class AlbumsView(Adw.Bin):
             cover_size=cover_size,
             row_spacing=GRID_ROW_SPACING[self._zoom_level],
         )
+        self._grid.set_focusable(True)
+
+        # Rubberband drag-selection overlay on the album grid (GNOME Files style)
+        self._rubberband_area = Gtk.DrawingArea(
+            can_target=False,
+            hexpand=True,
+            vexpand=True,
+        )
+        self._rubberband_area.set_draw_func(self._draw_rubberband)
+
+        self._grid_overlay = Gtk.Overlay(child=self._grid)
+        self._grid_overlay.add_overlay(self._rubberband_area)
+
+        drag = Gtk.GestureDrag.new()
+        drag.set_button(Gdk.BUTTON_PRIMARY)
+        drag.connect("drag-begin", self._on_grid_drag_begin)
+        drag.connect("drag-update", self._on_grid_drag_update)
+        drag.connect("drag-end", self._on_grid_drag_end)
+        self._grid.add_controller(drag)
+
+        bg_click = Gtk.GestureClick.new()
+        bg_click.set_button(Gdk.BUTTON_PRIMARY)
+        bg_click.connect("pressed", self._on_grid_bg_pressed)
+        self._grid.add_controller(bg_click)
+
+        key_ctrl = Gtk.EventControllerKey.new()
+        key_ctrl.connect("key-pressed", self._on_grid_key_pressed)
+        root.add_controller(key_ctrl)
 
         self._scrolled = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER,
@@ -314,7 +386,7 @@ class AlbumsView(Adw.Bin):
             vexpand=True,
             hexpand=True,
         )
-        self._scrolled.set_child(self._grid)
+        self._scrolled.set_child(self._grid_overlay)
         vp = self._scrolled.get_child()
         if isinstance(vp, Gtk.Viewport):
             vp.set_scroll_to_focus(False)
@@ -370,11 +442,12 @@ class AlbumsView(Adw.Bin):
                 album=album,
                 cover_size=cover_size,
                 on_play=self._on_play_album,
-                on_open=self._open_album_detail,
+                on_click=self._on_card_clicked,
                 on_right_click=self._on_album_right_click,
             )
             if self._allow_sort:
                 card.set_subtitle_for_sort(self._sort_mode)
+            card.set_selected(album.album_id in self._selected_album_ids)
             card.set_visible(self._matches_album(album))
             self._cards.append(card)
             self._grid.append(card)
@@ -384,6 +457,16 @@ class AlbumsView(Adw.Bin):
         return False
 
     def _update_header_meta(self) -> None:
+        sel_albums = self.get_selected_albums()
+        if sel_albums:
+            n_alb = len(sel_albums)
+            n_trk = sum(len(a.tracks) for a in sel_albums)
+            alb_w = "álbum selecionado" if n_alb == 1 else "álbuns selecionados"
+            trk_w = "música" if n_trk == 1 else "músicas"
+            self._meta_lbl.set_label(
+                f"{n_alb} {alb_w} ({n_trk} {trk_w}) • Delete para remover • Esc para limpar"
+            )
+            return
         if self._custom_subtitle:
             self._meta_lbl.set_label(self._custom_subtitle)
         else:
@@ -402,7 +485,7 @@ class AlbumsView(Adw.Bin):
                     f"Adicione arquivos de áudio em {self._library.music_dir} "
                     "ou gerencie suas pastas em Configurações."
                 )
-            self._empty_status.set_description(desc)
+            self._empty_status.set_description(GLib.markup_escape_text(desc))
             self._grid_stack.set_visible_child_name("empty")
             return
         any_match = any(self._matches_album(a) for a in self._albums)
@@ -417,6 +500,10 @@ class AlbumsView(Adw.Bin):
     def set_albums(self, albums: list[Album]) -> None:
         self._albums = list(albums)
         self._albums_by_id = {a.album_id: a for a in self._albums}
+        # Prune selection to albums that still exist
+        self._selected_album_ids &= set(self._albums_by_id.keys())
+        if self._selection_anchor_id not in self._albums_by_id:
+            self._selection_anchor_id = None
         if self.get_mapped():
             self._populate_cards()
         else:
@@ -590,6 +677,17 @@ class AlbumsView(Adw.Bin):
         edit_alb_btn.connect("clicked", self._on_edit_selected_album)
         actions_row.append(edit_alb_btn)
 
+        remove_alb_btn = Gtk.Button(
+            icon_name="user-trash-symbolic",
+            tooltip_text="Remover álbum da biblioteca",
+            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.CENTER,
+        )
+        remove_alb_btn.add_css_class("circular")
+        remove_alb_btn.add_css_class("banner-circle-btn")
+        remove_alb_btn.connect("clicked", self._on_remove_selected_album)
+        actions_row.append(remove_alb_btn)
+
         meta_col.set_start_widget(text_top)
         meta_col.set_end_widget(actions_row)
         banner.append(meta_col)
@@ -624,7 +722,9 @@ class AlbumsView(Adw.Bin):
         if isinstance(discs_vp, Gtk.Viewport):
             discs_vp.set_scroll_to_focus(False)
 
-        self._detail_tracks_stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._detail_tracks_stack = Gtk.Stack(
+            hhomogeneous=False, vhomogeneous=False, vexpand=True, hexpand=True
+        )
         self._detail_tracks_stack.add_named(self._detail_table, "single-disc")
         self._detail_tracks_stack.add_named(self._discs_scroll, "multi-disc")
         self._detail_tracks_stack.set_visible_child_name("single-disc")
@@ -668,19 +768,304 @@ class AlbumsView(Adw.Bin):
         self._open_album_detail(album)
         return True
 
+    # ------------------------------------------------------------------
+    # Multi-Selection (Ctrl, Shift, Rubberband drag, Ctrl+A, Delete, Esc)
+    # ------------------------------------------------------------------
+
+    def get_selected_albums(self) -> list[Album]:
+        if not self._selected_album_ids:
+            return []
+        ordered_cards = [c.album for c in self._cards if c.album.album_id in self._selected_album_ids]
+        seen = {a.album_id for a in ordered_cards}
+        for alb in self._albums:
+            if alb.album_id in self._selected_album_ids and alb.album_id not in seen:
+                ordered_cards.append(alb)
+        return ordered_cards
+
+    def has_selection(self) -> bool:
+        return bool(self._selected_album_ids)
+
+    def clear_selection(self) -> None:
+        if not self._selected_album_ids:
+            return
+        self._selected_album_ids.clear()
+        self._selection_anchor_id = None
+        self._sync_card_selection_styles()
+        self._update_header_meta()
+
+    def select_all_visible(self) -> None:
+        visible_ids = {
+            c.album.album_id for c in self._cards if c.get_visible()
+        }
+        if not visible_ids and self._pending_albums:
+            visible_ids = {a.album_id for a in self._albums if self._matches_album(a)}
+        self._selected_album_ids = visible_ids
+        self._sync_card_selection_styles()
+        self._update_header_meta()
+
+    def _sync_card_selection_styles(self) -> None:
+        sel = self._selected_album_ids
+        for card in self._cards:
+            card.set_selected(card.album.album_id in sel)
+
+    def _on_card_clicked(self, album: Album, state: Gdk.ModifierType) -> None:
+        if self._just_dragged:
+            return
+        self._grid.grab_focus()
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+
+        if ctrl:
+            if album.album_id in self._selected_album_ids:
+                self._selected_album_ids.discard(album.album_id)
+            else:
+                self._selected_album_ids.add(album.album_id)
+            self._selection_anchor_id = album.album_id
+            self._sync_card_selection_styles()
+            self._update_header_meta()
+            return
+
+        if shift:
+            visible_cards = [c for c in self._cards if c.get_visible()]
+            ids = [c.album.album_id for c in visible_cards]
+            if album.album_id in ids:
+                target_idx = ids.index(album.album_id)
+                anchor_idx = (
+                    ids.index(self._selection_anchor_id)
+                    if self._selection_anchor_id in ids
+                    else 0
+                )
+                lo, hi = min(anchor_idx, target_idx), max(anchor_idx, target_idx)
+                self._selected_album_ids = set(ids[lo : hi + 1])
+                if self._selection_anchor_id is None:
+                    self._selection_anchor_id = ids[anchor_idx]
+                self._sync_card_selection_styles()
+                self._update_header_meta()
+            return
+
+        # Plain click: clear any multi-selection and open the album immediately
+        if self._selected_album_ids:
+            self.clear_selection()
+        self._open_album_detail(album)
+
+    def _on_grid_bg_pressed(
+        self, gesture: Gtk.GestureClick, _n_press: int, x: float, y: float
+    ) -> None:
+        self._grid.grab_focus()
+        state = gesture.get_current_event_state()
+        if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK):
+            return
+        # Only clear when clicking empty background outside any card
+        picked = self._grid.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if picked is self._grid:
+            self.clear_selection()
+
+    def _on_grid_drag_begin(self, gesture: Gtk.GestureDrag, start_x: float, start_y: float) -> None:
+        self._drag_start_x = start_x
+        self._drag_start_y = start_y
+        self._drag_active = False
+        self._rubberband_rect = None
+        state = gesture.get_current_event_state()
+        additive = bool(state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK))
+        self._drag_initial_sel = set(self._selected_album_ids) if additive else set()
+
+    def _on_grid_drag_update(
+        self, _gesture: Gtk.GestureDrag, offset_x: float, offset_y: float
+    ) -> None:
+        if not self._drag_active:
+            if abs(offset_x) < 8.0 and abs(offset_y) < 8.0:
+                return
+            self._drag_active = True
+            self._grid.grab_focus()
+
+        x0 = min(self._drag_start_x, self._drag_start_x + offset_x)
+        y0 = min(self._drag_start_y, self._drag_start_y + offset_y)
+        x1 = max(self._drag_start_x, self._drag_start_x + offset_x)
+        y1 = max(self._drag_start_y, self._drag_start_y + offset_y)
+        self._rubberband_rect = (x0, y0, x1 - x0, y1 - y0)
+
+        new_sel = set(self._drag_initial_sel)
+        for card in self._cards:
+            if not card.get_visible():
+                continue
+            ok, bounds = card.compute_bounds(self._grid)
+            if not ok:
+                continue
+            cx0 = bounds.origin.x
+            cy0 = bounds.origin.y
+            cx1 = cx0 + bounds.size.width
+            cy1 = cy0 + bounds.size.height
+            if cx0 < x1 and cx1 > x0 and cy0 < y1 and cy1 > y0:
+                new_sel.add(card.album.album_id)
+
+        if new_sel != self._selected_album_ids:
+            self._selected_album_ids = new_sel
+            self._sync_card_selection_styles()
+            self._update_header_meta()
+
+        self._rubberband_area.queue_draw()
+
+    def _on_grid_drag_end(
+        self, _gesture: Gtk.GestureDrag, _offset_x: float, _offset_y: float
+    ) -> None:
+        if self._drag_active:
+            self._drag_active = False
+            self._just_dragged = True
+            self._rubberband_rect = None
+            self._rubberband_area.queue_draw()
+
+            def _clear_flag() -> bool:
+                self._just_dragged = False
+                return False
+
+            GLib.idle_add(_clear_flag)
+
+    def _draw_rubberband(
+        self, _area: Gtk.DrawingArea, cr, _width: int, _height: int
+    ) -> None:
+        rect = self._rubberband_rect
+        if rect is None:
+            return
+        x, y, w, h = rect
+        if w < 2 or h < 2:
+            return
+        try:
+            rgba = Adw.StyleManager.get_default().get_accent_color_rgba()
+            r, g, b = float(rgba.red), float(rgba.green), float(rgba.blue)
+        except Exception:
+            r, g, b = 0.21, 0.52, 0.89
+
+        radius = min(6.0, w / 2.0, h / 2.0)
+        pi = 3.141592653589793
+        cr.new_sub_path()
+        cr.arc(x + w - radius, y + radius, radius, -pi / 2, 0)
+        cr.arc(x + w - radius, y + h - radius, radius, 0, pi / 2)
+        cr.arc(x + radius, y + h - radius, radius, pi / 2, pi)
+        cr.arc(x + radius, y + radius, radius, pi, 3 * pi / 2)
+        cr.close_path()
+
+        cr.set_source_rgba(r, g, b, 0.18)
+        cr.fill_preserve()
+        cr.set_source_rgba(r, g, b, 0.72)
+        cr.set_line_width(1.25)
+        cr.stroke()
+
+    def _on_grid_key_pressed(
+        self,
+        _ctrl: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        state: Gdk.ModifierType,
+    ) -> bool:
+        if self._stack.get_visible_child_name() != "grid":
+            return False
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl and keyval in (Gdk.KEY_a, Gdk.KEY_A):
+            self.select_all_visible()
+            return True
+        if keyval == Gdk.KEY_Escape and self._selected_album_ids:
+            self.clear_selection()
+            return True
+        if keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete) and self._selected_album_ids:
+            self._confirm_remove_albums(self.get_selected_albums())
+            return True
+        return False
+
+    def _confirm_remove_albums(self, albums: list[Album]) -> None:
+        if not albums:
+            return
+        parent = self.get_root()
+        if not isinstance(parent, Gtk.Window):
+            return
+        tracks: list[Track] = []
+        for alb in albums:
+            tracks.extend(alb.tracks)
+        if not tracks:
+            return
+
+        if len(albums) == 1:
+            subject = f'o álbum "{albums[0].title}" ({len(tracks)} {"música" if len(tracks) == 1 else "músicas"})'
+        else:
+            subject = f"{len(albums)} álbuns ({len(tracks)} músicas)"
+
+        confirm_remove_tracks_dialog(
+            parent=parent,
+            library=self._library,
+            player=self._player,
+            tracks=tracks,
+            subject_label=subject,
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+            on_removed=lambda _n: self.clear_selection(),
+        )
+
+    def _on_remove_selected_album(self, _btn: Gtk.Button) -> None:
+        if self._selected_album is not None:
+            self._confirm_remove_albums([self._selected_album])
+
     def _on_album_right_click(self, card: Gtk.Widget, album: Album, x: float, y: float) -> None:
-        self._context_album = album
+        if album.album_id in self._selected_album_ids and len(self._selected_album_ids) > 1:
+            targets = self.get_selected_albums()
+        else:
+            targets = [album]
+        self._context_albums = targets
+        self._context_album = targets[0]
+        multi = len(targets) > 1
+        n = len(targets)
+        all_tracks = [t for alb in targets for t in alb.tracks]
+
         menu = Gio.Menu()
         play_sec = Gio.Menu()
-        play_sec.append("Reproduzir Álbum", "album.play")
+        play_sec.append(
+            f"Reproduzir {n} álbuns" if multi else "Reproduzir Álbum",
+            "album.play",
+        )
         play_sec.append("Reproduzir a Seguir", "album.play-next")
         play_sec.append("Reproduzir por Último", "album.play-later")
         menu.append_section(None, play_sec)
 
+        if all_tracks:
+            lib_sec = Gio.Menu()
+            all_fav = all(t.is_favorite for t in all_tracks)
+            lib_sec.append(
+                "Remover dos Favoritos" if all_fav else "Adicionar aos Favoritos",
+                "album.toggle-favorites",
+            )
+            pl_sub = Gio.Menu()
+            new_sec = Gio.Menu()
+            new_sec.append("Nova Playlist…", "album.new-playlist")
+            pl_sub.append_section(None, new_sec)
+            user_pls = self._library.get_user_playlists()
+            if user_pls:
+                ex_sec = Gio.Menu()
+                for pl in user_pls:
+                    item = Gio.MenuItem.new(pl.name, None)
+                    item.set_action_and_target_value(
+                        "album.to-playlist", GLib.Variant.new_string(pl.playlist_id)
+                    )
+                    ex_sec.append_item(item)
+                pl_sub.append_section(None, ex_sec)
+            lib_sec.append_submenu("Adicionar à Playlist", pl_sub)
+            menu.append_section(None, lib_sec)
+
         nav_sec = Gio.Menu()
-        nav_sec.append("Abrir Álbum", "album.open")
-        nav_sec.append("Ir para o Artista", "album.go-artist")
+        if not multi:
+            nav_sec.append("Abrir Álbum", "album.open")
+            nav_sec.append("Ir para o Artista", "album.go-artist")
+        nav_sec.append(
+            f"Editar {n} álbuns em Lote…" if multi else "Editar Álbum em Lote…",
+            "album.edit-batch",
+        )
         menu.append_section(None, nav_sec)
+
+        if any(t.uri for t in all_tracks):
+            danger_sec = Gio.Menu()
+            danger_sec.append(
+                f"Remover {n} álbuns da Biblioteca…"
+                if multi
+                else "Remover Álbum da Biblioteca…",
+                "album.remove-library",
+            )
+            menu.append_section(None, danger_sec)
 
         popup_context_menu(
             anchor_widget=card,
@@ -690,19 +1075,73 @@ class AlbumsView(Adw.Bin):
             action_groups={"album": self._album_actions},
         )
 
+    def _ctx_tracks(self) -> list[Track]:
+        return [t for alb in self._context_albums for t in alb.tracks]
+
     def _ctx_play(self, *_a: object) -> None:
-        if self._context_album is not None:
-            self._on_play_album(self._context_album)
+        tracks = self._ctx_tracks()
+        if tracks:
+            self._player.set_shuffle(False)
+            self._player.set_queue(tracks, start_index=0, autoplay=True)
 
     def _ctx_play_next(self, *_a: object) -> None:
-        if self._context_album is not None and self._context_album.tracks:
-            self._player.play_next(self._context_album.tracks)
-            self.emit("toast-requested", f'"{self._context_album.title}" tocará a seguir')
+        tracks = self._ctx_tracks()
+        if not tracks:
+            return
+        self._player.play_next(tracks)
+        if len(self._context_albums) == 1:
+            self.emit("toast-requested", f'"{self._context_albums[0].title}" tocará a seguir')
+        else:
+            self.emit("toast-requested", f"{len(self._context_albums)} álbuns tocarão a seguir")
 
     def _ctx_play_later(self, *_a: object) -> None:
-        if self._context_album is not None and self._context_album.tracks:
-            self._player.play_later(self._context_album.tracks)
-            self.emit("toast-requested", f'"{self._context_album.title}" adicionado ao final da fila')
+        tracks = self._ctx_tracks()
+        if not tracks:
+            return
+        self._player.play_later(tracks)
+        if len(self._context_albums) == 1:
+            self.emit(
+                "toast-requested",
+                f'"{self._context_albums[0].title}" adicionado ao final da fila',
+            )
+        else:
+            self.emit(
+                "toast-requested",
+                f"{len(self._context_albums)} álbuns adicionados ao final da fila",
+            )
+
+    def _ctx_toggle_favorites(self, *_a: object) -> None:
+        tracks = self._ctx_tracks()
+        if not tracks:
+            return
+        target = not all(t.is_favorite for t in tracks)
+        changed = self._library.set_tracks_favorite(tracks, target)
+        if changed > 0:
+            self.emit(
+                "toast-requested",
+                f"{changed} músicas adicionadas aos Favoritos"
+                if target
+                else f"{changed} músicas removidas dos Favoritos",
+            )
+
+    def _ctx_new_playlist(self, *_a: object) -> None:
+        tracks = self._ctx_tracks()
+        if tracks:
+            self.emit("create-playlist-with-tracks", tracks)
+
+    def _ctx_to_playlist(self, _act: Gio.SimpleAction, param: GLib.Variant) -> None:
+        tracks = self._ctx_tracks()
+        if not tracks:
+            return
+        pl = self._library.get_playlist(param.get_string())
+        if pl is None:
+            return
+        added = self._library.add_tracks_to_playlist(tracks, pl)
+        if added > 0:
+            word = "música adicionada" if added == 1 else "músicas adicionadas"
+            self.emit("toast-requested", f'{added} {word} a "{pl.name}"')
+        else:
+            self.emit("toast-requested", f'Todas já estão em "{pl.name}"')
 
     def _ctx_open(self, *_a: object) -> None:
         if self._context_album is not None:
@@ -711,6 +1150,33 @@ class AlbumsView(Adw.Bin):
     def _ctx_go_artist(self, *_a: object) -> None:
         if self._context_album is not None:
             self.emit("navigate-artist", self._context_album.artist)
+
+    def _ctx_edit_batch(self, *_a: object) -> None:
+        tracks = self._ctx_tracks()
+        if not tracks:
+            return
+        from rondino.widgets.batch_edit_dialog import BatchTrackEditDialog
+
+        parent = self.get_root()
+        if not isinstance(parent, Gtk.Window):
+            return
+        hint = (
+            self._context_albums[0].title
+            if len(self._context_albums) == 1
+            else f"{len(self._context_albums)} álbuns selecionados"
+        )
+        dlg = BatchTrackEditDialog(
+            parent=parent,
+            library=self._library,
+            tracks=tracks,
+            title_hint=hint,
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+        )
+        dlg.present(parent)
+
+    def _ctx_remove_from_library(self, *_a: object) -> None:
+        if self._context_albums:
+            self._confirm_remove_albums(list(self._context_albums))
 
     @property
     def visible_page_name(self) -> str | None:

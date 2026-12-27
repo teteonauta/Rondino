@@ -26,7 +26,10 @@ from rondino.player import PlayerController
 from rondino.widgets.artist_dialog import ArtistEditorDialog
 from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
-from rondino.widgets.track_menu import TrackContextMenuController
+from rondino.widgets.track_menu import (
+    TrackContextMenuController,
+    confirm_remove_tracks_dialog,
+)
 
 _ALBUM_HEADER_COVERS: dict[str, int] = {
     "small": 60,
@@ -78,15 +81,28 @@ class ArtistsView(Adw.BreakpointBin):
         self._albums_render_token: int = 0
 
         # Context menu actions for artist rows (left sidebar list)
+        self._context_album: Album | None = None
         self._artist_row_actions = Gio.SimpleActionGroup()
         for name, cb in (
             ("play", self._on_artist_ctx_play),
             ("shuffle", self._on_artist_ctx_shuffle),
             ("edit", self._on_artist_ctx_edit),
+            ("remove-library", self._on_artist_ctx_remove_library),
         ):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self._artist_row_actions.add_action(act)
+
+        # Context menu actions for album headers inside artist detail
+        self._artist_album_actions = Gio.SimpleActionGroup()
+        for name, cb in (
+            ("open", self._on_artist_alb_ctx_open),
+            ("play", self._on_artist_alb_ctx_play),
+            ("remove-library", self._on_artist_alb_ctx_remove_library),
+        ):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", cb)
+            self._artist_album_actions.add_action(act)
 
         # Shared track context menu controller for track rows inside artist album sections
         self._track_menu = TrackContextMenuController(
@@ -785,6 +801,16 @@ class ArtistsView(Adw.BreakpointBin):
             alb_actions.append(alb_shuf_btn)
             alb_header.append(alb_actions)
 
+            alb_rclick = Gtk.GestureClick.new()
+            alb_rclick.set_button(Gdk.BUTTON_SECONDARY)
+            alb_rclick.connect(
+                "pressed",
+                lambda _g, _n, x, y, hdr=alb_header, a=album: self._on_artist_album_right_click(
+                    hdr, a, x, y
+                ),
+            )
+            alb_header.add_controller(alb_rclick)
+
             section.append(alb_header)
 
             # --- Album's own track list (separated by Disc when album has multiple discs) ---
@@ -929,6 +955,12 @@ class ArtistsView(Adw.BreakpointBin):
         edit_sec.append("Editar Artista…", "artist-row.edit")
         menu.append_section(None, edit_sec)
 
+        _albs, art_trks = self._artist_map.get(name, ([], []))
+        if any(t.uri for t in art_trks):
+            danger_sec = Gio.Menu()
+            danger_sec.append("Remover Artista da Biblioteca…", "artist-row.remove-library")
+            menu.append_section(None, danger_sec)
+
         popup_context_menu(
             anchor_widget=self._listbox,
             x=x,
@@ -951,6 +983,72 @@ class ArtistsView(Adw.BreakpointBin):
     def _on_artist_ctx_edit(self, *_a: object) -> None:
         if self._context_artist:
             self._open_edit_artist_dialog(self._context_artist)
+
+    def _on_artist_ctx_remove_library(self, *_a: object) -> None:
+        name = self._context_artist
+        if not name:
+            return
+        _albs, trks = self._artist_map.get(name, ([], []))
+        if not trks:
+            return
+        root = self.get_root()
+        if not isinstance(root, Gtk.Window):
+            return
+        n = len(trks)
+        confirm_remove_tracks_dialog(
+            parent=root,
+            library=self._library,
+            player=self._player,
+            tracks=list(trks),
+            subject_label=f'o artista "{name}" ({n} {"música" if n == 1 else "músicas"})',
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+        )
+
+    def _on_artist_album_right_click(
+        self, widget: Gtk.Widget, album: Album, x: float, y: float
+    ) -> None:
+        self._context_album = album
+        menu = Gio.Menu()
+        main_sec = Gio.Menu()
+        main_sec.append("Reproduzir Álbum", "artist-alb.play")
+        main_sec.append("Abrir Álbum", "artist-alb.open")
+        menu.append_section(None, main_sec)
+        if any(t.uri for t in album.tracks):
+            danger_sec = Gio.Menu()
+            danger_sec.append("Remover Álbum da Biblioteca…", "artist-alb.remove-library")
+            menu.append_section(None, danger_sec)
+        popup_context_menu(
+            anchor_widget=widget,
+            x=x,
+            y=y,
+            menu_model=menu,
+            action_groups={"artist-alb": self._artist_album_actions},
+        )
+
+    def _on_artist_alb_ctx_open(self, *_a: object) -> None:
+        if self._context_album is not None:
+            self.emit("navigate-album", self._context_album.album_id)
+
+    def _on_artist_alb_ctx_play(self, *_a: object) -> None:
+        if self._context_album is not None:
+            self._play_album(self._context_album)
+
+    def _on_artist_alb_ctx_remove_library(self, *_a: object) -> None:
+        alb = self._context_album
+        if alb is None or not alb.tracks:
+            return
+        root = self.get_root()
+        if not isinstance(root, Gtk.Window):
+            return
+        n = len(alb.tracks)
+        confirm_remove_tracks_dialog(
+            parent=root,
+            library=self._library,
+            player=self._player,
+            tracks=list(alb.tracks),
+            subject_label=f'o álbum "{alb.title}" ({n} {"música" if n == 1 else "músicas"})',
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+        )
 
     def _open_edit_artist_dialog(self, artist_name: str) -> None:
         root = self.get_root()

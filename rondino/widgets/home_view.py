@@ -1,12 +1,15 @@
-"""Home view ('Início'): Apple Music macOS–inspired shelves adapted to Rondino & Libadwaita."""
+"""Unified Home view ('Início'): greeting, KPIs, editorial picks, mixes, rankings & genres."""
 
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
+import hashlib
 import heapq
 import os
 import pwd
+import random
 
 import gi
 
@@ -19,26 +22,49 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from rondino.artwork import load_item_cover_async
+from rondino.artwork import (
+    get_placeholder_texture,
+    load_item_cover_async,
+    load_square_image_async,
+)
 from rondino.cover_generator import get_playlist_cover_manager
 from rondino.library import LibraryManager
-from rondino.models import Album, Playlist, Track, natural_sort_key
+from rondino.models import Album, Playlist, Track, format_duration
 from rondino.player import PlayerController
-from rondino.widgets.content_badge import ContentRatingBadge
 from rondino.widgets.context_menu import popup_context_menu
 from rondino.widgets.home_cards import (
-    _COMPACT_COL_WIDTH,
-    _COMPACT_COVER_SIZE,
-    _HERO_HEIGHT,
-    _HERO_WIDTH,
-    _SHELF_COVER_SIZE,
     _CompactTrackColumn,
     _CompactTrackRow,
     _FeaturedPosterCard,
-    _HomeCard,
     _HomeShelf,
 )
-from rondino.widgets.track_menu import TrackContextMenuController
+from rondino.widgets.songs_view import SongsTable
+from rondino.widgets.track_menu import (
+    TrackContextMenuController,
+    confirm_remove_tracks_dialog,
+)
+
+
+@dataclass
+class PersonalizedMix:
+    """Dynamically generated editorial playlist tailored to the user's local library."""
+
+    mix_id: str
+    title: str
+    eyebrow: str
+    subtitle: str
+    description: str
+    style_id: str
+    tracks: list[Track]
+
+    def to_virtual_playlist(self) -> Playlist:
+        return Playlist(
+            playlist_id=self.mix_id,
+            name=self.title,
+            description=self.description,
+            cover_id=self.style_id,
+            tracks=list(self.tracks),
+        )
 
 
 def _get_user_first_name() -> str:
@@ -87,20 +113,1007 @@ def _build_time_greeting() -> str:
     return f"{prefix}, {first_name}" if first_name else prefix
 
 
-def _primary_genre_tokens(genre_str: str) -> list[str]:
-    """Split compound genre strings (e.g. 'Pop; Dance') into clean non-empty tokens."""
-    if not genre_str or not genre_str.strip():
-        return []
-    parts: list[str] = []
-    for chunk in genre_str.replace("/", ";").replace(",", ";").split(";"):
+def _format_total_time(seconds: int) -> str:
+    total = max(0, int(seconds))
+    hours = total // 3600
+    mins = (total % 3600) // 60
+    if hours > 0:
+        return f"{hours} h {mins} min"
+    if mins > 0:
+        return f"{mins} min"
+    return f"{total} s"
+
+
+def _primary_genre_token(raw: str) -> str:
+    """Extract the first short genre token for compact editorial mix titles."""
+    if not raw or not raw.strip():
+        return ""
+    for chunk in raw.replace("/", ";").replace(",", ";").split(";"):
         clean = chunk.strip()
         if clean:
-            parts.append(clean)
-    return parts
+            return clean
+    return ""
+
+
+def _build_home_analytics(tracks: list[Track], albums: list[Album]) -> dict[str, object]:
+    """Single-pass O(N) extraction of all Home KPIs, mixes, rankings & genre stats.
+
+    Reading each Track's GObject.Property at most once keeps 20,000-track rebuilds ~4x faster.
+    """
+    total_plays = 0
+    total_listened_secs = 0
+    total_lib_secs = 0
+    lossless_count = 0
+    hires_count = 0
+    fav_count = 0
+
+    genre_tracks: dict[str, list[Track]] = defaultdict(list)
+    genre_album_ids: dict[str, set[str]] = defaultdict(set)
+    genre_plays: dict[str, int] = defaultdict(int)
+    genre_mix_score: dict[str, int] = defaultdict(int)
+
+    artist_plays: dict[str, int] = defaultdict(int)
+    artist_secs: dict[str, int] = defaultdict(int)
+    album_plays: dict[str, int] = defaultdict(int)
+
+    # Small bounded min-heaps: store (score_tuple, tie_idx, track)
+    top_played_heap: list[tuple[tuple[int, int, int], int, Track]] = []
+    essentials_heap: list[tuple[tuple[int, int, int, int], int, Track]] = []
+    featured_heap: list[tuple[tuple[int, int, int, int, int], int, Track]] = []
+    lossless_heap: list[tuple[tuple[int, int, int, int], int, Track]] = []
+    recent_tracks_heap: list[tuple[int, int, Track]] = []
+    no_skip_heap: list[tuple[tuple[int, int, int, int], int, Track]] = []
+    classic_heap: list[tuple[tuple[int, int, int], int, Track]] = []
+    long_tracks_heap: list[tuple[tuple[int, int, int], int, Track]] = []
+    quiet_pool: list[Track] = []
+    least_played_heap: list[tuple[tuple[int, int], int, Track]] = []  # negated for nsmallest
+    tracks_by_artist: dict[str, list[Track]] = defaultdict(list)
+
+    for idx, t in enumerate(tracks):
+        pc = t.play_count
+        rat = t.rating
+        fav = 1 if t.is_favorite else 0
+        sk = t.skip_count
+        dur = t.duration
+        if dur < 0:
+            dur = 0
+        yr = t.year
+        ao = t.added_order
+        lpa = t.last_played_at
+        aid = t.album_id
+        art = t.artist
+        raw_g = t.genre
+        g = raw_g.strip() if raw_g else ""
+        is_ll = t.is_lossless
+
+        total_lib_secs += dur
+        fav_count += fav
+
+        if art:
+            tracks_by_artist[art].append(t)
+
+        if pc > 0:
+            total_plays += pc
+            total_listened_secs += pc * dur
+            if art:
+                artist_plays[art] += pc
+                artist_secs[art] += pc * dur
+            if aid:
+                album_plays[aid] += pc
+            key_played = (pc, rat, lpa)
+            if len(top_played_heap) < 25:
+                heapq.heappush(top_played_heap, (key_played, -idx, t))
+            elif key_played > top_played_heap[0][0]:
+                heapq.heapreplace(top_played_heap, (key_played, -idx, t))
+
+        if pc <= 1 and sk <= 2:
+            quiet_pool.append(t)
+        elif len(quiet_pool) < 8:
+            neg_key = (-pc, -lpa)
+            if len(least_played_heap) < 40:
+                heapq.heappush(least_played_heap, (neg_key, -idx, t))
+            elif neg_key > least_played_heap[0][0]:
+                heapq.heapreplace(least_played_heap, (neg_key, -idx, t))
+
+        aff = fav * 3 + rat
+        key_ess = (aff, pc, -sk, ao)
+        if len(essentials_heap) < 25:
+            heapq.heappush(essentials_heap, (key_ess, -idx, t))
+        elif key_ess > essentials_heap[0][0]:
+            heapq.heapreplace(essentials_heap, (key_ess, -idx, t))
+
+        key_feat = (1 if pc > 0 else 0, pc, fav, rat, ao)
+        if len(featured_heap) < 80:
+            heapq.heappush(featured_heap, (key_feat, -idx, t))
+        elif key_feat > featured_heap[0][0]:
+            heapq.heapreplace(featured_heap, (key_feat, -idx, t))
+
+        if len(recent_tracks_heap) < 60:
+            heapq.heappush(recent_tracks_heap, (ao, -idx, t))
+        elif ao > recent_tracks_heap[0][0]:
+            heapq.heapreplace(recent_tracks_heap, (ao, -idx, t))
+
+        if sk == 0:
+            key_ns = (pc, fav, rat, ao)
+            if len(no_skip_heap) < 30:
+                heapq.heappush(no_skip_heap, (key_ns, -idx, t))
+            elif key_ns > no_skip_heap[0][0]:
+                heapq.heapreplace(no_skip_heap, (key_ns, -idx, t))
+
+        if 1900 <= yr <= 2100:
+            key_cl = (-yr, pc, rat)
+            if len(classic_heap) < 50:
+                heapq.heappush(classic_heap, (key_cl, -idx, t))
+            elif key_cl > classic_heap[0][0]:
+                heapq.heapreplace(classic_heap, (key_cl, -idx, t))
+
+        if dur >= 210:
+            key_lg = (dur, pc, fav)
+            if len(long_tracks_heap) < 50:
+                heapq.heappush(long_tracks_heap, (key_lg, -idx, t))
+            elif key_lg > long_tracks_heap[0][0]:
+                heapq.heapreplace(long_tracks_heap, (key_lg, -idx, t))
+
+        if is_ll:
+            lossless_count += 1
+            bd = t.bit_depth
+            sr = t.sample_rate
+            is_hr = 1 if (bd > 16 or sr > 48000) else 0
+            hires_count += is_hr
+            key_ll = (is_hr, bd, sr, pc)
+            if len(lossless_heap) < 25:
+                heapq.heappush(lossless_heap, (key_ll, -idx, t))
+            elif key_ll > lossless_heap[0][0]:
+                heapq.heapreplace(lossless_heap, (key_ll, -idx, t))
+
+        if g:
+            genre_tracks[g].append(t)
+            if aid:
+                genre_album_ids[g].add(aid)
+            if pc > 0:
+                genre_plays[g] += pc
+            genre_mix_score[g] += max(1, pc * 3 + fav * 2 + rat)
+
+    top_played_heap.sort(reverse=True)
+    essentials_heap.sort(reverse=True)
+    featured_heap.sort(reverse=True)
+    lossless_heap.sort(reverse=True)
+    recent_tracks_heap.sort(reverse=True)
+    no_skip_heap.sort(reverse=True)
+    classic_heap.sort(reverse=True)
+    long_tracks_heap.sort(reverse=True)
+
+    # Albums single pass: artists count, first album per artist, top played albums & recent added
+    artist_first_album: dict[str, Album] = {}
+    alb_played_list: list[tuple[int, int, Album]] = []
+    recent_added_heap: list[tuple[int, int, Album]] = []
+    for a_idx, alb in enumerate(albums):
+        art = alb.artist
+        if art and art not in artist_first_album:
+            artist_first_album[art] = alb
+        ao = alb.added_order
+        if len(recent_added_heap) < 12:
+            heapq.heappush(recent_added_heap, (ao, -a_idx, alb))
+        elif ao > recent_added_heap[0][0]:
+            heapq.heapreplace(recent_added_heap, (ao, -a_idx, alb))
+        ap = album_plays.get(alb.album_id, 0)
+        if ap > 0:
+            alb_played_list.append((ap, ao, alb))
+
+    recent_added_heap.sort(reverse=True)
+    top_albums = heapq.nlargest(10, alb_played_list, key=lambda item: (item[0], item[1]))
+    top_artists = heapq.nlargest(
+        10,
+        artist_plays.items(),
+        key=lambda kv: (kv[1], -ord(kv[0][0]) if kv[0] else 0),
+    )
+
+    def _diverse_pick(candidates: list[Track], limit: int = 25, max_per_artist: int = 2) -> list[Track]:
+        picked: list[Track] = []
+        counts: dict[str, int] = defaultdict(int)
+        for trk in candidates:
+            a = trk.artist
+            if counts[a] >= max_per_artist and len(candidates) > limit:
+                continue
+            picked.append(trk)
+            counts[a] += 1
+            if len(picked) >= limit:
+                break
+        return picked if len(picked) >= min(4, len(candidates)) else candidates[:limit]
+
+    # Assemble up to 10 curated Personalized Mixes from the single-pass results
+    mixes: list[PersonalizedMix] = []
+    day_seed = datetime.now().strftime("%Y-%m-%d")
+
+    # 1. Em Alta (Músicas Mais Ouvidas)
+    if top_played_heap:
+        top_played = [item[2] for item in top_played_heap]
+        mixes.append(
+            PersonalizedMix(
+                mix_id="home-mix-em-alta",
+                title="Em Alta",
+                eyebrow="MAIS OUVIDAS",
+                subtitle=f"{len(top_played)} faixas mais repetidas",
+                description="As músicas mais ouvidas da sua biblioteca reunidas em ordem de destaque.",
+                style_id="style-aurora",
+                tracks=top_played,
+            )
+        )
+
+    # 2. Essenciais
+    if essentials_heap:
+        high_affinity = [item[2] for item in essentials_heap]
+        mixes.append(
+            PersonalizedMix(
+                mix_id="home-mix-essenciais",
+                title="Essenciais",
+                eyebrow="SELEÇÃO AUTORAL",
+                subtitle=f"Favoritas e melhor avaliadas • {len(high_affinity)} faixas",
+                description="Suas faixas favoritas, melhor avaliadas e mais queridas reunidas em um só lugar.",
+                style_id="style-radial",
+                tracks=high_affinity,
+            )
+        )
+
+    # 3. Para Reouvir (daily rediscovery)
+    reouvir_src = quiet_pool if len(quiet_pool) >= 8 else [item[2] for item in least_played_heap]
+    if reouvir_src:
+        rng = random.Random(
+            int(hashlib.sha256(f"reouvir-{day_seed}".encode("utf-8")).hexdigest()[:12], 16)
+        )
+        pool = rng.sample(reouvir_src, min(len(reouvir_src), 80))
+        chosen_redisc = _diverse_pick(pool, limit=20, max_per_artist=2)
+        if chosen_redisc:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-reouvir",
+                    title="Para Reouvir",
+                    eyebrow="MIX DIÁRIO",
+                    subtitle=f"{len(chosen_redisc)} faixas para revisitar",
+                    description="Faixas guardadas no seu acervo que merecem voltar a tocar.",
+                    style_id="style-prism",
+                    tracks=chosen_redisc,
+                )
+            )
+
+    # Ranked genres for Mix Gênero #1 & #2
+    ranked_genres = sorted(
+        genre_mix_score.keys(),
+        key=lambda g: (genre_mix_score[g], len(genre_tracks[g])),
+        reverse=True,
+    )
+    used_short_genres: set[str] = set()
+
+    # 4. Mix Gênero #1
+    for gname in ranked_genres:
+        short_name = _primary_genre_token(gname) or gname
+        if short_name.casefold() in used_short_genres:
+            continue
+        g_list = heapq.nlargest(
+            25,
+            genre_tracks[gname],
+            key=lambda t: (t.play_count, t.rating, t.added_order),
+        )
+        if len(g_list) >= 3:
+            used_short_genres.add(short_name.casefold())
+            mixes.append(
+                PersonalizedMix(
+                    mix_id=f"home-mix-genre-{gname.casefold()}",
+                    title=f"Mix {short_name}",
+                    eyebrow="SEU GÊNERO PRINCIPAL",
+                    subtitle=f"O melhor de {short_name} • {len(g_list)} faixas",
+                    description=f"Uma seleção dedicada ao gênero {gname} presente na sua biblioteca.",
+                    style_id="style-horizon",
+                    tracks=g_list,
+                )
+            )
+            break
+
+    # 5. Novidades (recém-adicionadas)
+    if recent_tracks_heap:
+        recent_pick = _diverse_pick([item[2] for item in recent_tracks_heap], limit=25, max_per_artist=2)
+        if len(recent_pick) >= 3:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-novidades",
+                    title="Novidades",
+                    eyebrow="RECÉM-ADICIONADAS",
+                    subtitle=f"Últimas entradas • {len(recent_pick)} faixas",
+                    description="As faixas mais recentes adicionadas à sua biblioteca local.",
+                    style_id="style-aurora",
+                    tracks=recent_pick,
+                )
+            )
+
+    # 6. Top Artistas (suas vozes mais presentes)
+    top_artist_names = [a for a, _p in top_artists[:5]]
+    if not top_artist_names:
+        top_artist_names = [
+            a for a, _ts in heapq.nlargest(5, tracks_by_artist.items(), key=lambda kv: len(kv[1]))
+        ]
+    if top_artist_names:
+        ta_tracks: list[Track] = []
+        for aname in top_artist_names:
+            atrks = heapq.nlargest(
+                5,
+                tracks_by_artist.get(aname, []),
+                key=lambda t: (t.play_count, t.rating, t.added_order),
+            )
+            ta_tracks.extend(atrks)
+        if len(ta_tracks) >= 3:
+            preview_names = ", ".join(top_artist_names[:2])
+            if len(top_artist_names) > 2:
+                preview_names += " e mais"
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-top-artistas",
+                    title="Top Artistas",
+                    eyebrow="SEUS DESTAQUES",
+                    subtitle=f"{preview_names} • {len(ta_tracks)} faixas",
+                    description="Uma seleção com as melhores faixas dos artistas que mais dominam a sua biblioteca.",
+                    style_id="style-radial",
+                    tracks=ta_tracks[:25],
+                )
+            )
+
+    # 7. Sem Pulos (faixas que você nunca pula)
+    if no_skip_heap:
+        ns_pick = _diverse_pick([item[2] for item in no_skip_heap], limit=25, max_per_artist=2)
+        if len(ns_pick) >= 3:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-sem-pulos",
+                    title="Sem Pulos",
+                    eyebrow="APROVADAS POR VOCÊ",
+                    subtitle=f"Zero pulos • {len(ns_pick)} faixas",
+                    description="Músicas da sua biblioteca que tocam do começo ao fim sem você pular.",
+                    style_id="style-prism",
+                    tracks=ns_pick,
+                )
+            )
+
+    # 8. Mix Gênero #2
+    for gname in ranked_genres:
+        short_name = _primary_genre_token(gname) or gname
+        if short_name.casefold() in used_short_genres:
+            continue
+        g_list = heapq.nlargest(
+            25,
+            genre_tracks[gname],
+            key=lambda t: (t.play_count, t.rating, t.added_order),
+        )
+        if len(g_list) >= 2:
+            used_short_genres.add(short_name.casefold())
+            mixes.append(
+                PersonalizedMix(
+                    mix_id=f"home-mix-genre2-{gname.casefold()}",
+                    title=f"Mix {short_name}",
+                    eyebrow="ESTILO EM ALTA",
+                    subtitle=f"Seleção de {short_name} • {len(g_list)} faixas",
+                    description=f"Mais do universo {gname} separado direto do seu acervo.",
+                    style_id="style-horizon",
+                    tracks=g_list,
+                )
+            )
+            break
+
+    # 9. Túnel do Tempo (clássicos / lançamentos mais antigos do acervo)
+    if classic_heap:
+        classic_pick = _diverse_pick([item[2] for item in classic_heap], limit=25, max_per_artist=2)
+        if len(classic_pick) >= 3:
+            oldest_yr = min(t.year for t in classic_pick if t.year > 0)
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-tunel-tempo",
+                    title="Túnel do Tempo",
+                    eyebrow="CLÁSSICOS DO ACERVO",
+                    subtitle=f"Desde {oldest_yr} • {len(classic_pick)} faixas",
+                    description="Os lançamentos mais clássicos e nostálgicos guardados na sua biblioteca.",
+                    style_id="style-horizon",
+                    tracks=classic_pick,
+                )
+            )
+
+    # 10. Som Puro (Lossless / Hi-Res) — when available
+    if lossless_heap:
+        lossless_tracks = [item[2] for item in lossless_heap]
+        mixes.append(
+            PersonalizedMix(
+                mix_id="home-mix-som-puro",
+                title="Som Puro",
+                eyebrow="ALTA FIDELIDADE",
+                subtitle=f"Lossless & Hi-Res • {len(lossless_tracks)} {'faixa' if len(lossless_tracks) == 1 else 'faixas'}",
+                description="Suas gravações sem perda (FLAC, ALAC, WAV e Hi-Res) prontas para audição crítica.",
+                style_id="style-aurora",
+                tracks=lossless_tracks,
+            )
+        )
+
+    # 11. Noite Adentro (faixas mais longas e imersivas, completa até 10 mixes)
+    if len(mixes) < 10 and long_tracks_heap:
+        long_pick = _diverse_pick([item[2] for item in long_tracks_heap], limit=20, max_per_artist=2)
+        if len(long_pick) >= 3:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-noite-adentro",
+                    title="Noite Adentro",
+                    eyebrow="AUDIÇÃO IMERSIVA",
+                    subtitle=f"Faixas estendidas • {len(long_pick)} faixas",
+                    description="Faixas mais longas e envolventes para ouvir sem pressa.",
+                    style_id="style-radial",
+                    tracks=long_pick,
+                )
+            )
+
+    # 12. Mix Aleatório Diário (completa até 10 mixes quando necessário)
+    if len(mixes) < 10 and len(tracks) >= 4:
+        rng2 = random.Random(
+            int(hashlib.sha256(f"descoberta-{day_seed}".encode("utf-8")).hexdigest()[:12], 16)
+        )
+        sample_all = rng2.sample(tracks, min(len(tracks), 80))
+        disc_pick = _diverse_pick(sample_all, limit=25, max_per_artist=1)
+        if disc_pick:
+            mixes.append(
+                PersonalizedMix(
+                    mix_id="home-mix-descoberta",
+                    title="Descoberta",
+                    eyebrow="MIX VARIADO",
+                    subtitle=f"Um pouco de tudo • {len(disc_pick)} faixas",
+                    description="Uma mistura renovada todos os dias com artistas variados do seu acervo.",
+                    style_id="style-prism",
+                    tracks=disc_pick,
+                )
+            )
+
+    mixes = mixes[:10]
+
+    return {
+        "total_plays": total_plays,
+        "total_listened_secs": total_listened_secs,
+        "total_lib_secs": total_lib_secs,
+        "lossless_count": lossless_count,
+        "hires_count": hires_count,
+        "fav_count": fav_count,
+        "artist_count": len(artist_first_album),
+        "artist_first_album": artist_first_album,
+        "artist_secs": artist_secs,
+        "top_artists": top_artists,
+        "top_albums": [(ap, alb) for ap, _ao, alb in top_albums],
+        "recent_added_albums": [alb for _ao, _i, alb in recent_added_heap],
+        "featured_candidates": [item[2] for item in featured_heap],
+        "genre_tracks": genre_tracks,
+        "genre_album_ids": genre_album_ids,
+        "genre_plays": genre_plays,
+        "mixes": mixes,
+    }
+
+
+def build_personalized_mixes(library: LibraryManager) -> list[PersonalizedMix]:
+    """Generate curated personalized mixes from listening history and library metadata."""
+    tracks = list(library.tracks)
+    if not tracks:
+        return []
+    analytics = _build_home_analytics(tracks, list(library.albums))
+    return analytics["mixes"]  # type: ignore[return-value]
+
+
+class _KpiCard(Gtk.Box):
+    """Compact Libadwaita bento metric card."""
+
+    def __init__(
+        self,
+        icon_name: str,
+        label: str,
+        value: str,
+        detail: str,
+        on_click=None,
+    ) -> None:
+        super().__init__(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=6,
+            hexpand=True,
+            valign=Gtk.Align.FILL,
+        )
+        self.add_css_class("card")
+        self.add_css_class("retro-kpi-card")
+        if value:
+            self.set_tooltip_text(f"{label}: {value} — {detail}")
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
+        ico = Gtk.Image.new_from_icon_name(icon_name)
+        ico.set_pixel_size(15)
+        ico.add_css_class("dim-label")
+        lbl = Gtk.Label(
+            label=label.upper(),
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+            hexpand=True,
+        )
+        lbl.add_css_class("retro-kpi-eyebrow")
+        top.append(ico)
+        top.append(lbl)
+
+        val_lbl = Gtk.Label(
+            label=value,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        val_lbl.add_css_class("title-2")
+        val_lbl.add_css_class("numeric")
+
+        det_lbl = Gtk.Label(
+            label=detail,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        det_lbl.add_css_class("caption")
+        det_lbl.add_css_class("dim-label")
+
+        self.append(top)
+        self.append(val_lbl)
+        self.append(det_lbl)
+
+        if on_click is not None:
+            click = Gtk.GestureClick.new()
+            click.set_button(Gdk.BUTTON_PRIMARY)
+            click.connect("released", lambda _g, _n, _x, _y: on_click())
+            self.add_controller(click)
+
+
+class _GenreBentoCard(Gtk.Box):
+    """Side-by-side bento card for 'Seus Gêneros' matching the top KPI bento aesthetic."""
+
+    def __init__(
+        self,
+        rank: int,
+        genre_name: str,
+        count: int,
+        track_count: int,
+        album_count: int,
+        fraction: float,
+        pct: float,
+        by_plays: bool,
+        on_open,
+        on_right_click=None,
+    ) -> None:
+        super().__init__(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=8,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.FILL,
+            hexpand=False,
+        )
+        self.set_size_request(218, -1)
+        self.search_text = genre_name.casefold()
+        self.add_css_class("card")
+        self.add_css_class("retro-genre-bento-card")
+        if rank == 1:
+            self.add_css_class("is-top-rank")
+        self.set_tooltip_text(genre_name)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
+        ico = Gtk.Image.new_from_icon_name("rondino-genre-symbolic")
+        ico.set_pixel_size(14)
+        ico.add_css_class("dim-label")
+
+        eyebrow_text = f"#{rank} • {pct:.0f}%" if pct > 0.0 else f"#{rank}"
+        eyebrow = Gtk.Label(
+            label=eyebrow_text,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+            hexpand=True,
+        )
+        eyebrow.add_css_class("retro-kpi-eyebrow")
+        eyebrow.add_css_class("numeric")
+        top.append(ico)
+        top.append(eyebrow)
+
+        name_lbl = Gtk.Label(
+            label=genre_name,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        name_lbl.add_css_class("retro-genre-bento-title")
+
+        bar = Gtk.ProgressBar(fraction=max(0.05, min(1.0, fraction)), hexpand=True)
+        bar.add_css_class("retro-genre-bar")
+
+        t_word = "faixa" if track_count == 1 else "faixas"
+        if by_plays and count > 0:
+            p_word = "reprodução" if count == 1 else "reproduções"
+            detail_text = f"{count} {p_word} • {track_count} {t_word}"
+        else:
+            a_word = "álbum" if album_count == 1 else "álbuns"
+            detail_text = f"{track_count} {t_word} • {album_count} {a_word}"
+
+        det_lbl = Gtk.Label(
+            label=detail_text,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        det_lbl.add_css_class("caption")
+        det_lbl.add_css_class("dim-label")
+        det_lbl.add_css_class("numeric")
+
+        self.append(top)
+        self.append(name_lbl)
+        self.append(bar)
+        self.append(det_lbl)
+
+        click = Gtk.GestureClick.new()
+        click.set_button(Gdk.BUTTON_PRIMARY)
+        click.connect("released", lambda _g, _n, _x, _y: on_open(genre_name))
+        self.add_controller(click)
+
+        if on_right_click is not None:
+            rclick = Gtk.GestureClick.new()
+            rclick.set_button(Gdk.BUTTON_SECONDARY)
+            rclick.connect("pressed", lambda _g, _n, x, y: on_right_click(self, x, y))
+            self.add_controller(rclick)
+
+
+class _MixCard(Gtk.Box):
+    """Editorial card for a personalized mix with cover art, hover Play/Shuffle & open detail."""
+
+    COVER_SIZE = 180
+
+    def __init__(
+        self,
+        mix: PersonalizedMix,
+        on_open,
+        on_play,
+        on_shuffle,
+    ) -> None:
+        super().__init__(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=3,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+            hexpand=False,
+            vexpand=False,
+        )
+        self.mix = mix
+        self.search_text = f"{mix.title} {mix.eyebrow} {mix.subtitle} {mix.description}".casefold()
+        self.add_css_class("album-card")
+        self.add_css_class("retro-mix-card")
+
+        overlay = Gtk.Overlay(halign=Gtk.Align.START, valign=Gtk.Align.START)
+
+        frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        frame.add_css_class("album-cover-frame")
+        frame.set_size_request(self.COVER_SIZE, self.COVER_SIZE)
+        self._img = Gtk.Image(pixel_size=self.COVER_SIZE)
+        frame.append(self._img)
+        overlay.set_child(frame)
+
+        btn_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+            halign=Gtk.Align.END,
+            valign=Gtk.Align.END,
+            margin_end=8,
+            margin_bottom=8,
+        )
+        shuf_btn = Gtk.Button(
+            icon_name="media-playlist-shuffle-symbolic",
+            tooltip_text=f"Reproduzir {mix.title} em ordem aleatória",
+        )
+        shuf_btn.add_css_class("home-card-overlay-btn")
+        shuf_btn.connect("clicked", lambda _b: on_shuffle(mix))
+        btn_row.append(shuf_btn)
+
+        play_btn = Gtk.Button(
+            icon_name="media-playback-start-symbolic",
+            tooltip_text=f"Reproduzir {mix.title}",
+        )
+        play_btn.add_css_class("home-card-overlay-btn")
+        play_btn.connect("clicked", lambda _b: on_play(mix))
+        btn_row.append(play_btn)
+        overlay.add_overlay(btn_row)
+
+        click = Gtk.GestureClick.new()
+        click.connect("released", lambda _g, _n, _x, _y: on_open(mix))
+        frame.add_controller(click)
+        self.append(overlay)
+
+        clamp = Adw.Clamp(
+            maximum_size=self.COVER_SIZE,
+            tightening_threshold=self.COVER_SIZE,
+            halign=Gtk.Align.START,
+        )
+        text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
+        eyebrow = Gtk.Label(
+            label=mix.eyebrow,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+            margin_top=6,
+        )
+        eyebrow.add_css_class("retro-mix-eyebrow")
+
+        title_lbl = Gtk.Label(
+            label=mix.title,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        title_lbl.add_css_class("retro-mix-title")
+
+        sub_lbl = Gtk.Label(
+            label=mix.subtitle,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        sub_lbl.add_css_class("album-card-artist")
+
+        text_col.append(eyebrow)
+        text_col.append(title_lbl)
+        text_col.append(sub_lbl)
+        tclick = Gtk.GestureClick.new()
+        tclick.connect("released", lambda _g, _n, _x, _y: on_open(mix))
+        text_col.add_controller(tclick)
+        clamp.set_child(text_col)
+        self.append(clamp)
+
+        vpl = mix.to_virtual_playlist()
+        get_playlist_cover_manager().load_texture_async(
+            vpl,
+            size=self.COVER_SIZE * 2,
+            on_ready=lambda tex: self._img.set_from_paintable(tex),
+        )
+
+
+class _RankedArtistCard(Gtk.Box):
+    """Podium-style circular artist card with rank pill, photo, and play count."""
+
+    def __init__(
+        self,
+        rank: int,
+        artist_name: str,
+        plays: int,
+        seconds: int,
+        library: LibraryManager,
+        fallback_album: Album | None,
+        on_open,
+        on_play,
+    ) -> None:
+        super().__init__(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=8,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+        )
+        self.set_size_request(156, -1)
+        self.search_text = artist_name.casefold()
+        self.add_css_class("card")
+        self.add_css_class("retro-artist-card")
+        if rank == 1:
+            self.add_css_class("is-top-rank")
+
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, hexpand=True)
+        rank_lbl = Gtk.Label(label=f"#{rank}", halign=Gtk.Align.START)
+        rank_lbl.add_css_class("retro-rank-pill")
+        if rank == 1:
+            rank_lbl.add_css_class("gold")
+        top_row.append(rank_lbl)
+
+        spacer = Gtk.Box(hexpand=True)
+        top_row.append(spacer)
+
+        play_btn = Gtk.Button(
+            icon_name="media-playback-start-symbolic",
+            tooltip_text=f"Reproduzir {artist_name}",
+            valign=Gtk.Align.CENTER,
+        )
+        play_btn.add_css_class("flat")
+        play_btn.add_css_class("circular")
+        play_btn.add_css_class("retro-artist-play-btn")
+        play_btn.connect("clicked", lambda _b: on_play(artist_name))
+        top_row.append(play_btn)
+        self.append(top_row)
+
+        avatar_frame = Gtk.Box(
+            overflow=Gtk.Overflow.HIDDEN,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+        )
+        avatar_frame.add_css_class("artist-avatar")
+        avatar_frame.set_size_request(92, 92)
+        img = Gtk.Image(pixel_size=92)
+        avatar_frame.append(img)
+        self.append(avatar_frame)
+
+        profile = library.get_artist_profile(artist_name)
+        photo_path = profile["photo_path"]
+        if photo_path:
+            hit = load_square_image_async(
+                photo_path,
+                size=184,
+                on_ready=lambda tex: img.set_from_paintable(tex) if tex is not None else None,
+            )
+            img.set_from_paintable(hit if hit is not None else get_placeholder_texture())
+        elif fallback_album is not None:
+            img.set_from_paintable(
+                load_item_cover_async(
+                    fallback_album,
+                    size=184,
+                    on_ready=lambda tex: img.set_from_paintable(tex),
+                )
+            )
+        else:
+            img.set_from_paintable(get_placeholder_texture())
+
+        clamp = Adw.Clamp(maximum_size=132, tightening_threshold=132, halign=Gtk.Align.CENTER)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, halign=Gtk.Align.CENTER)
+        name_lbl = Gtk.Label(
+            label=artist_name,
+            xalign=0.5,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        name_lbl.add_css_class("heading")
+
+        sub_lbl = Gtk.Label(
+            label=f"{plays}× • {_format_total_time(seconds)}",
+            xalign=0.5,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        sub_lbl.add_css_class("caption")
+        sub_lbl.add_css_class("dim-label")
+        sub_lbl.add_css_class("numeric")
+
+        info.append(name_lbl)
+        info.append(sub_lbl)
+        clamp.set_child(info)
+        self.append(clamp)
+
+        click = Gtk.GestureClick.new()
+        click.connect("released", lambda _g, _n, _x, _y: on_open(artist_name))
+        avatar_frame.add_controller(click)
+        info_click = Gtk.GestureClick.new()
+        info_click.connect("released", lambda _g, _n, _x, _y: on_open(artist_name))
+        info.add_controller(info_click)
+
+
+class _RankedAlbumCard(Gtk.Box):
+    """Square album card with crisp rank badge, hover Play/Shuffle & context menu."""
+
+    COVER_SIZE = 160
+
+    def __init__(
+        self,
+        rank: int,
+        album: Album,
+        plays: int,
+        on_open,
+        on_play,
+        on_shuffle,
+        on_right_click=None,
+    ) -> None:
+        super().__init__(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=2,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+        )
+        self.search_text = f"{album.title} {album.artist}".casefold()
+        self.add_css_class("album-card")
+
+        overlay = Gtk.Overlay(halign=Gtk.Align.START, valign=Gtk.Align.START)
+        frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN)
+        frame.add_css_class("album-cover-frame")
+        frame.set_size_request(self.COVER_SIZE, self.COVER_SIZE)
+        img = Gtk.Image(pixel_size=self.COVER_SIZE)
+        img.set_from_paintable(
+            load_item_cover_async(
+                album,
+                size=self.COVER_SIZE * 2,
+                on_ready=lambda tex: img.set_from_paintable(tex),
+            )
+        )
+        frame.append(img)
+        overlay.set_child(frame)
+
+        rank_badge = Gtk.Label(
+            label=f"#{rank}",
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+            margin_start=8,
+            margin_top=8,
+        )
+        rank_badge.add_css_class("retro-rank-overlay")
+        if rank == 1:
+            rank_badge.add_css_class("gold")
+        overlay.add_overlay(rank_badge)
+
+        btn_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+            halign=Gtk.Align.END,
+            valign=Gtk.Align.END,
+            margin_end=8,
+            margin_bottom=8,
+        )
+        shuf_btn = Gtk.Button(
+            icon_name="media-playlist-shuffle-symbolic",
+            tooltip_text=f"Reproduzir {album.title} em ordem aleatória",
+        )
+        shuf_btn.add_css_class("home-card-overlay-btn")
+        shuf_btn.connect("clicked", lambda _b: on_shuffle(album))
+        btn_row.append(shuf_btn)
+
+        play_btn = Gtk.Button(
+            icon_name="media-playback-start-symbolic",
+            tooltip_text=f"Reproduzir {album.title}",
+        )
+        play_btn.add_css_class("home-card-overlay-btn")
+        play_btn.connect("clicked", lambda _b: on_play(album))
+        btn_row.append(play_btn)
+        overlay.add_overlay(btn_row)
+
+        click = Gtk.GestureClick.new()
+        click.connect("released", lambda _g, _n, _x, _y: on_open(album.album_id))
+        frame.add_controller(click)
+        self.append(overlay)
+
+        clamp = Adw.Clamp(
+            maximum_size=self.COVER_SIZE,
+            tightening_threshold=self.COVER_SIZE,
+            halign=Gtk.Align.START,
+        )
+        text_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
+        t_lbl = Gtk.Label(
+            label=album.title,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        t_lbl.add_css_class("album-card-title")
+        a_lbl = Gtk.Label(
+            label=f"{album.artist} • {plays}×",
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+            lines=1,
+            width_chars=1,
+        )
+        a_lbl.add_css_class("album-card-artist")
+        text_col.append(t_lbl)
+        text_col.append(a_lbl)
+        tclick = Gtk.GestureClick.new()
+        tclick.connect("released", lambda _g, _n, _x, _y: on_open(album.album_id))
+        text_col.add_controller(tclick)
+        clamp.set_child(text_col)
+        self.append(clamp)
+
+        if on_right_click is not None:
+            rclick = Gtk.GestureClick.new()
+            rclick.set_button(Gdk.BUTTON_SECONDARY)
+            rclick.connect("pressed", lambda _g, _n, x, y: on_right_click(self, x, y))
+            self.add_controller(rclick)
 
 
 class HomeView(Adw.Bin):
-    """Dynamic Home ('Início') dashboard built with Rondino's native Libadwaita components."""
+    """Unified 'Início' page: greeting, KPI bento cards, editorial picks, mixes, rankings & genres."""
 
     __gsignals__ = {
         "navigate-album": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
@@ -108,6 +1121,7 @@ class HomeView(Adw.Bin):
         "navigate-artist": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "navigate-genre": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "navigate-view": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "detail-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool, str)),
         "open-preferences": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "toast-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "create-playlist-with-track": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
@@ -116,22 +1130,31 @@ class HomeView(Adw.Bin):
         "delete-playlist": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
     }
 
-    def __init__(self, library: LibraryManager, player: PlayerController) -> None:
+    def __init__(
+        self,
+        library: LibraryManager,
+        player: PlayerController,
+        zoom_level: str = "medium",
+        show_track_covers: bool = True,
+    ) -> None:
         super().__init__(vexpand=True, hexpand=True)
         self._library = library
         self._player = player
+        self._mix_zoom_level = zoom_level
+        self._show_track_covers = show_track_covers
         self._cover_manager = get_playlist_cover_manager()
         self._query = ""
         self._dirty = True
         self._refresh_idle_id = 0
+        self._prewarm_timer_id = 0
         self._restore_scroll_idle_id = 0
+        self._active_mix: PersonalizedMix | None = None
         self._shelves: list[tuple[_HomeShelf, Gtk.Separator | None]] = []
-        self._playlist_cards: dict[str, list[tuple[bool, _FeaturedPosterCard | _HomeCard]]] = defaultdict(list)
+        self._playlist_cards: dict[str, list[_FeaturedPosterCard]] = defaultdict(list)
         self._ctx_album: Album | None = None
         self._ctx_playlist: Playlist | None = None
         self._ctx_genre: tuple[str, list[Track]] | None = None
 
-        # Full track context menu for track cards on Home
         self._track_menu = TrackContextMenuController(
             owner=self,
             library=self._library,
@@ -144,7 +1167,7 @@ class HomeView(Adw.Bin):
             on_navigate_artist=lambda art: self.emit("navigate-artist", art),
         )
 
-        # Context menu actions (matching AlbumsView & PlaylistsOverview)
+        # Context menus for Albums, Playlists & Genres
         self._album_actions = Gio.SimpleActionGroup()
         for name, cb in (
             ("play", self._on_ctx_album_play),
@@ -155,6 +1178,7 @@ class HomeView(Adw.Bin):
             ("new-playlist", self._on_ctx_album_new_playlist),
             ("open", self._on_ctx_album_open),
             ("go-artist", self._on_ctx_album_artist),
+            ("remove-library", self._on_ctx_album_remove_library),
         ):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
@@ -189,11 +1213,18 @@ class HomeView(Adw.Bin):
             act.connect("activate", cb)
             self._genre_actions.add_action(act)
 
-        # Single vertical ScrolledWindow so the greeting scrolls naturally with the shelves
-        # (just like Apple Music on macOS) and never feels cramped above the first row!
-        self._stack = Gtk.Stack(vexpand=True, hexpand=True)
+        # Outer stack: overview ('content' / 'empty-library' / 'empty-search') vs 'mix-detail'
+        self._stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
+            transition_duration=180,
+            hhomogeneous=False,
+            vhomogeneous=False,
+            vexpand=True,
+            hexpand=True,
+        )
         self.set_child(self._stack)
 
+        # Page 1: Main Home overview
         content_col = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=0,
@@ -235,11 +1266,15 @@ class HomeView(Adw.Bin):
             main_vp.set_scroll_to_focus(False)
         self._stack.add_named(self._main_scroll, "content")
 
+        # Page 2: Mix detail subpage
+        self._detail_page = self._build_mix_detail_page()
+        self._stack.add_named(self._detail_page, "mix-detail")
+
         # Empty library state
         empty_lib = Adw.StatusPage(
             icon_name="folder-music-symbolic",
             title="Sua biblioteca ainda está vazia",
-            description="Adicione pastas com suas músicas em Configurações para explorar seu acervo aqui.",
+            description="Adicione pastas com suas músicas em Configurações para explorar seus destaques e mixes aqui.",
             vexpand=True,
         )
         open_prefs_btn = Gtk.Button(label="Abrir Configurações", halign=Gtk.Align.CENTER)
@@ -253,17 +1288,13 @@ class HomeView(Adw.Bin):
         empty_search = Adw.StatusPage(
             icon_name="edit-find-symbolic",
             title="Nenhum resultado no Início",
-            description="Tente buscar por outro álbum, artista, gênero ou playlist.",
+            description="Tente buscar por outro álbum, artista, gênero, mix ou playlist.",
             vexpand=True,
         )
         self._stack.add_named(empty_search, "empty-search")
 
         self._stack.set_visible_child_name("content")
 
-        # Reactive signals:
-        # Structural changes rebuild shelves; live interactions (favorite toggle, play history)
-        # update existing cards in-place and defer full shelf reordering until next visit so the
-        # page never pulses or jumps under the user's cursor.
         self.connect("map", self._on_mapped)
         self.connect("unmap", lambda *_a: self.pause_animations())
         library.connect("library-reloaded", lambda *_a: self._schedule_refresh())
@@ -277,61 +1308,247 @@ class HomeView(Adw.Bin):
         self._cover_manager.connect("accent-changed", lambda *_a: self._schedule_refresh())
 
     # ------------------------------------------------------------------
+    # Navigation State (Overview ↔ Personalized Mix Detail)
+    # ------------------------------------------------------------------
+
+    @property
+    def in_detail(self) -> bool:
+        return (self._stack.get_visible_child_name() or "content") == "mix-detail"
+
+    def set_mix_zoom_level(self, level: str) -> None:
+        self._mix_zoom_level = level
+        self._mix_table.set_zoom_level(level)
+
+    def set_show_track_covers(self, show: bool) -> None:
+        self._show_track_covers = show
+        self._mix_table.set_show_covers(show)
+
+    def show_overview(self) -> None:
+        was_detail = self.in_detail
+        self._active_mix = None
+        if self._library.tracks:
+            self._stack.set_visible_child_name("content")
+            if self._query:
+                self._apply_search_filter()
+        else:
+            self._stack.set_visible_child_name("empty-library")
+        if was_detail:
+            self.emit("detail-changed", False, "")
+
+    def _build_mix_detail_page(self) -> Gtk.Widget:
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True, hexpand=True)
+
+        banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
+        banner.add_css_class("detail-banner")
+
+        cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
+        cover_frame.add_css_class("detail-cover-frame")
+        cover_frame.set_size_request(172, 172)
+        self._mix_cover = Gtk.Image(pixel_size=172)
+        cover_frame.append(self._mix_cover)
+        banner.append(cover_frame)
+
+        meta_col = Gtk.CenterBox(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.FILL)
+        text_top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=2)
+
+        self._mix_eyebrow = Gtk.Label(xalign=0.0)
+        self._mix_eyebrow.add_css_class("retro-mix-eyebrow")
+
+        self._mix_title = Gtk.Label(xalign=0.0, ellipsize=Pango.EllipsizeMode.END, width_chars=1)
+        self._mix_title.add_css_class("detail-title")
+
+        self._mix_desc = Gtk.Label(
+            xalign=0.0,
+            wrap=True,
+            lines=2,
+            ellipsize=Pango.EllipsizeMode.END,
+        )
+        self._mix_desc.add_css_class("detail-subtitle-muted")
+
+        self._mix_meta = Gtk.Label(xalign=0.0, ellipsize=Pango.EllipsizeMode.END, width_chars=1)
+        self._mix_meta.add_css_class("detail-meta")
+
+        text_top.append(self._mix_eyebrow)
+        text_top.append(self._mix_title)
+        text_top.append(self._mix_desc)
+        text_top.append(self._mix_meta)
+
+        actions = Adw.WrapBox(child_spacing=8, line_spacing=6, halign=Gtk.Align.START, valign=Gtk.Align.END)
+
+        shuf_btn = Gtk.Button(
+            icon_name="media-playlist-shuffle-symbolic",
+            tooltip_text="Aleatório",
+            valign=Gtk.Align.CENTER,
+        )
+        shuf_btn.add_css_class("circular")
+        shuf_btn.add_css_class("banner-circle-btn")
+        shuf_btn.connect("clicked", lambda _b: self._active_mix and self._play_mix(self._active_mix, shuffle=True))
+        actions.append(shuf_btn)
+
+        play_btn = Gtk.Button(valign=Gtk.Align.CENTER)
+        play_btn.add_css_class("pill")
+        play_btn.add_css_class("suggested-action")
+        play_btn.set_child(Adw.ButtonContent(icon_name="media-playback-start-symbolic", label="Reproduzir"))
+        play_btn.connect("clicked", lambda _b: self._active_mix and self._play_mix(self._active_mix, shuffle=False))
+        actions.append(play_btn)
+
+        save_btn = Gtk.Button(
+            icon_name="list-add-symbolic",
+            tooltip_text="Salvar como Playlist",
+            valign=Gtk.Align.CENTER,
+            halign=Gtk.Align.CENTER,
+        )
+        save_btn.add_css_class("circular")
+        save_btn.add_css_class("banner-circle-btn")
+        save_btn.connect("clicked", self._on_save_mix_as_playlist)
+        actions.append(save_btn)
+
+        meta_col.set_start_widget(text_top)
+        meta_col.set_end_widget(actions)
+        banner.append(meta_col)
+        root.append(banner)
+
+        self._mix_table = SongsTable(
+            player=self._player,
+            library=self._library,
+            show_album_column=True,
+            show_track_number=False,
+            show_covers=self._show_track_covers,
+            zoom_level=self._mix_zoom_level,
+            sort_mode=None,
+        )
+        self._mix_table.connect("navigate-album", lambda _t, aid: self.emit("navigate-album", aid))
+        self._mix_table.connect("navigate-artist", lambda _t, art: self.emit("navigate-artist", art))
+        self._mix_table.connect("toast-requested", lambda _t, msg: self.emit("toast-requested", msg))
+        self._mix_table.connect(
+            "create-playlist-with-track",
+            lambda _t, trk: self.emit("create-playlist-with-track", trk),
+        )
+        self._mix_table.connect(
+            "create-playlist-with-tracks",
+            lambda _t, trks: self.emit("create-playlist-with-tracks", trks),
+        )
+        root.append(self._mix_table)
+        return root
+
+    def _open_mix_detail(self, mix: PersonalizedMix) -> None:
+        self._active_mix = mix
+        self._mix_eyebrow.set_label(mix.eyebrow)
+        self._mix_title.set_label(mix.title)
+        self._mix_desc.set_label(mix.description)
+        total_dur = format_duration(sum(t.duration for t in mix.tracks))
+        n = len(mix.tracks)
+        self._mix_meta.set_label(f"{n} {'faixa' if n == 1 else 'faixas'} • {total_dur}")
+        self._mix_table.set_tracks(mix.tracks)
+        if self._query:
+            self._mix_table.set_search_query(self._query)
+        vpl = mix.to_virtual_playlist()
+        self._cover_manager.load_texture_async(
+            vpl,
+            size=344,
+            on_ready=lambda tex: self._mix_cover.set_from_paintable(tex),
+        )
+        self._stack.set_visible_child_name("mix-detail")
+        self.emit("detail-changed", True, mix.title)
+
+    def _play_mix(self, mix: PersonalizedMix, *, shuffle: bool = False) -> None:
+        if not mix.tracks:
+            return
+        if shuffle:
+            self._player.play_shuffled(mix.tracks)
+        else:
+            self._player.set_shuffle(False)
+            self._player.set_queue(mix.tracks, start_index=0, autoplay=True)
+
+    def _on_save_mix_as_playlist(self, _btn: Gtk.Button) -> None:
+        if self._active_mix is None or not self._active_mix.tracks:
+            return
+        mix = self._active_mix
+        pl = self._library.create_playlist(
+            name=mix.title,
+            description=mix.description,
+            cover_id=mix.style_id,
+            initial_tracks=mix.tracks,
+        )
+        self.emit("toast-requested", f'Playlist "{pl.name}" salva na biblioteca')
+
+    # ------------------------------------------------------------------
     # Lifecycle & Search
     # ------------------------------------------------------------------
 
     def _on_mapped(self, _widget: Gtk.Widget) -> None:
         self._greeting_lbl.set_label(_build_time_greeting())
-        if self._dirty:
+        if self._dirty and not self.in_detail:
             self._rebuild_shelves()
+
+    def prewarm(self) -> None:
+        """Build Home shelves ahead of time so switching to Início never stalls Frame 0."""
+        self.cancel_background_prewarm()
+        if self._dirty and not self.in_detail:
+            self._rebuild_shelves()
+
+    def cancel_background_prewarm(self) -> None:
+        if self._prewarm_timer_id != 0:
+            GLib.source_remove(self._prewarm_timer_id)
+            self._prewarm_timer_id = 0
+
+    def _schedule_background_prewarm(self) -> None:
+        """Quietly rebuild dirty shelves in the background so returning to Início is instant."""
+        if self.get_mapped() or self.in_detail or self._prewarm_timer_id != 0:
+            return
+
+        def _fire() -> bool:
+            self._prewarm_timer_id = 0
+            if self._dirty and not self.get_mapped() and not self.in_detail:
+                self._rebuild_shelves()
+            return False
+
+        self._prewarm_timer_id = GLib.timeout_add(
+            650, _fire, priority=GLib.PRIORITY_LOW
+        )
 
     def _mark_deferred_dirty(self) -> None:
         self._dirty = True
+        if not self.get_mapped():
+            self._schedule_background_prewarm()
 
     @staticmethod
-    def _format_playlist_subtitle(playlist: Playlist, *, featured: bool) -> str:
+    def _format_playlist_subtitle(playlist: Playlist) -> str:
         count = len(playlist.tracks)
         word = "faixa" if count == 1 else "faixas"
-        if featured:
-            if playlist.description:
-                return playlist.description
-            if playlist.is_smart:
-                return f"Playlist Inteligente • {count} {word}"
-            return f"{count} {word}"
-        if playlist.is_favorites:
-            return f"Favoritas • {count} {word}"
-        if playlist.is_smart:
-            return f"Playlist Inteligente • {count} {word}"
         if playlist.description:
             return playlist.description
+        if playlist.is_smart:
+            return f"Playlist Inteligente • {count} {word}"
         return f"{count} {word}"
 
     def _on_playlist_updated_in_place(self, _lib: LibraryManager, playlist: Playlist) -> None:
         self._dirty = True
         if not self.get_mapped():
+            self._schedule_background_prewarm()
             return
-        entries = self._playlist_cards.get(playlist.playlist_id)
-        if not entries:
+        cards = self._playlist_cards.get(playlist.playlist_id)
+        if not cards:
             return
-        for is_featured, card in entries:
-            sub = self._format_playlist_subtitle(playlist, featured=is_featured)
+        sub = self._format_playlist_subtitle(playlist)
+        for card in cards:
             card.update_text(playlist.name, sub)
             if not playlist.is_favorites:
-                if isinstance(card, _FeaturedPosterCard):
-                    card.load_playlist_poster(playlist)
-                else:
-                    card.load_playlist_cover(playlist)
+                card.load_playlist_poster(playlist)
 
     def _schedule_refresh(self) -> None:
         self._dirty = True
+        if self.in_detail:
+            return
         if not self.get_mapped():
+            self._schedule_background_prewarm()
             return
         if self._refresh_idle_id != 0:
             return
 
         def _run() -> bool:
             self._refresh_idle_id = 0
-            if self._dirty and self.get_mapped():
+            if self._dirty and self.get_mapped() and not self.in_detail:
                 self._rebuild_shelves()
             return False
 
@@ -342,6 +1559,9 @@ class HomeView(Adw.Bin):
         if normalized == self._query:
             return
         self._query = normalized
+        if self.in_detail:
+            self._mix_table.set_search_query(query)
+            return
         if self._dirty and self.get_mapped():
             self._rebuild_shelves()
         else:
@@ -350,6 +1570,8 @@ class HomeView(Adw.Bin):
     def _apply_search_filter(self) -> None:
         if not self._library.tracks:
             self._stack.set_visible_child_name("empty-library")
+            return
+        if self.in_detail:
             return
         visible_shelves = 0
         for shelf, sep in self._shelves:
@@ -361,7 +1583,7 @@ class HomeView(Adw.Bin):
         self._stack.set_visible_child_name("content" if visible_shelves > 0 else "empty-search")
 
     # ------------------------------------------------------------------
-    # Dynamic Shelf Construction
+    # Dynamic Dashboard Construction
     # ------------------------------------------------------------------
 
     def pause_animations(self) -> None:
@@ -378,7 +1600,6 @@ class HomeView(Adw.Bin):
         if self._restore_scroll_idle_id != 0:
             GLib.source_remove(self._restore_scroll_idle_id)
             self._restore_scroll_idle_id = 0
-        # Safely detach focus & stop animations before removing child widgets
         root = self.get_root()
         if isinstance(root, Gtk.Window):
             focus = root.get_focus()
@@ -408,30 +1629,119 @@ class HomeView(Adw.Bin):
 
     def _rebuild_shelves(self) -> None:
         self._dirty = False
+        self.cancel_background_prewarm()
         saved_vscroll = self._main_scroll.get_vadjustment().get_value()
         self._clear_shelves()
         self._greeting_lbl.set_label(_build_time_greeting())
 
-        if not self._library.tracks:
+        tracks = list(self._library.tracks)
+        albums = list(self._library.albums)
+        if not tracks:
             self._stack.set_visible_child_name("empty-library")
             return
 
-        # Precompute common library projections
-        recent_played = self._library.get_recently_played(limit=14)
-        most_played_albums = self._library.get_most_played_albums(limit=8)
-        recent_added_albums = sorted(
-            self._library.albums, key=lambda a: a.added_order, reverse=True
+        # Single-pass O(N) analytics extraction (keeps 20,000-track rebuilds instant!)
+        data = _build_home_analytics(tracks, albums)
+        total_plays: int = data["total_plays"]  # type: ignore[assignment]
+        total_listened_secs: int = data["total_listened_secs"]  # type: ignore[assignment]
+        total_lib_secs: int = data["total_lib_secs"]  # type: ignore[assignment]
+        lossless_count: int = data["lossless_count"]  # type: ignore[assignment]
+        hires_count: int = data["hires_count"]  # type: ignore[assignment]
+        fav_count: int = data["fav_count"]  # type: ignore[assignment]
+        artist_count: int = data["artist_count"]  # type: ignore[assignment]
+        artist_first_album: dict[str, Album] = data["artist_first_album"]  # type: ignore[assignment]
+        artist_secs: dict[str, int] = data["artist_secs"]  # type: ignore[assignment]
+        top_artists: list[tuple[str, int]] = data["top_artists"]  # type: ignore[assignment]
+        top_albums: list[tuple[int, Album]] = data["top_albums"]  # type: ignore[assignment]
+        recent_added_albums: list[Album] = data["recent_added_albums"]  # type: ignore[assignment]
+        featured_candidates: list[Track] = data["featured_candidates"]  # type: ignore[assignment]
+        genre_tracks: dict[str, list[Track]] = data["genre_tracks"]  # type: ignore[assignment]
+        genre_album_ids: dict[str, set[str]] = data["genre_album_ids"]  # type: ignore[assignment]
+        genre_plays: dict[str, int] = data["genre_plays"]  # type: ignore[assignment]
+        mixes: list[PersonalizedMix] = data["mixes"]  # type: ignore[assignment]
+
+        # Top genre: by plays when playback history exists, else by track count
+        genre_counts: dict[str, int] = {}
+        by_plays = total_plays > 0 and bool(genre_plays)
+        if by_plays:
+            for g, p in genre_plays.items():
+                if p > 0:
+                    genre_counts[g] = p
+        else:
+            for g, ts in genre_tracks.items():
+                genre_counts[g] = len(ts)
+
+        top_genre_name = max(genre_counts, key=genre_counts.get) if genre_counts else "—"
+        top_genre_val = genre_counts.get(top_genre_name, 0)
+
+        # --- KPI Bento Cards (always balanced: 4 equal cards across one clean row) ---
+        kpi_grid = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            homogeneous=True,
+            spacing=12,
+            hexpand=True,
         )
+        kpi_grid.add_css_class("retro-kpi-grid")
+
+        kpi_grid.append(
+            _KpiCard(
+                "document-open-recent-symbolic",
+                "Tempo Ouvido",
+                _format_total_time(total_listened_secs) if total_plays > 0 else "0 min",
+                f"{total_plays} {'reprodução' if total_plays == 1 else 'reproduções'} registradas",
+            )
+        )
+        kpi_grid.append(
+            _KpiCard(
+                "folder-music-symbolic",
+                "Seu Acervo",
+                f"{len(tracks)} faixas",
+                f"{len(albums)} álbuns • {artist_count} artistas • {_format_total_time(total_lib_secs)}",
+            )
+        )
+        pct_lossless = int(round((lossless_count / len(tracks)) * 100)) if tracks else 0
+        kpi_grid.append(
+            _KpiCard(
+                "audio-headphones-symbolic",
+                "Qualidade",
+                f"{pct_lossless}% Lossless" if lossless_count else f"{fav_count} favoritas",
+                (
+                    f"{lossless_count} Lossless ({hires_count} Hi-Res) • {fav_count} favoritas"
+                    if lossless_count
+                    else "Áudio local pronto para reprodução"
+                ),
+            )
+        )
+        kpi_grid.append(
+            _KpiCard(
+                "rondino-genre-symbolic",
+                "Gênero em Alta",
+                top_genre_name,
+                (
+                    f"{top_genre_val} {'reprodução' if top_genre_val == 1 else 'reproduções'}"
+                    if by_plays and top_genre_val > 0
+                    else f"{top_genre_val} {'faixa' if top_genre_val == 1 else 'faixas'} no acervo"
+                ),
+                on_click=(
+                    (lambda g=top_genre_name: self.emit("navigate-genre", g))
+                    if top_genre_name != "—"
+                    else None
+                ),
+            )
+        )
+        self._sections_box.append(kpi_grid)
+
+        # --- Section 1: Principais Escolhas (Split Editorial Hero rectangular cards) ---
+        recent_played = self._library.get_recently_played(limit=10)
+        most_played_albums = [alb for _plays, alb in top_albums[:8]]
         recent_3_album_ids = {
             obj.album_id
             for kind, obj in recent_played[:3]
             if kind == "album" and isinstance(obj, Album)
         }
         rediscovery_albums = self._library.get_rediscovery_albums(
-            exclude_album_ids=recent_3_album_ids, limit=12
+            exclude_album_ids=recent_3_album_ids, limit=8
         )
-
-        # 1. Principais Escolhas (Apple Music–style wide editorial hero cards)
         picks_shelf = self._build_top_picks_shelf(
             most_played_albums=most_played_albums,
             rediscovery_albums=rediscovery_albums,
@@ -439,48 +1749,86 @@ class HomeView(Adw.Bin):
         )
         self._append_shelf(picks_shelf)
 
-        # 2. Tocados Recentemente (shown only when playback history exists)
-        if recent_played:
-            self._append_shelf(self._build_recently_played_shelf(recent_played))
+        # --- Section 2: Mixes Personalizados ---
+        if mixes:
+            mix_shelf = _HomeShelf(
+                title="Mixes Personalizados",
+                subtitle="Playlists autorais montadas a partir do seu jeito de ouvir",
+                card_spacing=12,
+            )
+            for mix in mixes:
+                mix_shelf.append_card(
+                    _MixCard(
+                        mix=mix,
+                        on_open=self._open_mix_detail,
+                        on_play=lambda m: self._play_mix(m, shuffle=False),
+                        on_shuffle=lambda m: self._play_mix(m, shuffle=True),
+                    )
+                )
+            self._append_shelf(mix_shelf)
 
-        # 3. Músicas em Destaque (Apple Music 4-row multi-column compact tracks shelf!)
-        featured_tracks_shelf = self._build_featured_tracks_shelf()
+        # --- Section 3: Artistas Mais Ouvidos (Podium) ---
+        if top_artists:
+            art_shelf = _HomeShelf(
+                title="Artistas Mais Ouvidos",
+                subtitle="Quem mais marcou a sua trilha sonora",
+                card_spacing=12,
+            )
+            for rank, (artist_name, plays) in enumerate(top_artists, start=1):
+                art_shelf.append_card(
+                    _RankedArtistCard(
+                        rank=rank,
+                        artist_name=artist_name,
+                        plays=plays,
+                        seconds=artist_secs[artist_name],
+                        library=self._library,
+                        fallback_album=artist_first_album.get(artist_name),
+                        on_open=lambda a: self.emit("navigate-artist", a),
+                        on_play=self._play_artist,
+                    )
+                )
+            self._append_shelf(art_shelf)
+
+        # --- Section 4: Álbuns Mais Ouvidos ---
+        if top_albums:
+            alb_shelf = _HomeShelf(
+                title="Álbuns Mais Ouvidos",
+                subtitle="Os discos que mais rodaram na sua biblioteca",
+                card_spacing=10,
+            )
+            for rank, (plays, alb) in enumerate(top_albums, start=1):
+                alb_shelf.append_card(
+                    _RankedAlbumCard(
+                        rank=rank,
+                        album=alb,
+                        plays=plays,
+                        on_open=lambda aid: self.emit("navigate-album", aid),
+                        on_play=lambda a: self._play_album(a, shuffle=False),
+                        on_shuffle=lambda a: self._play_album(a, shuffle=True),
+                        on_right_click=lambda w, x, y, a=alb: self._on_album_right_click(w, a, x, y),
+                    )
+                )
+            self._append_shelf(alb_shelf)
+
+        # --- Section 5: Músicas Mais Ouvidas (20 tracks = 5 columns of 4; opens 'Em Alta' mix) ---
+        em_alta_mix = next((m for m in mixes if m.mix_id == "home-mix-em-alta"), None)
+        featured_tracks_shelf = self._build_featured_tracks_shelf(
+            featured_candidates,
+            em_alta_mix=em_alta_mix,
+        )
         if featured_tracks_shelf is not None:
             self._append_shelf(featured_tracks_shelf)
 
-        # 4. Favoritas e Playlists
-        if self._library.playlists:
-            self._append_shelf(self._build_playlists_shelf())
-
-        # 4. Adicionadas Recentemente (same data source as the 'Adicionadas Recentemente' tab)
-        if recent_added_albums:
-            self._append_shelf(self._build_recently_added_shelf(recent_added_albums[:16]))
-
-        # 5. Prateleiras Contextuais do Acervo:
-        because_shelf = self._build_because_you_listened_shelf(
-            recent_played=recent_played,
-            most_played_albums=most_played_albums,
-        )
-        if because_shelf is not None:
-            self._append_shelf(because_shelf)
-
-        more_artist_shelf = self._build_more_from_artist_shelf(
-            recent_played=recent_played,
-            most_played_albums=most_played_albums,
-        )
-        if more_artist_shelf is not None:
-            self._append_shelf(more_artist_shelf)
-
-        rediscovery_shelf = self._build_rediscovery_shelf(
-            rediscovery_albums=rediscovery_albums,
-            recent_added_albums=recent_added_albums,
-        )
-        if rediscovery_shelf is not None:
-            self._append_shelf(rediscovery_shelf)
-
-        genres_shelf = self._build_genres_shelf()
-        if genres_shelf is not None:
-            self._append_shelf(genres_shelf)
+        # --- Section 6: Seus Gêneros (up to 10 side-by-side bento cards) ---
+        if genre_tracks:
+            genres_shelf = self._build_genres_bento_shelf(
+                genre_plays=genre_plays,
+                genre_tracks=genre_tracks,
+                genre_album_ids=genre_album_ids,
+                by_plays=by_plays,
+            )
+            if genres_shelf is not None:
+                self._append_shelf(genres_shelf)
 
         self._apply_search_filter()
 
@@ -499,7 +1847,7 @@ class HomeView(Adw.Bin):
             )
 
     # ------------------------------------------------------------------
-    # Individual Shelf Builders
+    # Shelf Builders
     # ------------------------------------------------------------------
 
     def _build_top_picks_shelf(
@@ -528,88 +1876,79 @@ class HomeView(Adw.Bin):
             used_albums.add(alb.album_id)
             shelf.append_card(self._make_featured_album_card(alb, eyebrow=eyebrow))
 
-        # 1. Favoritas (if populated)
         fav = self._library.favorites_playlist
         if fav is not None and fav.tracks:
             _add_playlist_pick(fav, "Feito para você")
 
-        # 2. Featured Smart Playlist (if any has tracks)
         smart_pls = [pl for pl in self._library.playlists if pl.is_smart and pl.tracks]
         if smart_pls:
             _add_playlist_pick(smart_pls[0], "Playlist Inteligente")
 
-        # 3. Most played album
         if most_played_albums:
             _add_album_pick(most_played_albums[0], "Mais Ouvido")
 
-        # 4. Rediscovery album (distinct from most played)
         for alb in rediscovery_albums:
             if alb.album_id not in used_albums:
                 _add_album_pick(alb, "Redescoberta")
                 break
 
-        # 5. User manual playlist (if any has tracks)
         user_pls = [pl for pl in self._library.get_user_playlists() if pl.tracks]
         if user_pls:
             _add_playlist_pick(user_pls[0], "Sua Playlist")
 
-        # 6. Latest added album
         for alb in recent_added_albums:
             if alb.album_id not in used_albums:
                 _add_album_pick(alb, "Adicionado Recentemente")
                 break
 
-        # Fill remaining picks up to 6 cards with rich albums from the library
         if len(shelf.cards) < max_picks:
-            candidates = sorted(
+            candidates = heapq.nlargest(
+                max_picks * 2,
                 self._library.albums,
                 key=lambda a: (bool(a.cover_path), len(a.tracks), a.added_order),
-                reverse=True,
             )
             for alb in candidates:
                 if len(shelf.cards) >= max_picks:
                     break
-                eyebrow = f"Álbum • {alb.genre.split(';')[0].strip()}" if alb.genre.strip() else "Do seu acervo"
+                eyebrow = f"Álbum • {_primary_genre_token(alb.genre)}" if alb.genre.strip() else "Do seu acervo"
                 _add_album_pick(alb, eyebrow)
 
         return shelf
 
-    def _build_featured_tracks_shelf(self) -> _HomeShelf | None:
-        """Build Apple Music–style horizontal 4-row multi-column compact tracks carousel."""
-        tracks = list(self._library.tracks)
-        if len(tracks) < 4:
+    def _build_featured_tracks_shelf(
+        self,
+        top_candidates: list[Track],
+        em_alta_mix: PersonalizedMix | None = None,
+    ) -> _HomeShelf | None:
+        """Build 4-row multi-column compact tracks shelf (20 tracks = 5 columns of 4)."""
+        if not top_candidates:
             return None
 
-        # Use heapq.nlargest (O(N log K)) instead of sorting all N tracks so 20k+ libraries stay instant!
-        top_candidates = heapq.nlargest(
-            64,
-            tracks,
-            key=lambda t: (
-                t.play_count > 0,
-                t.play_count,
-                t.is_favorite,
-                t.rating,
-                t.added_order,
-            ),
-        )
         chosen: list[Track] = []
         album_counts: dict[str, int] = defaultdict(int)
         for trk in top_candidates:
-            if album_counts[trk.album_id] >= 2 and len(top_candidates) > 16:
+            if album_counts[trk.album_id] >= 2 and len(top_candidates) > 20:
                 continue
             chosen.append(trk)
             album_counts[trk.album_id] += 1
-            if len(chosen) >= 16:
+            if len(chosen) >= 20:
                 break
         if len(chosen) < 4:
-            chosen = top_candidates[:16]
+            chosen = top_candidates[:20]
 
         has_plays = any(t.play_count > 0 for t in chosen)
-        title = "Suas Mais Ouvidas" if has_plays else "Músicas em Destaque"
+        title = "Músicas Mais Ouvidas" if has_plays else "Músicas em Destaque"
+        if em_alta_mix is not None:
+            action_label = "Abrir mix Em Alta"
+            on_action = lambda m=em_alta_mix: self._open_mix_detail(m)
+        else:
+            action_label = "Ver todas as músicas"
+            on_action = lambda: self.emit("navigate-view", "songs")
+
         shelf = _HomeShelf(
             title=title,
-            action_label="Ver todas as músicas",
-            on_action=lambda: self.emit("navigate-view", "songs"),
+            action_label=action_label,
+            on_action=on_action,
             card_spacing=18,
         )
         for i in range(0, len(chosen), 4):
@@ -625,248 +1964,56 @@ class HomeView(Adw.Bin):
             shelf.append_card(_CompactTrackColumn(rows))
         return shelf
 
-    def _build_recently_played_shelf(
-        self, recent_items: list[tuple[str, Album | Playlist | Track]]
-    ) -> _HomeShelf:
-        shelf = _HomeShelf(title="Tocados Recentemente")
-        for kind, obj in recent_items:
-            if kind == "album" and isinstance(obj, Album):
-                shelf.append_card(self._make_album_card(obj, cover_size=_SHELF_COVER_SIZE))
-            elif kind == "playlist" and isinstance(obj, Playlist):
-                shelf.append_card(self._make_playlist_card(obj, cover_size=_SHELF_COVER_SIZE))
-            elif kind == "track" and isinstance(obj, Track):
-                shelf.append_card(self._make_track_card(obj, cover_size=_SHELF_COVER_SIZE))
-        return shelf
-
-    def _build_playlists_shelf(self) -> _HomeShelf:
-        shelf = _HomeShelf(
-            title="Favoritas e Playlists",
-            action_label="Ver tudo",
-            on_action=lambda: self.emit("navigate-view", "all-playlists"),
-        )
-        for pl in self._library.playlists:
-            shelf.append_card(self._make_playlist_card(pl, cover_size=_SHELF_COVER_SIZE))
-        return shelf
-
-    def _build_recently_added_shelf(self, albums: list[Album]) -> _HomeShelf:
-        shelf = _HomeShelf(
-            title="Adicionadas Recentemente",
-            action_label="Ver tudo",
-            on_action=lambda: self.emit("navigate-view", "recent"),
-        )
-        for alb in albums:
-            shelf.append_card(self._make_album_card(alb, cover_size=_SHELF_COVER_SIZE))
-        return shelf
-
-    def _build_because_you_listened_shelf(
+    def _build_genres_bento_shelf(
         self,
-        recent_played: list[tuple[str, Album | Playlist | Track]],
-        most_played_albums: list[Album],
+        genre_plays: dict[str, int],
+        genre_tracks: dict[str, list[Track]],
+        genre_album_ids: dict[str, set[str]],
+        by_plays: bool,
     ) -> _HomeShelf | None:
-        genre_to_albums: dict[str, list[Album]] = defaultdict(list)
-        exact_genre_label: dict[str, str] = {}
-        for alb in self._library.albums:
-            raw_genre = alb.genre.strip()
-            if not raw_genre:
-                continue
-            for tok in _primary_genre_tokens(raw_genre):
-                key = tok.casefold()
-                exact_genre_label.setdefault(key, tok)
-                genre_to_albums[key].append(alb)
-
-        if not genre_to_albums:
+        if not genre_tracks:
             return None
 
-        anchor_album: Album | None = None
-        for kind, obj in recent_played:
-            if kind == "album" and isinstance(obj, Album) and obj.genre.strip():
-                anchor_album = obj
-                break
-            if kind == "track" and isinstance(obj, Track) and obj.genre.strip():
-                alb = self._library.get_album(obj.album_id)
-                if alb is not None:
-                    anchor_album = alb
-                    break
-        if anchor_album is None:
-            for alb in most_played_albums:
-                if alb.genre.strip():
-                    anchor_album = alb
-                    break
-
-        chosen_genre_key = ""
-        shelf_title = ""
-        shelf_sub = ""
-        exclude_id = ""
-        nav_genre = ""
-
-        if anchor_album is not None:
-            for tok in _primary_genre_tokens(anchor_album.genre):
-                key = tok.casefold()
-                others = [
-                    a for a in genre_to_albums.get(key, []) if a.album_id != anchor_album.album_id
-                ]
-                if len(others) >= 2:
-                    chosen_genre_key = key
-                    nav_genre = anchor_album.genre
-                    exclude_id = anchor_album.album_id
-                    shelf_title = f"Porque você ouviu {anchor_album.artist}"
-                    shelf_sub = f"Mais de {exact_genre_label[key]} no seu acervo"
-                    break
-
-        if not chosen_genre_key:
-            ranked = sorted(genre_to_albums.items(), key=lambda kv: len(kv[1]), reverse=True)
-            for key, albs in ranked:
-                if len(albs) >= 3:
-                    chosen_genre_key = key
-                    nav_genre = albs[0].genre
-                    shelf_title = f"Em destaque: {exact_genre_label[key]}"
-                    break
-
-        if not chosen_genre_key:
-            return None
-
-        related = [a for a in genre_to_albums[chosen_genre_key] if a.album_id != exclude_id]
-        related.sort(
-            key=lambda a: (sum(t.play_count for t in a.tracks), a.added_order),
-            reverse=True,
-        )
-        related = related[:14]
-        if len(related) < 2:
-            return None
+        if by_plays:
+            ranked_names = sorted(
+                genre_tracks.keys(),
+                key=lambda g: (-genre_plays.get(g, 0), -len(genre_tracks[g]), g.casefold()),
+            )[:10]
+            total_metric = max(1, sum(genre_plays.get(g, 0) for g in ranked_names))
+        else:
+            ranked_names = sorted(
+                genre_tracks.keys(),
+                key=lambda g: (-len(genre_tracks[g]), g.casefold()),
+            )[:10]
+            total_metric = max(1, sum(len(genre_tracks[g]) for g in ranked_names))
 
         shelf = _HomeShelf(
-            title=shelf_title,
-            subtitle=shelf_sub,
-            action_label="Ver gênero" if nav_genre else "",
-            on_action=(lambda g=nav_genre: self.emit("navigate-genre", g)) if nav_genre else None,
-        )
-        for alb in related:
-            shelf.append_card(self._make_album_card(alb, cover_size=_SHELF_COVER_SIZE))
-        return shelf
-
-    def _build_more_from_artist_shelf(
-        self,
-        recent_played: list[tuple[str, Album | Playlist | Track]],
-        most_played_albums: list[Album],
-    ) -> _HomeShelf | None:
-        by_artist: dict[str, list[Album]] = defaultdict(list)
-        for alb in self._library.albums:
-            if not alb.artist or alb.is_compilation:
-                continue
-            by_artist[alb.artist].append(alb)
-
-        eligible = {art: albs for art, albs in by_artist.items() if len(albs) >= 2}
-        if not eligible:
-            return None
-
-        chosen_artist = ""
-        for kind, obj in recent_played:
-            cand = ""
-            if kind == "album" and isinstance(obj, Album):
-                cand = obj.artist
-            elif kind == "track" and isinstance(obj, Track):
-                cand = obj.artist
-            if cand in eligible:
-                chosen_artist = cand
-                break
-
-        if not chosen_artist:
-            for alb in most_played_albums:
-                if alb.artist in eligible:
-                    chosen_artist = alb.artist
-                    break
-
-        if not chosen_artist:
-            chosen_artist = max(
-                eligible.keys(),
-                key=lambda a: (len(eligible[a]), sum(len(x.tracks) for x in eligible[a])),
-            )
-
-        artist_albums = sorted(
-            eligible[chosen_artist],
-            key=lambda a: (a.year, a.added_order),
-            reverse=True,
-        )
-        shelf = _HomeShelf(
-            title=f"Mais de {chosen_artist}",
-            action_label="Ver artista",
-            on_action=lambda art=chosen_artist: self.emit("navigate-artist", art),
-        )
-        for alb in artist_albums[:14]:
-            shelf.append_card(self._make_album_card(alb, cover_size=_SHELF_COVER_SIZE))
-        return shelf
-
-    def _build_rediscovery_shelf(
-        self,
-        rediscovery_albums: list[Album],
-        recent_added_albums: list[Album],
-    ) -> _HomeShelf | None:
-        if len(rediscovery_albums) >= 2:
-            shelf = _HomeShelf(
-                title="Redescoberta",
-                subtitle="Faz tempo que não tocam por aqui",
-            )
-            for alb in rediscovery_albums[:12]:
-                shelf.append_card(self._make_album_card(alb, cover_size=_SHELF_COVER_SIZE))
-            return shelf
-
-        if len(recent_added_albums) >= 6:
-            recent_top_ids = {a.album_id for a in recent_added_albums[:6]}
-            older = [
-                a for a in reversed(recent_added_albums) if a.album_id not in recent_top_ids
-            ][:12]
-            if len(older) >= 2:
-                shelf = _HomeShelf(
-                    title="Redescoberta",
-                    subtitle="Guardados há mais tempo na biblioteca",
-                )
-                for alb in older:
-                    shelf.append_card(self._make_album_card(alb, cover_size=_SHELF_COVER_SIZE))
-                return shelf
-        return None
-
-    def _build_genres_shelf(self) -> _HomeShelf | None:
-        genre_tracks: dict[str, list[Track]] = defaultdict(list)
-        genre_album_ids: dict[str, set[str]] = defaultdict(set)
-        for trk in self._library.tracks:
-            g = trk.genre.strip()
-            if not g:
-                continue
-            genre_tracks[g].append(trk)
-            if trk.album_id:
-                genre_album_ids[g].add(trk.album_id)
-
-        if len(genre_tracks) < 3:
-            return None
-
-        top_genres = sorted(
-            genre_tracks.keys(),
-            key=lambda g: (len(genre_tracks[g]), natural_sort_key(g)),
-            reverse=True,
-        )[:12]
-
-        shelf = _HomeShelf(
-            title="Explorar por Gênero",
-            action_label="Ver tudo",
+            title="Seus Gêneros",
+            action_label="Ver todos",
             on_action=lambda: self.emit("navigate-view", "genres"),
+            card_spacing=12,
         )
-        for gname in top_genres:
-            trks = genre_tracks[gname]
-            n_alb = len(genre_album_ids[gname])
-            a_word = "álbum" if n_alb == 1 else "álbuns"
-            t_word = "faixa" if len(trks) == 1 else "faixas"
-            card = _HomeCard(
-                title=gname,
-                subtitle=f"{n_alb} {a_word} • {len(trks)} {t_word}",
-                cover_size=_SHELF_COVER_SIZE,
-                on_open=lambda g=gname: self.emit("navigate-genre", g),
-                on_play=lambda ts=trks: self._play_tracks(ts),
-                on_shuffle=lambda ts=trks: self._player.play_shuffled(ts),
-                on_right_click=lambda w, x, y, g=gname, ts=trks: self._on_genre_right_click(w, g, ts, x, y),
-                search_text=gname,
+        for rank, gname in enumerate(ranked_names, start=1):
+            ts = genre_tracks.get(gname, [])
+            count = genre_plays.get(gname, 0) if by_plays else len(ts)
+            frac = (count / total_metric) if count > 0 else 0.0
+            pct = frac * 100.0
+            shelf.append_card(
+                _GenreBentoCard(
+                    rank=rank,
+                    genre_name=gname,
+                    count=count,
+                    track_count=len(ts),
+                    album_count=len(genre_album_ids.get(gname, set())),
+                    fraction=frac,
+                    pct=pct,
+                    by_plays=by_plays,
+                    on_open=lambda g: self.emit("navigate-genre", g),
+                    on_right_click=lambda w, x, y, g=gname, trks=ts: self._on_genre_right_click(
+                        w, g, trks, x, y
+                    ),
+                )
             )
-            card.load_genre_cover(gname)
-            shelf.append_card(card)
         return shelf
 
     # ------------------------------------------------------------------
@@ -889,8 +2036,8 @@ class HomeView(Adw.Bin):
             subtitle=" • ".join(sub_parts),
             meta_caption=" • ".join(meta_parts),
             on_open=lambda aid=album.album_id: self.emit("navigate-album", aid),
-            on_play=lambda a=album: self._play_album(a),
-            on_shuffle=(lambda a=album: self._player.play_shuffled(a.tracks)) if album.tracks else None,
+            on_play=lambda a=album: self._play_album(a, shuffle=False),
+            on_shuffle=(lambda a=album: self._play_album(a, shuffle=True)) if album.tracks else None,
             on_right_click=lambda w, x, y, a=album: self._on_album_right_click(w, a, x, y),
             content_rating=album.content_rating,
             search_text=f"{eyebrow} {album.title} {album.artist} {album.genre} {album.year}",
@@ -899,7 +2046,7 @@ class HomeView(Adw.Bin):
         return card
 
     def _make_featured_playlist_card(self, playlist: Playlist, eyebrow: str) -> _FeaturedPosterCard:
-        sub = self._format_playlist_subtitle(playlist, featured=True)
+        sub = self._format_playlist_subtitle(playlist)
         card = _FeaturedPosterCard(
             eyebrow=eyebrow,
             title=playlist.name,
@@ -911,70 +2058,33 @@ class HomeView(Adw.Bin):
             search_text=f"{eyebrow} {playlist.name} {playlist.description} {sub}",
         )
         card.load_playlist_poster(playlist)
-        self._playlist_cards[playlist.playlist_id].append((True, card))
+        self._playlist_cards[playlist.playlist_id].append(card)
         return card
 
-    def _make_album_card(self, album: Album, cover_size: int) -> _HomeCard:
-        card = _HomeCard(
-            title=album.title,
-            subtitle=album.artist,
-            cover_size=cover_size,
-            on_open=lambda aid=album.album_id: self.emit("navigate-album", aid),
-            on_play=lambda a=album: self._play_album(a),
-            on_shuffle=(lambda a=album: self._player.play_shuffled(a.tracks)) if album.tracks else None,
-            on_right_click=lambda w, x, y, a=album: self._on_album_right_click(w, a, x, y),
-            content_rating=album.content_rating,
-            search_text=f"{album.title} {album.artist} {album.genre} {album.year}",
-        )
-        card.load_media_cover(album)
-        return card
-
-    def _make_playlist_card(self, playlist: Playlist, cover_size: int) -> _HomeCard:
-        sub = self._format_playlist_subtitle(playlist, featured=False)
-        card = _HomeCard(
-            title=playlist.name,
-            subtitle=sub,
-            cover_size=cover_size,
-            on_open=lambda pl=playlist: self.emit("navigate-playlist", pl),
-            on_play=(lambda pl=playlist: self._play_playlist(pl)) if playlist.tracks else None,
-            on_shuffle=(lambda pl=playlist: self._shuffle_playlist(pl)) if playlist.tracks else None,
-            on_right_click=lambda w, x, y, pl=playlist: self._on_playlist_right_click(w, pl, x, y),
-            search_text=f"{playlist.name} {playlist.description} {sub}",
-        )
-        card.load_playlist_cover(playlist)
-        self._playlist_cards[playlist.playlist_id].append((False, card))
-        return card
-
-    def _shuffle_playlist(self, playlist: Playlist) -> None:
-        if playlist.tracks:
-            self._player.play_shuffled(playlist.tracks)
-            self._library.record_recent_playback(playlist=playlist)
-
-    def _make_track_card(self, track: Track, cover_size: int) -> _HomeCard:
-        card = _HomeCard(
-            title=track.title,
-            subtitle=track.artist,
-            cover_size=cover_size,
-            on_open=lambda aid=track.album_id, t=track: (
-                self.emit("navigate-album", aid) if aid else self._play_track(t)
-            ),
-            on_play=lambda t=track: self._play_track(t),
-            on_right_click=lambda w, x, y, t=track: self._track_menu.popup(w, x, y, t),
-            content_rating=track.content_rating,
-            search_text=f"{track.title} {track.artist} {track.album} {track.genre}",
-        )
-        card.load_media_cover(track)
-        return card
-
-    def _play_album(self, album: Album) -> None:
-        if album.tracks:
+    def _play_album(self, album: Album, *, shuffle: bool = False) -> None:
+        if not album.tracks:
+            return
+        if shuffle:
+            self._player.play_shuffled(album.tracks)
+        else:
             self._player.set_shuffle(False)
             self._player.set_queue(album.tracks, start_index=0, autoplay=True)
+
+    def _play_artist(self, artist_name: str) -> None:
+        tracks = [t for t in self._library.tracks if t.artist == artist_name]
+        if tracks:
+            self._player.set_shuffle(False)
+            self._player.set_queue(tracks, start_index=0, autoplay=True)
 
     def _play_playlist(self, playlist: Playlist) -> None:
         if playlist.tracks:
             self._player.set_shuffle(False)
             self._player.set_queue(playlist.tracks, start_index=0, autoplay=True)
+            self._library.record_recent_playback(playlist=playlist)
+
+    def _shuffle_playlist(self, playlist: Playlist) -> None:
+        if playlist.tracks:
+            self._player.play_shuffled(playlist.tracks)
             self._library.record_recent_playback(playlist=playlist)
 
     def _play_track(self, track: Track) -> None:
@@ -1026,6 +2136,11 @@ class HomeView(Adw.Bin):
         nav_sec.append("Ir para o Artista", "home-alb.go-artist")
         menu.append_section(None, nav_sec)
 
+        if any(t.uri for t in album.tracks):
+            danger_sec = Gio.Menu()
+            danger_sec.append("Remover Álbum da Biblioteca…", "home-alb.remove-library")
+            menu.append_section(None, danger_sec)
+
         popup_context_menu(
             anchor_widget=widget,
             x=x,
@@ -1071,10 +2186,16 @@ class HomeView(Adw.Bin):
     ) -> None:
         self._ctx_genre = (genre_name, list(tracks))
         menu = Gio.Menu()
-        queue_sec = Gio.Menu()
-        queue_sec.append("Reproduzir a Seguir", "home-genre.play-next")
-        queue_sec.append("Reproduzir por Último", "home-genre.play-later")
-        menu.append_section(None, queue_sec)
+        if tracks:
+            play_sec = Gio.Menu()
+            play_sec.append("Reproduzir", "home-genre.play")
+            play_sec.append("Reproduzir em Ordem Aleatória", "home-genre.shuffle")
+            menu.append_section(None, play_sec)
+
+            queue_sec = Gio.Menu()
+            queue_sec.append("Reproduzir a Seguir", "home-genre.play-next")
+            queue_sec.append("Reproduzir por Último", "home-genre.play-later")
+            menu.append_section(None, queue_sec)
 
         nav_sec = Gio.Menu()
         nav_sec.append("Explorar Gênero", "home-genre.open")
@@ -1090,11 +2211,11 @@ class HomeView(Adw.Bin):
 
     def _on_ctx_album_play(self, *_a: object) -> None:
         if self._ctx_album is not None:
-            self._play_album(self._ctx_album)
+            self._play_album(self._ctx_album, shuffle=False)
 
     def _on_ctx_album_shuffle(self, *_a: object) -> None:
-        if self._ctx_album is not None and self._ctx_album.tracks:
-            self._player.play_shuffled(self._ctx_album.tracks)
+        if self._ctx_album is not None:
+            self._play_album(self._ctx_album, shuffle=True)
 
     def _on_ctx_album_play_next(self, *_a: object) -> None:
         if self._ctx_album is not None and self._ctx_album.tracks:
@@ -1145,14 +2266,30 @@ class HomeView(Adw.Bin):
         if self._ctx_album is not None and self._ctx_album.artist:
             self.emit("navigate-artist", self._ctx_album.artist)
 
+    def _on_ctx_album_remove_library(self, *_a: object) -> None:
+        alb = self._ctx_album
+        if alb is None or not alb.tracks:
+            return
+        parent = self.get_root()
+        if not isinstance(parent, Gtk.Window):
+            return
+        n = len(alb.tracks)
+        confirm_remove_tracks_dialog(
+            parent=parent,
+            library=self._library,
+            player=self._player,
+            tracks=list(alb.tracks),
+            subject_label=f'o álbum "{alb.title}" ({n} {"música" if n == 1 else "músicas"})',
+            on_toast=lambda msg: self.emit("toast-requested", msg),
+        )
+
     def _on_ctx_pl_play(self, *_a: object) -> None:
         if self._ctx_playlist is not None:
             self._play_playlist(self._ctx_playlist)
 
     def _on_ctx_pl_shuffle(self, *_a: object) -> None:
-        if self._ctx_playlist is not None and self._ctx_playlist.tracks:
-            self._player.play_shuffled(self._ctx_playlist.tracks)
-            self._library.record_recent_playback(playlist=self._ctx_playlist)
+        if self._ctx_playlist is not None:
+            self._shuffle_playlist(self._ctx_playlist)
 
     def _on_ctx_pl_play_next(self, *_a: object) -> None:
         if self._ctx_playlist is not None and self._ctx_playlist.tracks:

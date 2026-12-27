@@ -12,8 +12,10 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("GObject", "2.0")
+gi.require_version("Graphene", "1.0")
+gi.require_version("Gsk", "4.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk
 
 from rondino import APP_ID, APP_NAME
 from rondino.artwork import shutdown_artwork_pool
@@ -60,6 +62,188 @@ VIEW_TITLES: dict[str, str] = {
     "all-playlists": "Todas as Playlists",
 }
 
+_SURFACE_TINT_TRANSITION_SECONDS = 0.44
+
+
+class _SurfaceTintBackdrop(Gtk.Widget):
+    """Zero-CSS-recalc GPU backdrop with smooth color crossfade for Album Detail & Lyrics Drawer."""
+
+    def __init__(self, mode: str = "album") -> None:
+        super().__init__(hexpand=True, vexpand=True, can_target=False)
+        self._mode = mode  # "album" | "drawer"
+        self._style_manager = Adw.StyleManager.get_default()
+        self._style_manager.connect("notify::dark", self._on_theme_changed)
+
+        neutral: list[RGB] = [(0.16, 0.16, 0.18)] * 4
+        self._from_pal: list[RGB] = list(neutral)
+        self._to_pal: list[RGB] = list(neutral)
+        self._cur_pal: list[RGB] = list(neutral)
+        self._from_alpha: float = 0.0
+        self._to_alpha: float = 0.0
+        self._cur_alpha: float = 0.0
+        self._progress: float = 1.0
+        self._tick_id: int = 0
+        self._last_time_us: int = 0
+        self._cached_tuned: tuple[bool, RGB, RGB, RGB, RGB] | None = None
+
+        self.connect("map", lambda *_a: self._sync_tick())
+        self.connect("unmap", lambda *_a: self._stop_tick())
+
+    def _on_theme_changed(self, *_a: object) -> None:
+        self._cached_tuned = None
+        self.queue_draw()
+
+    def set_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
+        has_pal = bool(palette and len(palette) >= 2)
+        if has_pal:
+            target_pal = normalize_surface_palette(palette)
+            target_alpha = 1.0
+        else:
+            target_pal = list(self._cur_pal)
+            target_alpha = 0.0
+
+        if not animate or not self.get_mapped():
+            self._from_pal = list(target_pal)
+            self._to_pal = list(target_pal)
+            self._cur_pal = list(target_pal)
+            self._from_alpha = self._to_alpha = self._cur_alpha = target_alpha
+            self._progress = 1.0
+            self._cached_tuned = None
+            self.queue_draw()
+            return
+
+        if self._cur_alpha <= 0.01 and target_alpha > 0.0:
+            self._from_pal = list(target_pal)
+        else:
+            self._from_pal = list(self._cur_pal)
+        self._to_pal = list(target_pal)
+        self._from_alpha = self._cur_alpha
+        self._to_alpha = target_alpha
+        self._progress = 0.0
+        self._cached_tuned = None
+        self._sync_tick()
+        self.queue_draw()
+
+    def pause_animation(self) -> None:
+        self._stop_tick()
+
+    def _stop_tick(self) -> None:
+        if self._tick_id != 0:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        self._last_time_us = 0
+
+    def _sync_tick(self) -> None:
+        if self.get_mapped() and self._progress < 1.0 and self._tick_id == 0:
+            self._last_time_us = GLib.get_monotonic_time()
+            self._tick_id = self.add_tick_callback(self._on_tick)
+        elif not self.get_mapped() or self._progress >= 1.0:
+            self._stop_tick()
+
+    def _on_tick(self, _widget: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
+        if not self.get_mapped() or self._progress >= 1.0:
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+
+        now_us = clock.get_frame_time()
+        dt = 0.0
+        if self._last_time_us > 0:
+            dt = max(0.0, min(0.1, (now_us - self._last_time_us) / 1_000_000.0))
+        self._last_time_us = now_us
+
+        self._progress = min(1.0, self._progress + dt / _SURFACE_TINT_TRANSITION_SECONDS)
+        inv = 1.0 - self._progress
+        t = 1.0 - inv * inv * inv
+
+        self._cur_pal = [
+            (
+                self._from_pal[i][0] + (self._to_pal[i][0] - self._from_pal[i][0]) * t,
+                self._from_pal[i][1] + (self._to_pal[i][1] - self._from_pal[i][1]) * t,
+                self._from_pal[i][2] + (self._to_pal[i][2] - self._from_pal[i][2]) * t,
+            )
+            for i in range(4)
+        ]
+        self._cur_alpha = self._from_alpha + (self._to_alpha - self._from_alpha) * t
+        self._cached_tuned = None
+        self.queue_draw()
+
+        if self._progress >= 1.0:
+            self._tick_id = 0
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
+        a = self._cur_alpha
+        if a <= 0.005:
+            return
+        w = float(self.get_width())
+        h = float(self.get_height())
+        if w <= 0 or h <= 0:
+            return
+
+        is_dark = self._style_manager.get_dark()
+        cached = self._cached_tuned
+        if cached is None or cached[0] != is_dark:
+            c_base = tune_surface_color(
+                self._cur_pal[0], is_dark=is_dark, sat_mult=0.88, val_cap=0.22, val_floor=0.10
+            )
+            c_pri = tune_surface_color(
+                self._cur_pal[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30
+            )
+            c_sec = tune_surface_color(
+                self._cur_pal[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.64, val_floor=0.28
+            )
+            c_acc = tune_surface_color(
+                self._cur_pal[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.60, val_floor=0.26
+            )
+            cached = (is_dark, c_base, c_pri, c_sec, c_acc)
+            self._cached_tuned = cached
+
+        _dark, (dr, dg, db), (pr, pg, pb), (sr, sg, sb), (ar, ag, ab) = cached
+        rect = Graphene.Rect().init(0.0, 0.0, w, h)
+
+        # Base wash tinted with dominant color
+        base_alpha = (0.72 if is_dark else 0.14) * a
+        snapshot.append_color(Gdk.RGBA(red=dr, green=dg, blue=db, alpha=base_alpha), rect)
+
+        # Two soft radial color clouds (exact visual match with unified palette)
+        if self._mode == "drawer":
+            clouds = (
+                (0.22, 0.14, 0.62, pr, pg, pb, (0.42 if is_dark else 0.24) * a),
+                (0.82, 0.84, 0.64, sr, sg, sb, (0.36 if is_dark else 0.20) * a),
+            )
+        else:
+            clouds = (
+                (0.18, 0.18, 0.56, pr, pg, pb, (0.44 if is_dark else 0.24) * a),
+                (0.82, 0.24, 0.58, sr, sg, sb, (0.34 if is_dark else 0.18) * a),
+            )
+
+        diag = max(w, h)
+        for cx, cy, rf, cr, cg, cb, alpha in clouds:
+            center = Graphene.Point().init(w * cx, h * cy)
+            rad = diag * rf
+            s0 = Gsk.ColorStop()
+            s0.offset = 0.0
+            s0.color = Gdk.RGBA(red=cr, green=cg, blue=cb, alpha=alpha)
+            s1 = Gsk.ColorStop()
+            s1.offset = 1.0
+            s1.color = Gdk.RGBA(red=cr, green=cg, blue=cb, alpha=0.0)
+            snapshot.append_radial_gradient(rect, center, rad, rad, 0.0, 1.0, [s0, s1])
+
+        # Gentle vertical atmospheric gradient
+        p0 = Graphene.Point().init(0.0, 0.0)
+        p1 = Graphene.Point().init(w * 0.08, h)
+        gs0 = Gsk.ColorStop()
+        gs0.offset = 0.0
+        gs0.color = Gdk.RGBA(red=ar, green=ag, blue=ab, alpha=(0.22 if is_dark else 0.14) * a)
+        gs1 = Gsk.ColorStop()
+        gs1.offset = 0.48
+        gs1.color = Gdk.RGBA(red=dr, green=dg, blue=db, alpha=(0.34 if is_dark else 0.08) * a)
+        gs2 = Gsk.ColorStop()
+        gs2.offset = 1.0
+        gs2.color = Gdk.RGBA(red=dr, green=dg, blue=db, alpha=(0.16 if is_dark else 0.02) * a)
+        snapshot.append_linear_gradient(rect, p0, p1, [gs0, gs1, gs2])
+
 
 class RondinoWindow(Adw.ApplicationWindow):
     """Main window following GNOME HIG with floating Apple Music bottom player bar."""
@@ -99,25 +283,18 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._syncing_drawer = False
         self._navigating_programmatically = False
         self._search_debounce_id: int = 0
+        self._prewarm_timers: list[int] = []
         self._active_search_query: str = ""
         self._back_stack: list[tuple[str, str, str]] = []
         self._in_background: bool = False
         self._force_quit: bool = False
         self._is_shutdown: bool = False
         self._in_now_playing: bool = False
-        self._tint_css_provider = Gtk.CssProvider()
         self._tint_token: int = 0
         self._active_tint_palette: list[RGB] | None = None
         self._album_tint_token: int = 0
         self._album_tint_palette: list[RGB] | None = None
         self._album_tint_cover_path: str = ""
-        display = Gdk.Display.get_default()
-        if display is not None:
-            Gtk.StyleContext.add_provider_for_display(
-                display,
-                self._tint_css_provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-            )
         self._style_manager = Adw.StyleManager.get_default()
         self._style_manager.connect("notify::dark", lambda *_a: self._apply_dynamic_tint_css())
 
@@ -253,8 +430,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self.connect("notify::fullscreened", self._on_window_fullscreened_changed)
 
         self._stage_stack = Gtk.Stack(
-            transition_type=Gtk.StackTransitionType.CROSSFADE,
-            transition_duration=220,
+            transition_type=Gtk.StackTransitionType.SLIDE_UP_DOWN,
+            transition_duration=320,
             hhomogeneous=False,
             vhomogeneous=False,
             vexpand=True,
@@ -265,6 +442,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._stage_stack.set_visible_child_name("main")
 
         self._root_overlay = Gtk.Overlay(child=self._stage_stack)
+        self._drop_overlay = self._build_drop_overlay()
+        self._root_overlay.add_overlay(self._drop_overlay)
         self.set_content(self._root_overlay)
 
         # Smooth spring-animated sidebar collapse below 820sp (keeps content spacious!)
@@ -286,6 +465,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         drop_target.set_gtypes([Gdk.FileList.__gtype__, Gio.File.__gtype__])
         drop_target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         drop_target.connect("accept", self._on_files_drop_accept)
+        drop_target.connect("enter", self._on_files_drop_enter)
+        drop_target.connect("leave", self._on_files_drop_leave)
         drop_target.connect("drop", self._on_files_dropped)
         self.add_controller(drop_target)
 
@@ -295,6 +476,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._sidebar.select_item(self._prefs.startup_view)
         self._sync_zoom_controls()
         self._try_restore_playback_session()
+        self._start_background_prewarm()
 
     # ------------------------------------------------------------------
     # Sidebar Pane (GNOME HIG: Search left, Title center, Hamburger right)
@@ -392,12 +574,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         actions_section.append("Nova Playlist", "win.new-playlist")
         actions_section.append("Nova Playlist Inteligente", "win.new-smart-playlist")
         actions_section.append("Nova Pasta de Playlists…", "win.new-folder")
-        actions_section.append("Importar Playlist (.m3u)…", "win.import-m3u")
         self._primary_menu.append_section(None, actions_section)
-
-        insights_section = Gio.Menu()
-        insights_section.append("Resumo de Audição", "win.replay-stats")
-        self._primary_menu.append_section(None, insights_section)
 
         app_section = Gio.Menu()
         app_section.append("Configurações", "win.preferences")
@@ -433,10 +610,6 @@ class RondinoWindow(Adw.ApplicationWindow):
         import_m3u_action = Gio.SimpleAction.new("import-m3u", None)
         import_m3u_action.connect("activate", lambda *_a: self._open_import_m3u_dialog())
         self.add_action(import_m3u_action)
-
-        replay_action = Gio.SimpleAction.new("replay-stats", None)
-        replay_action.connect("activate", lambda *_a: self._open_replay_dialog())
-        self.add_action(replay_action)
 
         prefs_action = Gio.SimpleAction.new("preferences", None)
         prefs_action.connect("activate", lambda *_a: self._open_preferences_dialog())
@@ -573,7 +746,13 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         self._toast_overlay = Adw.ToastOverlay(child=self._main_overlay)
         content_toolbar.set_content(self._toast_overlay)
-        return content_toolbar
+
+        self._album_tint_backdrop = _SurfaceTintBackdrop(mode="album")
+        content_wrap = Gtk.Overlay(child=self._album_tint_backdrop)
+        content_wrap.add_css_class("rondino-surface-backdrop")
+        content_wrap.add_overlay(content_toolbar)
+        content_wrap.set_measure_overlay(content_toolbar, True)
+        return content_wrap
 
     def _build_right_drawer_panel(self) -> Gtk.Widget:
         """Full-height overlay drawer panel (Lyrics & Up Next) floating over the entire window."""
@@ -615,6 +794,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._drawer_stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             transition_duration=150,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -623,7 +804,13 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._drawer_stack.set_visible_child_name("lyrics")
 
         drawer_toolbar.set_content(self._drawer_stack)
-        return drawer_toolbar
+
+        self._drawer_tint_backdrop = _SurfaceTintBackdrop(mode="drawer")
+        drawer_wrap = Gtk.Overlay(child=self._drawer_tint_backdrop)
+        drawer_wrap.add_css_class("rondino-surface-backdrop")
+        drawer_wrap.add_overlay(drawer_toolbar)
+        drawer_wrap.set_measure_overlay(drawer_toolbar, True)
+        return drawer_wrap
 
     def _build_content_stack(self) -> Gtk.Stack:
         stack = Gtk.Stack(
@@ -641,6 +828,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._home_view = HomeView(
             library=self._library,
             player=self._player,
+            zoom_level=self._view_zooms["playlist"],
+            show_track_covers=self._prefs.show_track_covers,
         )
         self._recent_view = AlbumsView(
             albums=recent_albums,
@@ -695,6 +884,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             on_open_playlist=self._open_playlist,
             on_create_playlist=self._on_create_playlist_requested,
             on_create_smart_playlist=self._on_create_smart_playlist_requested,
+            on_import_playlist=self._open_import_m3u_dialog,
             on_edit_playlist=self.open_edit_playlist_dialog,
             on_delete_playlist=self.confirm_delete_playlist,
             zoom_level=self._view_zooms["all-playlists"],
@@ -723,6 +913,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._home_view.connect("navigate-artist", lambda _v, artist: self.navigate_to_artist(artist))
         self._home_view.connect("navigate-genre", lambda _v, genre: self.navigate_to_genre(genre))
         self._home_view.connect("navigate-view", lambda _v, vid: self.navigate_to_view(vid))
+        self._home_view.connect("detail-changed", self._on_home_detail_changed)
         self._home_view.connect("open-preferences", lambda _v: self._open_preferences_dialog())
         self._home_view.connect("toast-requested", lambda _v, msg: self.show_toast(msg))
         self._home_view.connect(
@@ -792,9 +983,11 @@ class RondinoWindow(Adw.ApplicationWindow):
             on_folders_changed=self._on_music_folders_changed,
             on_show_track_covers_changed=self._on_show_track_covers_changed,
             player=self._player,
+            library=self._library,
             on_open_maintenance=self._open_maintenance_dialog,
             on_sidebar_changed=self._on_sidebar_prefs_changed,
             on_visual_prefs_changed=self._on_visual_prefs_changed,
+            on_toast=self.show_toast,
         )
         dialog.present(self)
 
@@ -847,6 +1040,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             self._playlist_detail_view.table,
         ):
             table.set_show_covers(show)
+        self._home_view.set_show_track_covers(show)
 
     def _on_music_folders_changed(self, folders: list[str], on_done=None) -> None:
         self._library.set_music_dirs_async([Path(p) for p in folders], on_done=on_done)
@@ -879,6 +1073,10 @@ class RondinoWindow(Adw.ApplicationWindow):
         table.connect(
             "create-playlist-with-track",
             lambda _t, trk: self._on_create_playlist_requested(initial_track=trk),
+        )
+        table.connect(
+            "create-playlist-with-tracks",
+            lambda _t, trks: self._on_create_playlist_requested(initial_tracks=trks),
         )
 
     def show_toast(self, message: str) -> None:
@@ -1021,157 +1219,28 @@ class RondinoWindow(Adw.ApplicationWindow):
             self._drawer_toolbar.add_css_class("lyrics-tinted")
         else:
             self._drawer_toolbar.remove_css_class("lyrics-tinted")
-
-    @staticmethod
-    def _clamp_tint_rgb(rgb: RGB, *, is_dark: bool) -> tuple[int, int, int]:
-        """Regulate saturation & luminance so bright/pastel covers never hurt text contrast."""
-        h, s, v = colorsys.rgb_to_hsv(*rgb)
-        if is_dark:
-            s = min(0.76, max(0.18, s))
-            v = min(0.56, max(0.18, v))
-        else:
-            s = min(0.62, max(0.18, s))
-            v = min(0.74, max(0.38, v))
-        r, g, b = colorsys.hsv_to_rgb(h, s, v)
-        return (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+        if hasattr(self, "_drawer_tint_backdrop"):
+            self._drawer_tint_backdrop.set_palette(
+                self._active_tint_palette if show_lyrics_tint else None,
+                animate=True,
+            )
 
     def _apply_dynamic_tint_css(self) -> None:
-        is_dark = self._style_manager.get_dark()
-        css_chunks: list[str] = []
-
-        # 1. Playing track tint -> Floating Player Bar (GPU) & Lyrics Drawer (unified palette!)
+        """Apply unified GPU surface tinting without triggering display-wide CSS restyles."""
         palette = self._active_tint_palette
         has_track_tint = bool(palette and len(palette) >= 2)
-        if has_track_tint and palette is not None:
-            norm = normalize_surface_palette(palette)
-            dr, dg, db = rgb_to_u8(
-                tune_surface_color(norm[0], is_dark=is_dark, sat_mult=0.88, val_cap=0.22, val_floor=0.10)
-            )
-            pr, pg, pb = rgb_to_u8(
-                tune_surface_color(norm[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30)
-            )
-            sr, sg, sb = rgb_to_u8(
-                tune_surface_color(norm[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.64, val_floor=0.28)
-            )
-            ar, ag, ab = rgb_to_u8(
-                tune_surface_color(norm[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.60, val_floor=0.26)
-            )
-            if is_dark:
-                css_chunks.append(
-                    f"""
-.floating-player-bar.has-track-tint {{
-    border-color: rgba({sr}, {sg}, {sb}, 0.34);
-}}
-.right-drawer-surface.lyrics-tinted {{
-    background-color: mix(@window_bg_color, rgb({dr}, {dg}, {db}), 0.72);
-    background-image:
-        radial-gradient(ellipse at 22% 14%, rgba({pr}, {pg}, {pb}, 0.42) 0%, transparent 62%),
-        radial-gradient(ellipse at 82% 84%, rgba({sr}, {sg}, {sb}, 0.36) 0%, transparent 64%),
-        linear-gradient(
-            170deg,
-            rgba({ar}, {ag}, {ab}, 0.24) 0%,
-            rgba({dr}, {dg}, {db}, 0.36) 60%,
-            rgba({dr}, {dg}, {db}, 0.20) 100%
-        );
-    border-left-color: rgba({sr}, {sg}, {sb}, 0.28);
-}}
-"""
-                )
-            else:
-                css_chunks.append(
-                    f"""
-.floating-player-bar.has-track-tint {{
-    border-color: rgba({pr}, {pg}, {pb}, 0.28);
-}}
-.right-drawer-surface.lyrics-tinted {{
-    background-color: mix(@window_bg_color, rgb({dr}, {dg}, {db}), 0.14);
-    background-image:
-        radial-gradient(ellipse at 22% 14%, rgba({pr}, {pg}, {pb}, 0.24) 0%, transparent 62%),
-        radial-gradient(ellipse at 82% 84%, rgba({sr}, {sg}, {sb}, 0.20) 0%, transparent 64%),
-        linear-gradient(
-            170deg,
-            rgba({ar}, {ag}, {ab}, 0.14) 0%,
-            rgba({dr}, {dg}, {db}, 0.08) 60%,
-            rgba({dr}, {dg}, {db}, 0.03) 100%
-        );
-    border-left-color: rgba({pr}, {pg}, {pb}, 0.22);
-}}
-"""
-                )
-
-        # 2. Viewed Album Detail tint -> Right Content Pane + soft bottom dissolve (unified palette!)
         alb_pal = self._album_tint_palette
         has_album_tint = bool(alb_pal and len(alb_pal) >= 2)
-        if has_album_tint and alb_pal is not None:
-            anorm = normalize_surface_palette(alb_pal)
-            adr, adg, adb = rgb_to_u8(
-                tune_surface_color(anorm[0], is_dark=is_dark, sat_mult=0.88, val_cap=0.22, val_floor=0.10)
-            )
-            apr, apg, apb = rgb_to_u8(
-                tune_surface_color(anorm[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30)
-            )
-            asr, asg, asb = rgb_to_u8(
-                tune_surface_color(anorm[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.64, val_floor=0.28)
-            )
-            aar, aag, aab = rgb_to_u8(
-                tune_surface_color(anorm[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.60, val_floor=0.26)
-            )
-            if is_dark:
-                css_chunks.append(
-                    f"""
-toolbarview.rondino-content-surface.album-detail-tinted {{
-    background-color: mix(@window_bg_color, rgb({adr}, {adg}, {adb}), 0.72);
-    background-image:
-        radial-gradient(ellipse at 18% 18%, rgba({apr}, {apg}, {apb}, 0.44) 0%, transparent 56%),
-        radial-gradient(ellipse at 82% 24%, rgba({asr}, {asg}, {asb}, 0.34) 0%, transparent 58%),
-        linear-gradient(
-            175deg,
-            rgba({aar}, {aag}, {aab}, 0.22) 0%,
-            rgba({adr}, {adg}, {adb}, 0.34) 44%,
-            rgba({adr}, {adg}, {adb}, 0.16) 100%
-        );
-}}
-toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
-    background-image: linear-gradient(
-        to top,
-        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.84) 0%,
-        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.42) 48%,
-        rgba({int(round(adr * 0.45))}, {int(round(adg * 0.45))}, {int(round(adb * 0.45))}, 0.0) 100%
-    );
-}}
-"""
-                )
-            else:
-                css_chunks.append(
-                    f"""
-toolbarview.rondino-content-surface.album-detail-tinted {{
-    background-color: mix(@window_bg_color, rgb({adr}, {adg}, {adb}), 0.14);
-    background-image:
-        radial-gradient(ellipse at 18% 18%, rgba({apr}, {apg}, {apb}, 0.24) 0%, transparent 56%),
-        radial-gradient(ellipse at 82% 24%, rgba({asr}, {asg}, {asb}, 0.18) 0%, transparent 58%),
-        linear-gradient(
-            175deg,
-            rgba({aar}, {aag}, {aab}, 0.14) 0%,
-            rgba({adr}, {adg}, {adb}, 0.08) 44%,
-            rgba({adr}, {adg}, {adb}, 0.02) 100%
-        );
-}}
-toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
-    background-image: linear-gradient(
-        to top,
-        alpha(@window_bg_color, 0.78) 0%,
-        alpha(@window_bg_color, 0.38) 48%,
-        alpha(@window_bg_color, 0.0) 100%
-    );
-}}
-"""
-                )
 
-        self._tint_css_provider.load_from_string("\n".join(css_chunks))
         if hasattr(self, "_floating_player"):
             self._floating_player.set_tinted(has_track_tint)
             self._floating_player.set_tint_palette(palette if has_track_tint else None)
         self._sync_drawer_tint_class()
+        if hasattr(self, "_album_tint_backdrop"):
+            self._album_tint_backdrop.set_palette(
+                alb_pal if has_album_tint else None,
+                animate=True,
+            )
         if hasattr(self, "_content_toolbar"):
             if has_album_tint:
                 self._content_toolbar.add_css_class("album-detail-tinted")
@@ -1196,15 +1265,23 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
     # Per-View Independent 3-level Zoom Control (in Sidebar Hamburger Menu)
     # ------------------------------------------------------------------
 
+    def _is_zoom_supported(self) -> bool:
+        name = self._content_stack.get_visible_child_name() or "albums"
+        if name == "home":
+            return self._home_view.in_detail
+        return True
+
     def _active_zoom_key(self) -> str:
         name = self._content_stack.get_visible_child_name() or "albums"
         current = self._content_stack.get_visible_child()
         if isinstance(current, AlbumsView) and current.visible_page_name == "detail":
             return "album-detail"
+        if isinstance(current, HomeView) and current.in_detail:
+            return "playlist"
         return name if name in self._view_zooms else "albums"
 
     def set_zoom_level(self, level: str, view_key: str | None = None) -> None:
-        if view_key is None and (self._content_stack.get_visible_child_name() or "") == "home":
+        if view_key is None and not self._is_zoom_supported():
             return
         key = view_key or self._active_zoom_key()
         if level not in ZOOM_LEVELS or self._view_zooms.get(key) == level:
@@ -1231,11 +1308,12 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             self._all_playlists_view.set_zoom_level(level)
         elif key == "playlist":
             self._playlist_detail_view.set_zoom_level(level)
+            self._home_view.set_mix_zoom_level(level)
 
         self._sync_zoom_controls()
 
     def step_zoom(self, delta: int) -> None:
-        if (self._content_stack.get_visible_child_name() or "") == "home":
+        if not self._is_zoom_supported():
             return
         key = self._active_zoom_key()
         current_level = self._view_zooms.get(key, "medium")
@@ -1244,8 +1322,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         self.set_zoom_level(ZOOM_LEVELS[new_idx], view_key=key)
 
     def _sync_zoom_controls(self) -> None:
-        name = self._content_stack.get_visible_child_name() or "albums"
-        if name == "home":
+        if not self._is_zoom_supported():
             self._zoom_out_btn.set_sensitive(False)
             self._zoom_in_btn.set_sensitive(False)
             return
@@ -1370,6 +1447,8 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                     self._albums_view.show_grid()
                 elif view_id == "recent":
                     self._recent_view.show_grid()
+                elif view_id == "home":
+                    self._home_view.show_overview()
             self._content_stack.set_visible_child_name(view_id)
             self._content_title.set_title(VIEW_TITLES.get(view_id, APP_NAME))
 
@@ -1398,10 +1477,20 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         self._sync_zoom_controls()
         self._sync_album_detail_tint()
 
+    def _on_home_detail_changed(
+        self, _view: HomeView, in_detail: bool, mix_title: str
+    ) -> None:
+        if (self._content_stack.get_visible_child_name() or "") != "home":
+            return
+        self._content_title.set_title(mix_title if (in_detail and mix_title) else "Início")
+        self._sync_back_button()
+        self._sync_zoom_controls()
+
     def _sync_back_button(self) -> None:
         current = self._content_stack.get_visible_child()
         in_album_detail = isinstance(current, AlbumsView) and current.visible_page_name == "detail"
-        show_back = bool(self._back_stack) or in_album_detail
+        in_home_detail = isinstance(current, HomeView) and current.in_detail
+        show_back = bool(self._back_stack) or in_album_detail or in_home_detail
         self._back_btn.set_visible(show_back)
 
         if self._back_stack:
@@ -1461,6 +1550,8 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         current = self._content_stack.get_visible_child()
         if isinstance(current, AlbumsView):
             current.show_grid()
+        elif isinstance(current, HomeView) and current.in_detail:
+            current.show_overview()
 
     def navigate_to_album(self, album_id: str) -> None:
         origin = self._capture_current_route()
@@ -1908,6 +1999,47 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
     # External Files (Open-With, Drag & Drop), M3U Import & Replay Stats
     # ------------------------------------------------------------------
 
+    def _build_drop_overlay(self) -> Gtk.Widget:
+        backdrop = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.FILL,
+            hexpand=True,
+            vexpand=True,
+            can_target=False,
+            visible=False,
+        )
+        backdrop.add_css_class("rondino-drop-overlay")
+
+        card = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+            vexpand=True,
+            can_target=False,
+        )
+        card.add_css_class("rondino-drop-card")
+
+        ico = Gtk.Image.new_from_icon_name("folder-music-symbolic")
+        ico.set_pixel_size(48)
+        ico.add_css_class("accent")
+
+        self._drop_overlay_title = Gtk.Label(label="Solte para adicionar à biblioteca")
+        self._drop_overlay_title.add_css_class("title-2")
+
+        self._drop_overlay_sub = Gtk.Label(
+            label="Músicas e letras (.lrc) serão organizadas em Rondino/Músicas/Artista/Álbum"
+        )
+        self._drop_overlay_sub.add_css_class("dim-label")
+
+        card.append(ico)
+        card.append(self._drop_overlay_title)
+        card.append(self._drop_overlay_sub)
+        backdrop.append(card)
+        return backdrop
+
     @staticmethod
     def _on_files_drop_accept(_target: Gtk.DropTarget, drop: Gdk.Drop) -> bool:
         formats = drop.get_formats()
@@ -1915,7 +2047,25 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             Gio.File.__gtype__
         )
 
+    def _on_files_drop_enter(
+        self, _target: Gtk.DropTarget, _x: float, _y: float
+    ) -> Gdk.DragAction:
+        if self._prefs.copy_on_drop:
+            self._drop_overlay_title.set_label("Solte para adicionar à biblioteca")
+            self._drop_overlay_sub.set_label(
+                "Músicas e letras (.lrc) serão organizadas em Rondino/Músicas/Artista/Álbum"
+            )
+        else:
+            self._drop_overlay_title.set_label("Solte para reproduzir")
+            self._drop_overlay_sub.set_label("As faixas serão tocadas imediatamente")
+        self._drop_overlay.set_visible(True)
+        return Gdk.DragAction.COPY
+
+    def _on_files_drop_leave(self, _target: Gtk.DropTarget) -> None:
+        self._drop_overlay.set_visible(False)
+
     def _on_files_dropped(self, _target: Gtk.DropTarget, value: object, _x: float, _y: float) -> bool:
+        self._drop_overlay.set_visible(False)
         paths: list[Path] = []
         if isinstance(value, Gdk.FileList):
             for f in value.get_files():
@@ -1926,11 +2076,49 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                 paths.append(Path(value.get_path()))
         if not paths:
             return False
-        self.open_external_paths(paths)
+
+        if self._prefs.copy_on_drop:
+            self._handle_dropped_paths_import(paths)
+        else:
+            self.open_external_paths(paths)
         return True
 
+    def _handle_dropped_paths_import(self, paths: list[Path]) -> None:
+        """Import dropped playlists (.m3u/.m3u8) and copy dropped audio (+ .lrc) into the library."""
+        m3u_files = [p for p in paths if p.is_file() and p.suffix.lower() in (".m3u", ".m3u8")]
+        other_paths = [
+            p for p in paths
+            if p not in m3u_files and not (p.is_file() and p.suffix.lower() == ".lrc")
+        ]
+
+        for m3u_path in m3u_files:
+            pl, matched, missing = self._library.import_m3u_playlist(m3u_path)
+            if pl is not None:
+                extra = f" ({missing} não encontradas)" if missing else ""
+                self.show_toast(f'Playlist "{pl.name}" importada ({matched} faixas{extra})')
+                self._sidebar.select_item("playlist", pl.playlist_id)
+            else:
+                self.show_toast(f'Nenhuma faixa válida encontrada em "{m3u_path.name}"')
+
+        if not other_paths:
+            return
+
+        def _on_imported(_copied: list[Path], imported_count: int, already_count: int) -> None:
+            if imported_count == 1:
+                self.show_toast("1 música adicionada à biblioteca")
+            elif imported_count > 1:
+                self.show_toast(f"{imported_count} músicas adicionadas à biblioteca")
+            elif already_count == 1:
+                self.show_toast("Esta música já está na sua biblioteca")
+            elif already_count > 1:
+                self.show_toast("Essas músicas já estão na sua biblioteca")
+            elif not m3u_files:
+                self.show_toast("Nenhum arquivo de áudio compatível encontrado")
+
+        self._library.import_external_audio_paths_async(other_paths, on_done=_on_imported)
+
     def open_external_paths(self, paths: list[Path]) -> None:
-        """Open audio files, folders, or M3U/M3U8 playlists dropped or opened from the desktop."""
+        """Open audio files, folders, or M3U/M3U8 playlists opened from the desktop (play immediately)."""
         m3u_files = [p for p in paths if p.is_file() and p.suffix.lower() in (".m3u", ".m3u8")]
         other_paths = [p for p in paths if p not in m3u_files]
 
@@ -1939,7 +2127,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             if pl is not None:
                 extra = f" ({missing} não encontradas)" if missing else ""
                 self.show_toast(f'Playlist "{pl.name}" importada ({matched} faixas{extra})')
-                self._sidebar.select_item(f"playlist:{pl.playlist_id}")
+                self._sidebar.select_item("playlist", pl.playlist_id)
             else:
                 self.show_toast(f'Nenhuma faixa válida encontrada em "{m3u_path.name}"')
 
@@ -1955,7 +2143,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                 self.show_toast("Nenhum arquivo de áudio compatível encontrado")
 
     def _open_import_m3u_dialog(self) -> None:
-        dlg = Gtk.FileDialog(title="Importar Playlist (.m3u / .m3u8)")
+        dlg = Gtk.FileDialog(title="Importar Playlist")
         filt = Gtk.FileFilter()
         filt.set_name("Playlists M3U")
         filt.add_pattern("*.m3u")
@@ -2030,10 +2218,43 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         else:
             self.fullscreen()
 
+    def _start_background_prewarm(self) -> None:
+        """Gently pre-populate heavy views at low priority so first clicks never stall Frame 0."""
+        self._cancel_background_prewarm()
+        targets = (
+            (350, self._home_view),
+            (700, self._albums_view),
+            (1050, self._recent_view),
+            (1400, self._songs_view),
+            (1750, self._all_playlists_view),
+        )
+        for delay_ms, view in targets:
+            holder: list[int] = [0]
+
+            def _run(v=view, h=holder) -> bool:
+                tid = h[0]
+                if tid in self._prewarm_timers:
+                    self._prewarm_timers.remove(tid)
+                if not self._is_shutdown and not self._in_background:
+                    v.prewarm()
+                return False
+
+            tid = GLib.timeout_add(delay_ms, _run, priority=GLib.PRIORITY_LOW)
+            holder[0] = tid
+            self._prewarm_timers.append(tid)
+
+    def _cancel_background_prewarm(self) -> None:
+        for tid in self._prewarm_timers:
+            GLib.source_remove(tid)
+        self._prewarm_timers.clear()
+        if hasattr(self, "_home_view"):
+            self._home_view.cancel_background_prewarm()
+
     def enter_background_mode(self) -> None:
         """Hide the main window cleanly while keeping playback & MPRIS2 controls active."""
         if self._in_now_playing:
             self.close_now_playing()
+        self._cancel_background_prewarm()
         dismiss_active_context_menu(self)
         self._floating_player.dismiss_popovers()
         if hasattr(self, "_menu_btn"):
@@ -2131,15 +2352,14 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         if self._search_debounce_id != 0:
             GLib.source_remove(self._search_debounce_id)
             self._search_debounce_id = 0
+        self._cancel_background_prewarm()
         self._lyrics_panel.pause_animations()
         self._home_view.pause_animations()
         self._fullscreen_view.pause_animations()
-        display = Gdk.Display.get_default()
-        if display is not None:
-            try:
-                Gtk.StyleContext.remove_provider_for_display(display, self._tint_css_provider)
-            except Exception:
-                pass
+        if hasattr(self, "_album_tint_backdrop"):
+            self._album_tint_backdrop.pause_animation()
+        if hasattr(self, "_drawer_tint_backdrop"):
+            self._drawer_tint_backdrop.pause_animation()
         self._mpris.shutdown()
         self._player.shutdown()
         self._library.shutdown()

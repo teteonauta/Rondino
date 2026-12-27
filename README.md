@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/teteonauta/Rondino/releases">
-    <img src="https://img.shields.io/badge/release-v1.0.0--beta.1-blue?style=flat-square" alt="Release v1.0.0-beta.1" />
+    <img src="https://img.shields.io/badge/release-v1.0.0--beta.2-blue?style=flat-square" alt="Release v1.0.0-beta.2" />
   </a>
   <img src="https://img.shields.io/badge/GTK-4%20%2B%20Libadwaita-4a86cf?style=flat-square" alt="GTK 4 + Libadwaita" />
   <img src="https://img.shields.io/badge/Audio-GStreamer-26a269?style=flat-square" alt="GStreamer" />
@@ -37,18 +37,19 @@ O **Rondino** é um player e organizador de músicas locais pensado para o GNOME
 - **Identificação de áudio Lossless e Hi-Res** (codec, taxa de amostragem e profundidade de bits).
 
 ### Biblioteca e Playlists
-- **Tela Início** com destaques, tocados recentemente, mais ouvidas, playlists e gêneros.
-- **Navegação completa** por *Álbuns*, *Artistas*, *Músicas*, *Gêneros*, *Compositores* e *Playlists*, com barra lateral personalizável.
+- **Tela Início** unificada com principais escolhas, mixes personalizados gerados automaticamente, mais ouvidas, tocados recentemente, playlists e gêneros em alta.
+- **Navegação completa** por *Álbuns*, *Artistas*, *Músicas*, *Gêneros*, *Compositores* e *Playlists*, com barra lateral personalizável e seleção múltipla (`Ctrl`, `Shift` ou arraste) para ações em lote.
 - **Playlists Inteligentes** com regras por artista, gênero, ano, avaliação (1–5 estrelas), reproduções, pulos, qualidade de áudio e formato.
 - **Pastas de Playlists** e **importação/exportação `.m3u` / `.m3u8`**.
+- **Importação organizada por arrastar e soltar** diretamente para a pasta gerenciada do Rondino (`Rondino/Músicas/Artista/Álbum`), preservando letras `.lrc` acompanhantes.
 - **Edição individual e em lote** de metadados, capas, letras e opções por faixa, com gravação direta nas tags dos arquivos.
+- **Serviços online opcionais** (BetterLyrics, Unison, LRCMUX, LRCLIB, Deezer, iTunes, MusicBrainz e Wikipédia) com prévia antes de aplicar capas em alta definição, metadados, letras, fotos e biografias de artistas.
 - **Manutenção da Biblioteca** para encontrar faixas duplicadas e limpar referências de arquivos removidos.
-- **Resumo de Audição** com estatísticas locais do acervo e das músicas mais tocadas.
 
 ### Tocando Agora e Desktop
-- **Modo Tocando Agora** em janela ou tela cheia, com fundo dinâmico baseado na capa do álbum, fila *A Seguir* reordenável e histórico recente.
-- **Letras sincronizadas (`.lrc`) e em texto**, com busca via LRCLIB.
-- **Integração com o GNOME**: tema claro/escuro, cor de destaque do sistema, MPRIS2, notificações, abrir arquivos pelo gerenciador de arquivos e arrastar e soltar na janela.
+- **Modo Tocando Agora** em janela ou tela cheia, com capas em alta definição, fundo dinâmico baseado na capa do álbum, fila *A Seguir* reordenável e histórico recente.
+- **Letras sincronizadas palavra por palavra / sílaba por sílaba** (Enhanced LRC e TTML), sincronizadas por linha (`.lrc`) e em texto simples.
+- **Integração com o GNOME**: tema claro/escuro, cor de destaque do sistema, animações fluidas para monitores de alta taxa de atualização, MPRIS2, notificações, abrir arquivos pelo gerenciador de arquivos e arrastar e soltar na janela.
 
 ---
 
@@ -78,18 +79,18 @@ Baixe o instalador na página de [Releases](https://github.com/teteonauta/Rondin
 
 ### Flatpak
 ```bash
-flatpak install rondino-1.0.0-beta.1-x86_64.flatpak
+flatpak install rondino-1.0.0-beta.2-x86_64.flatpak
 flatpak run io.github.teteonauta.Rondino
 ```
 
 ### Fedora / RPM
 ```bash
-sudo dnf install ./rondino-1.0.0~beta1-1.noarch.rpm
+sudo dnf install ./rondino-1.0.0~beta2-1.noarch.rpm
 ```
 
 ### Ubuntu / Debian / DEB
 ```bash
-sudo apt install ./rondino_1.0.0~beta1-1_all.deb
+sudo apt install ./rondino_1.0.0~beta2-1_all.deb
 ```
 
 ### Código-fonte

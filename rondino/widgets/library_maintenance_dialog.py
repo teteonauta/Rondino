@@ -248,17 +248,15 @@ class LibraryMaintenanceDialog(Adw.Dialog):
         for grp in groups[:200]:
             first = grp[0]
             pref_grp = Adw.PreferencesGroup(
-                title=f"{first.title} — {first.artist}",
+                title=GLib.markup_escape_text(f"{first.title} — {first.artist}"),
                 description=f"{len(grp)} cópias encontradas",
             )
             for trk in grp:
                 p = uri_to_local_path(trk.uri)
                 row_title = p.name if p is not None else trk.title
-                row = Adw.ActionRow(
-                    title=row_title,
-                    subtitle=_format_file_meta(trk),
-                    use_markup=False,
-                )
+                row = Adw.ActionRow(use_markup=False)
+                row.set_title(row_title)
+                row.set_subtitle(_format_file_meta(trk))
 
                 if p is not None and p.parent.is_dir():
                     open_btn = Gtk.Button(
@@ -307,11 +305,9 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             label = str(entry["label"])
             path_str = str(entry["path"])
             sources = ", ".join(entry["sources"])  # type: ignore[arg-type]
-            row = Adw.ActionRow(
-                title=label,
-                subtitle=f"{sources} • {path_str}",
-                use_markup=False,
-            )
+            row = Adw.ActionRow(use_markup=False)
+            row.set_title(label)
+            row.set_subtitle(f"{sources} • {path_str}")
             rm_btn = Gtk.Button(
                 icon_name="user-trash-symbolic",
                 tooltip_text="Limpar esta referência",

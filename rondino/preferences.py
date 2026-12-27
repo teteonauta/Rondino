@@ -85,6 +85,15 @@ class PreferencesStore:
             "music_folders": [str(get_music_directory())],
             "show_track_covers": True,
             "write_tags_to_files": True,
+            "copy_on_drop": True,
+            "service_lrclib": True,
+            "service_betterlyrics": True,
+            "service_unison": True,
+            "service_lrcmux": True,
+            "service_deezer": True,
+            "service_itunes": True,
+            "service_musicbrainz": True,
+            "service_wikipedia": True,
             "startup_view": "recent",
             "background_playback": False,
             "restore_session_on_startup": True,
@@ -174,11 +183,22 @@ class PreferencesStore:
                 if isinstance(raw.get("write_tags_to_files"), bool):
                     self._data["write_tags_to_files"] = raw["write_tags_to_files"]
                 startup = raw.get("startup_view")
+                if startup == "retrospectiva":
+                    startup = "home"
                 if startup in STARTUP_VIEW_IDS:
                     self._data["startup_view"] = startup
                 if isinstance(raw.get("background_playback"), bool):
                     self._data["background_playback"] = raw["background_playback"]
                 for bkey in (
+                    "copy_on_drop",
+                    "service_lrclib",
+                    "service_betterlyrics",
+                    "service_unison",
+                    "service_lrcmux",
+                    "service_deezer",
+                    "service_itunes",
+                    "service_musicbrainz",
+                    "service_wikipedia",
                     "restore_session_on_startup",
                     "auto_scan_on_startup",
                     "desktop_notifications",
@@ -586,6 +606,126 @@ class PreferencesStore:
         if self._data.get("show_content_rating_badges") != flag:
             self._data["show_content_rating_badges"] = flag
             self._save()
+
+    @property
+    def copy_on_drop(self) -> bool:
+        return bool(self._data.get("copy_on_drop", True))
+
+    @copy_on_drop.setter
+    def copy_on_drop(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("copy_on_drop") != flag:
+            self._data["copy_on_drop"] = flag
+            self._save()
+
+    @property
+    def service_lrclib(self) -> bool:
+        return bool(self._data.get("service_lrclib", True))
+
+    @service_lrclib.setter
+    def service_lrclib(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_lrclib") != flag:
+            self._data["service_lrclib"] = flag
+            self._save()
+
+    @property
+    def service_betterlyrics(self) -> bool:
+        return bool(self._data.get("service_betterlyrics", True))
+
+    @service_betterlyrics.setter
+    def service_betterlyrics(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_betterlyrics") != flag:
+            self._data["service_betterlyrics"] = flag
+            self._save()
+
+    @property
+    def service_unison(self) -> bool:
+        return bool(self._data.get("service_unison", True))
+
+    @service_unison.setter
+    def service_unison(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_unison") != flag:
+            self._data["service_unison"] = flag
+            self._save()
+
+    @property
+    def service_lrcmux(self) -> bool:
+        return bool(self._data.get("service_lrcmux", True))
+
+    @service_lrcmux.setter
+    def service_lrcmux(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_lrcmux") != flag:
+            self._data["service_lrcmux"] = flag
+            self._save()
+
+    @property
+    def service_deezer(self) -> bool:
+        return bool(self._data.get("service_deezer", True))
+
+    @service_deezer.setter
+    def service_deezer(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_deezer") != flag:
+            self._data["service_deezer"] = flag
+            self._save()
+
+    @property
+    def service_itunes(self) -> bool:
+        return bool(self._data.get("service_itunes", True))
+
+    @service_itunes.setter
+    def service_itunes(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_itunes") != flag:
+            self._data["service_itunes"] = flag
+            self._save()
+
+    @property
+    def service_musicbrainz(self) -> bool:
+        return bool(self._data.get("service_musicbrainz", True))
+
+    @service_musicbrainz.setter
+    def service_musicbrainz(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_musicbrainz") != flag:
+            self._data["service_musicbrainz"] = flag
+            self._save()
+
+    @property
+    def service_wikipedia(self) -> bool:
+        return bool(self._data.get("service_wikipedia", True))
+
+    @service_wikipedia.setter
+    def service_wikipedia(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("service_wikipedia") != flag:
+            self._data["service_wikipedia"] = flag
+            self._save()
+
+    @property
+    def has_any_metadata_service(self) -> bool:
+        return self.service_deezer or self.service_itunes or self.service_musicbrainz
+
+    @property
+    def has_any_artist_service(self) -> bool:
+        return self.service_deezer or self.service_wikipedia
+
+    @property
+    def has_any_lyrics_service(self) -> bool:
+        return (
+            self.service_betterlyrics
+            or self.service_unison
+            or self.service_lrcmux
+            or self.service_lrclib
+        )
+
+    @property
+    def has_any_word_lyrics_service(self) -> bool:
+        return self.service_betterlyrics or self.service_unison or self.service_lrcmux
 
     @property
     def _session_path(self) -> Path:

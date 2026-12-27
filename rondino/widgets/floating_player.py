@@ -54,6 +54,7 @@ class _FloatingBarTintLayer(Gtk.Widget):
         self._progress: float = 1.0
         self._tick_id: int = 0
         self._last_time_us: int = 0
+        self._cached_colors: tuple[bool, RGB, RGB, RGB] | None = None
 
         self.connect("map", lambda *_a: self._sync_tick())
         self.connect("unmap", lambda *_a: self._stop_tick())
@@ -78,6 +79,7 @@ class _FloatingBarTintLayer(Gtk.Widget):
             self._from_c2 = self._to_c2 = self._cur_c2 = new_c2
             self._from_alpha = self._to_alpha = self._cur_alpha = new_alpha
             self._progress = 1.0
+            self._cached_colors = None
             self.queue_draw()
             return
 
@@ -142,6 +144,7 @@ class _FloatingBarTintLayer(Gtk.Widget):
             self._from_c2[2] + (self._to_c2[2] - self._from_c2[2]) * t,
         )
         self._cur_alpha = self._from_alpha + (self._to_alpha - self._from_alpha) * t
+        self._cached_colors = None
         self.queue_draw()
 
         if self._progress >= 1.0:
@@ -158,15 +161,22 @@ class _FloatingBarTintLayer(Gtk.Widget):
             return
 
         is_dark = self._style_manager.get_dark()
-        pr, pg, pb = tune_surface_color(
-            self._cur_c0, is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30
-        )
-        sr, sg, sb = tune_surface_color(
-            self._cur_c1, is_dark=is_dark, sat_mult=1.18, val_cap=0.62, val_floor=0.26
-        )
-        br, bg, bb = tune_surface_color(
-            self._cur_c2, is_dark=is_dark, sat_mult=0.90, val_cap=0.26, val_floor=0.12
-        )
+        cached = self._cached_colors
+        if cached is None or cached[0] != is_dark:
+            c_p = tune_surface_color(
+                self._cur_c0, is_dark=is_dark, sat_mult=1.15, val_cap=0.68, val_floor=0.30
+            )
+            c_s = tune_surface_color(
+                self._cur_c1, is_dark=is_dark, sat_mult=1.18, val_cap=0.62, val_floor=0.26
+            )
+            c_b = tune_surface_color(
+                self._cur_c2, is_dark=is_dark, sat_mult=0.90, val_cap=0.26, val_floor=0.12
+            )
+            cached = (is_dark, c_p, c_s, c_b)
+            self._cached_colors = cached
+        pr, pg, pb = cached[1]
+        sr, sg, sb = cached[2]
+        br, bg, bb = cached[3]
 
         a = self._cur_alpha
         if is_dark:
@@ -288,9 +298,9 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._bar.append(end_slot)
 
         # Self-contained breakpoints based on the bar's own allocated width:
-        #   <= 760sp: compact scrubber (prevents any width overflow in 600–740px windows)
+        #   <= 780sp: compact scrubber + hide audio-quality badge (prevents SizeGroup overflow on Hi-Res tracks)
         #   <= 560sp: ultra-compact (for narrow / tiling windows; hides timestamps & shuffle/repeat)
-        for max_w, tier in ((760, 1), (560, 2)):
+        for max_w, tier in ((780, 1), (560, 2)):
             bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {max_w}sp"))
             bp.add_setter(self, "compact-tier", tier)
             self.add_breakpoint(bp)
@@ -333,6 +343,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._bar_overlay.remove_css_class("compact-bar")
             self._bar.set_spacing(8)
             self._scale.set_size_request(210, -1)
+            self._quality_badge_slot.set_visible(True)
             self._elapsed_lbl.set_visible(True)
             self._remaining_lbl.set_visible(True)
             self._shuffle_btn.set_visible(True)
@@ -341,6 +352,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._bar_overlay.add_css_class("compact-bar")
             self._bar.set_spacing(6)
             self._scale.set_size_request(112, -1)
+            self._quality_badge_slot.set_visible(False)
             self._elapsed_lbl.set_visible(True)
             self._remaining_lbl.set_visible(True)
             self._shuffle_btn.set_visible(True)
@@ -348,7 +360,8 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         else:
             self._bar_overlay.add_css_class("compact-bar")
             self._bar.set_spacing(6)
-            self._scale.set_size_request(96, -1)
+            self._scale.set_size_request(88, -1)
+            self._quality_badge_slot.set_visible(False)
             self._elapsed_lbl.set_visible(False)
             self._remaining_lbl.set_visible(False)
             self._shuffle_btn.set_visible(False)
@@ -524,8 +537,10 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._subtitle_lbl.add_css_class("caption")
         self._subtitle_lbl.add_css_class("dim-label")
         self._quality_badge = AudioQualityBadge(compact=True)
+        self._quality_badge_slot = Gtk.Box(valign=Gtk.Align.CENTER)
+        self._quality_badge_slot.append(self._quality_badge)
         sub_row.append(self._subtitle_lbl)
-        sub_row.append(self._quality_badge)
+        sub_row.append(self._quality_badge_slot)
 
         text_col.append(title_row)
         text_col.append(sub_row)
@@ -927,18 +942,18 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         tok = self._cover_token
         self._cover_img.set_from_paintable(
             load_item_cover_async(
-                current,
+                updated,
                 size=self.COVER_SIZE * 2,
                 on_ready=lambda tex, t=tok: self._cover_img.set_from_paintable(tex)
                 if getattr(self, "_cover_token", 0) == t
                 else None,
             )
         )
-        self._title_lbl.set_label(current.title)
-        self._rating_badge.set_rating(current.content_rating)
-        self._quality_badge.set_item(current)
-        self._subtitle_lbl.set_label(current.subtitle)
-        if current.has_lyrics:
+        self._title_lbl.set_label(updated.title)
+        self._rating_badge.set_rating(updated.content_rating)
+        self._quality_badge.set_item(updated)
+        self._subtitle_lbl.set_label(updated.subtitle)
+        if updated.has_lyrics:
             self._lyrics_toggle.set_sensitive(True)
             self._lyrics_toggle.set_tooltip_text("Letras (Ctrl+L)")
         else:
@@ -965,12 +980,18 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
     def _apply_progress_ui(self, position: float, duration: float) -> None:
         clamped = min(max(0.0, position), duration)
-        self._updating_scale = True
-        if abs(self._adjustment.get_upper() - duration) > 0.5:
-            self._adjustment.set_upper(duration)
-        if abs(self._adjustment.get_value() - clamped) >= 0.002:
-            self._adjustment.set_value(clamped)
-        self._updating_scale = False
+        # Update slider only when movement is visually meaningful (~1/3 px) to avoid
+        # 120-240 Hz redundant GTK layout/composite passes over the floating overlay.
+        min_step = max(0.08, duration / 900.0)
+        upper_changed = abs(self._adjustment.get_upper() - duration) > 0.5
+        val_changed = abs(self._adjustment.get_value() - clamped) >= min_step
+        if upper_changed or val_changed:
+            self._updating_scale = True
+            if upper_changed:
+                self._adjustment.set_upper(duration)
+            if val_changed:
+                self._adjustment.set_value(clamped)
+            self._updating_scale = False
 
         elapsed_txt = format_duration(clamped)
         if elapsed_txt != self._last_elapsed_text:

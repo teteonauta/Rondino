@@ -87,15 +87,22 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         self._animated: bool = True
         self._tick_id: int = 0
         self._last_time_us: int = 0
+        self._ambient_accum_s: float = 0.0
+        self._cached_stage_rgba: tuple[bool, Gdk.RGBA, Gdk.RGBA, Gdk.RGBA, Gdk.RGBA, Gdk.RGBA] | None = None
 
         self._style_manager = Adw.StyleManager.get_default()
-        self._style_manager.connect("notify::dark", lambda *_a: self.queue_draw())
+        self._style_manager.connect("notify::dark", self._on_theme_changed)
 
         self.connect("map", lambda *_a: self._sync_tick())
         self.connect("unmap", lambda *_a: self.pause_animation())
 
+    def _on_theme_changed(self, *_a: object) -> None:
+        self._cached_stage_rgba = None
+        self.queue_draw()
+
     def set_palette(self, palette: list[RGB] | None, *, animate: bool = True) -> None:
         target = normalize_surface_palette(palette)
+        self._cached_stage_rgba = None
         if not self._has_initialized_palette or not animate or not self.get_mapped():
             self._has_initialized_palette = True
             self._from_palette = list(target)
@@ -150,15 +157,25 @@ class _AnimatedStageBackdrop(Gtk.Widget):
             speed = 0.62 if self._playing else 0.20
             self._phase = (self._phase + dt * speed) % (math.tau * 100.0)
 
-        if self._transition_t < 1.0:
+        in_transition = self._transition_t < 1.0
+        if in_transition:
             self._transition_t = min(1.0, self._transition_t + dt / _COLOR_TRANSITION_SECONDS)
             eased = _ease_out_cubic(self._transition_t)
             self._cur_palette = [
                 _lerp_rgb(self._from_palette[i], self._to_palette[i], eased)
                 for i in range(4)
             ]
+            self._cached_stage_rgba = None
+            self._ambient_accum_s = 0.0
+            self.queue_draw()
+        elif self._animated:
+            # Pace slow 10-second ambient drift to ~30fps so fullscreen GPU fill-rate stays
+            # whisper-quiet while karaoke lyrics & spring transitions run at full 120-240Hz.
+            self._ambient_accum_s += dt
+            if self._ambient_accum_s >= 0.032:
+                self._ambient_accum_s = 0.0
+                self.queue_draw()
 
-        self.queue_draw()
         if not self._needs_tick():
             self._tick_id = 0
             return GLib.SOURCE_REMOVE
@@ -174,14 +191,31 @@ class _AnimatedStageBackdrop(Gtk.Widget):
         rect = Graphene.Rect().init(0.0, 0.0, w, h)
         p = self._phase
 
-        # Deep or airy base harmonized with album dominant color
-        base = _stage_rgba(
-            self._cur_palette[0],
-            is_dark=is_dark,
-            sat_mult=0.85,
-            val_cap=0.14,
-            val_floor=0.07,
-        )
+        cached = self._cached_stage_rgba
+        if cached is None or cached[0] != is_dark:
+            base = _stage_rgba(
+                self._cur_palette[0],
+                is_dark=is_dark,
+                sat_mult=0.85,
+                val_cap=0.14,
+                val_floor=0.07,
+            )
+            c1 = _stage_rgba(
+                self._cur_palette[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.72, val_floor=0.34
+            )
+            c2 = _stage_rgba(
+                self._cur_palette[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.68, val_floor=0.32
+            )
+            c3 = _stage_rgba(
+                self._cur_palette[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.64, val_floor=0.30
+            )
+            c4 = _stage_rgba(
+                self._cur_palette[1], is_dark=is_dark, sat_mult=1.20, val_cap=0.70, val_floor=0.32
+            )
+            cached = (is_dark, base, c1, c2, c3, c4)
+            self._cached_stage_rgba = cached
+
+        _dark, base, c1, c2, c3, c4 = cached
         snapshot.append_color(base, rect)
 
         # 4 distinct, vivid color clouds orbiting across separate quadrants so complementary
@@ -192,28 +226,28 @@ class _AnimatedStageBackdrop(Gtk.Widget):
                 0.20 + 0.18 * math.sin(p * 0.73),
                 0.22 + 0.18 * math.cos(p * 0.59),
                 0.42 + 0.06 * math.sin(p * 0.41),
-                _stage_rgba(self._cur_palette[1], is_dark=is_dark, sat_mult=1.15, val_cap=0.72, val_floor=0.34),
+                c1,
                 0.88 * alpha_boost,
             ),
             (
                 0.82 + 0.16 * math.cos(p * 0.67 + 1.2),
                 0.24 + 0.18 * math.sin(p * 0.53 + 0.7),
                 0.40 + 0.06 * math.cos(p * 0.47 + 1.1),
-                _stage_rgba(self._cur_palette[2], is_dark=is_dark, sat_mult=1.18, val_cap=0.68, val_floor=0.32),
+                c2,
                 0.84 * alpha_boost,
             ),
             (
                 0.76 + 0.18 * math.sin(p * 0.61 + 2.5),
                 0.80 + 0.15 * math.cos(p * 0.83 + 1.6),
                 0.44 + 0.06 * math.sin(p * 0.37 + 2.0),
-                _stage_rgba(self._cur_palette[3], is_dark=is_dark, sat_mult=1.12, val_cap=0.64, val_floor=0.30),
+                c3,
                 0.80 * alpha_boost,
             ),
             (
                 0.24 + 0.18 * math.cos(p * 0.89 + 3.8),
                 0.78 + 0.16 * math.sin(p * 0.71 + 2.9),
                 0.38 + 0.06 * math.cos(p * 0.55 + 0.4),
-                _stage_rgba(self._cur_palette[1], is_dark=is_dark, sat_mult=1.20, val_cap=0.70, val_floor=0.32),
+                c4,
                 0.68 * alpha_boost,
             ),
         )
@@ -272,7 +306,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._syncing_volume: bool = False
         self._syncing_side_toggles: bool = False
         self._active_side_panel: str = "lyrics"  # "lyrics" | "queue" | ""
-        self._side_opacity_anim: Adw.TimedAnimation | None = None
+        self._side_opacity_anim: Adw.Animation | None = None
         self._is_fullscreen: bool = False
         self._header_hide_timer_id: int = 0
         self._pointer_in_top_zone: bool = False
@@ -381,7 +415,12 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN)
         self._cover_frame.add_css_class("stage-cover-frame")
         self._cover_frame.set_size_request(316, 316)
-        self._cover_img = Gtk.Image(pixel_size=316)
+        self._cover_img = Gtk.Picture(
+            content_fit=Gtk.ContentFit.COVER,
+            can_shrink=True,
+            hexpand=True,
+            vexpand=True,
+        )
         self._cover_frame.append(self._cover_img)
         cover_shadow.append(self._cover_frame)
         self._left_col.append(cover_shadow)
@@ -491,6 +530,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
         )
+        self._controls = controls
         self._shuffle_btn = Gtk.ToggleButton(
             icon_name="media-playlist-shuffle-symbolic",
             tooltip_text="Ordem Aleatória",
@@ -583,9 +623,11 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT,
             transition_duration=320,
             reveal_child=False,
+            visible=False,
             vexpand=True,
             hexpand=False,
         )
+        self._side_revealer.connect("notify::child-revealed", self._on_side_revealer_settled)
         self._side_wrap = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             vexpand=True,
@@ -598,6 +640,8 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._side_stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             transition_duration=220,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -650,13 +694,18 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         overlay.add_overlay(toolbar)
         overlay.set_measure_overlay(toolbar, True)
 
-        # Responsive breakpoints:
-        #   >= 1320sp (maximized / fullscreen): large cinema scale (tier 2)
-        #   <= 1319sp (standard windowed ~1140px): standard scale (tier 1)
-        #   <= 880sp  (compact half-screen ~672px): compact scale (tier 0)
-        #   <= 610sp  (very narrow window): ultra-compact scale (tier -1)
-        for max_w, tier in ((1319, 1), (880, 0), (610, -1)):
-            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {max_w}sp"))
+        # Responsive breakpoints checking BOTH width AND height so 'Tocando Agora'
+        # never overflows vertically or horizontally down to the 540×460 minimum window size:
+        #   tier  2: > 1319sp wide AND > 760sp tall (cinema / maximized / fullscreen)
+        #   tier  1: <= 1319sp wide OR <= 760sp tall (standard windowed ~1140×740)
+        #   tier  0: <= 900sp wide OR <= 630sp tall (compact half-screen)
+        #   tier -1: <= 660sp wide OR <= 520sp tall (ultra-compact down to 540×460)
+        for cond, tier in (
+            ("max-width: 1319sp or max-height: 760sp", 1),
+            ("max-width: 900sp or max-height: 630sp", 0),
+            ("max-width: 660sp or max-height: 520sp", -1),
+        ):
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(cond))
             bp.add_setter(self, "stage-tier", tier)
             self.add_breakpoint(bp)
 
@@ -692,77 +741,87 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._apply_stage_tier(value)
 
     def _apply_stage_tier(self, tier: int) -> None:
-        effective = 2 if self._is_fullscreen else tier
+        effective = tier
         self.remove_css_class("stage-compact")
+        self.remove_css_class("stage-ultra-compact")
         self.remove_css_class("stage-large")
-
-        top_margin = 28 if self._is_fullscreen else 52
-        self._body.set_margin_top(top_margin)
 
         if effective >= 2:
             self.add_css_class("stage-large")
-            cover_px = 412
-            col_w = 444
+            cover_px = 396
+            col_w = 436
+            self._body.set_margin_top(28 if self._is_fullscreen else 52)
+            self._body.set_margin_bottom(24)
             self._body.set_margin_start(32)
             self._body.set_margin_end(32)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
-            self._left_col.set_spacing(18)
+            self._left_col.set_spacing(16)
+            self._controls.set_spacing(14)
             self._title_lbl.set_max_width_chars(24)
             self._artist_lbl.set_max_width_chars(38)
-            self._side_wrap.set_size_request(560, -1)
-            self._side_wrap.set_margin_start(64)
-            self._vol_scale.set_size_request(264, -1)
+            self._side_wrap.set_size_request(540, -1)
+            self._side_wrap.set_margin_start(60)
+            self._vol_scale.set_size_request(260, -1)
         elif effective == 1:
-            cover_px = 316
-            col_w = 364
+            cover_px = 292
+            col_w = 352
+            self._body.set_margin_top(24 if self._is_fullscreen else 48)
+            self._body.set_margin_bottom(20)
             self._body.set_margin_start(28)
             self._body.set_margin_end(28)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
-            self._left_col.set_spacing(15)
+            self._left_col.set_spacing(13)
+            self._controls.set_spacing(12)
             self._title_lbl.set_max_width_chars(22)
             self._artist_lbl.set_max_width_chars(34)
-            self._side_wrap.set_size_request(448, -1)
-            self._side_wrap.set_margin_start(48)
-            self._vol_scale.set_size_request(210, -1)
+            self._side_wrap.set_size_request(420, -1)
+            self._side_wrap.set_margin_start(44)
+            self._vol_scale.set_size_request(204, -1)
         elif effective == 0:
             self.add_css_class("stage-compact")
-            cover_px = 224
-            col_w = 256
+            cover_px = 196
+            col_w = 248
+            self._body.set_margin_top(20 if self._is_fullscreen else 44)
+            self._body.set_margin_bottom(14)
             self._body.set_margin_start(16)
             self._body.set_margin_end(16)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
-            self._left_col.set_spacing(12)
+            self._left_col.set_spacing(10)
+            self._controls.set_spacing(8)
             self._title_lbl.set_max_width_chars(17)
             self._artist_lbl.set_max_width_chars(24)
-            self._side_wrap.set_size_request(272, -1)
+            self._side_wrap.set_size_request(256, -1)
             self._side_wrap.set_margin_start(18)
-            self._vol_scale.set_size_request(164, -1)
+            self._vol_scale.set_size_request(156, -1)
         else:
             self.add_css_class("stage-compact")
-            cover_px = 196
-            col_w = 232
+            self.add_css_class("stage-ultra-compact")
+            cover_px = 132
+            col_w = 216
+            self._body.set_margin_top(16 if self._is_fullscreen else 40)
+            self._body.set_margin_bottom(10)
             self._body.set_margin_start(12)
             self._body.set_margin_end(12)
             self._left_clamp.set_maximum_size(col_w)
             self._left_clamp.set_tightening_threshold(col_w)
             self._left_col.set_size_request(col_w, -1)
-            self._left_col.set_spacing(10)
-            self._title_lbl.set_max_width_chars(15)
-            self._artist_lbl.set_max_width_chars(20)
-            self._side_wrap.set_size_request(216, -1)
+            self._left_col.set_spacing(6)
+            self._controls.set_spacing(4)
+            self._title_lbl.set_max_width_chars(14)
+            self._artist_lbl.set_max_width_chars(18)
+            self._side_wrap.set_size_request(210, -1)
             self._side_wrap.set_margin_start(12)
-            self._vol_scale.set_size_request(148, -1)
+            self._vol_scale.set_size_request(132, -1)
 
         if cover_px != self._cover_px:
             self._cover_px = cover_px
             self._cover_frame.set_size_request(cover_px, cover_px)
-            self._cover_img.set_pixel_size(cover_px)
             cur = self._player.current_track
             if cur is not None:
                 self._load_cover_async(cur)
@@ -846,7 +905,13 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         if cur is not None and cur.album_id:
             self.emit("navigate-album", cur.album_id)
 
+    def _on_side_revealer_settled(self, revealer: Gtk.Revealer, _pspec: object) -> None:
+        if not revealer.get_reveal_child() and not revealer.get_child_revealed():
+            revealer.set_visible(False)
+
     def _animate_side_panel(self, reveal: bool, *, instant: bool = False) -> None:
+        if reveal:
+            self._side_revealer.set_visible(True)
         self._side_revealer.set_reveal_child(reveal)
         target_opacity = 1.0 if reveal else 0.0
         if self._side_opacity_anim is not None:
@@ -854,15 +919,19 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             self._side_opacity_anim = None
         if instant or not self.get_mapped():
             self._side_wrap.set_opacity(target_opacity)
+            if not reveal:
+                self._side_revealer.set_visible(False)
             return
         cur_op = self._side_wrap.get_opacity()
         if abs(cur_op - target_opacity) < 0.01:
             self._side_wrap.set_opacity(target_opacity)
             return
         target = Adw.CallbackAnimationTarget.new(lambda v: self._side_wrap.set_opacity(v))
-        duration = 280 if reveal else 210
-        anim = Adw.TimedAnimation.new(self._side_wrap, cur_op, target_opacity, duration, target)
-        anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+        spring = Adw.SpringParams.new(0.92, 1.0, 260.0 if reveal else 340.0)
+        anim = Adw.SpringAnimation.new(
+            self._side_wrap, cur_op, target_opacity, spring, target
+        )
+        anim.set_clamp(True)
         self._side_opacity_anim = anim
         anim.play()
 
@@ -915,10 +984,14 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         def _apply_cover(tex, expected=tok) -> None:
             if self._cover_token == expected:
-                self._cover_img.set_from_paintable(tex)
+                self._cover_img.set_paintable(tex)
 
-        self._cover_img.set_from_paintable(
-            load_item_cover_async(track, size=self._cover_px * 2, on_ready=_apply_cover)
+        self._cover_img.set_paintable(
+            load_item_cover_async(
+                track,
+                size=max(584, self._cover_px * 2),
+                on_ready=_apply_cover,
+            )
         )
 
     def _on_track_changed(self, _player: PlayerController, track: Track | None) -> None:

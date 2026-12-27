@@ -18,7 +18,10 @@ from rondino.library import LibraryManager
 from rondino.models import Playlist, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
 from rondino.widgets.content_badge import ContentRatingBadge
-from rondino.widgets.track_menu import TrackContextMenuController
+from rondino.widgets.track_menu import (
+    TrackContextMenuController,
+    confirm_remove_tracks_dialog,
+)
 
 # Nautilus-style 3 discrete icon sizes (pixels) for list rows
 LIST_ICON_SIZES: dict[str, int] = {
@@ -45,6 +48,8 @@ class SongsTable(Adw.BreakpointBin):
         "navigate-artist": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "toast-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "create-playlist-with-track": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "create-playlist-with-tracks": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "selection-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
     }
 
     def __init__(
@@ -89,7 +94,7 @@ class SongsTable(Adw.BreakpointBin):
         self._bound_text_cells: dict[Gtk.ListItem, tuple[Track, str, Gtk.Label]] = {}
         self._bound_duration_cells: dict[Gtk.ListItem, tuple[Track, Gtk.Label]] = {}
 
-        # Shared track context menu controller
+        # Shared track context menu controller (single & multi-selection)
         self._track_menu = TrackContextMenuController(
             owner=self,
             library=self._library,
@@ -97,9 +102,13 @@ class SongsTable(Adw.BreakpointBin):
             action_prefix="track",
             on_toast=lambda msg: self.emit("toast-requested", msg),
             on_create_playlist_with_track=lambda t: self.emit("create-playlist-with-track", t),
+            on_create_playlist_with_tracks=lambda trks: self.emit(
+                "create-playlist-with-tracks", trks
+            ),
             on_navigate_album=lambda aid: self.emit("navigate-album", aid),
             on_navigate_artist=lambda a: self.emit("navigate-artist", a),
             get_context_playlist=lambda: self._context_playlist,
+            on_tracks_removed=lambda _n: self.clear_selection(),
         )
 
         self._store = Gio.ListStore(item_type=Track)
@@ -132,13 +141,15 @@ class SongsTable(Adw.BreakpointBin):
             model=self._filter_model,
             sorter=self._sorter,
         )
-        self._selection = Gtk.SingleSelection(
-            model=self._sort_model,
-            autoselect=False,
-            can_unselect=True,
-        )
+        self._selection = Gtk.MultiSelection(model=self._sort_model)
+        self._selection.connect("selection-changed", self._on_selection_changed)
         self._column_view.set_model(self._selection)
+        self._column_view.set_enable_rubberband(True)
         self._column_view.connect("activate", self._on_row_activated)
+
+        key_ctrl = Gtk.EventControllerKey.new()
+        key_ctrl.connect("key-pressed", self._on_table_key_pressed)
+        self._column_view.add_controller(key_ctrl)
 
         # Columns: [Cover/Number + Title], Artist, [Album], Duration
         # Secondary columns gracefully shrink/hide on narrow widths to maximize Title space.
@@ -167,7 +178,9 @@ class SongsTable(Adw.BreakpointBin):
             vexpand=True,
         )
 
-        self._stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._stack = Gtk.Stack(
+            hhomogeneous=False, vhomogeneous=False, vexpand=True, hexpand=True
+        )
         self._stack.add_named(self._scrolled, "table")
         self._stack.add_named(self._empty_status, "empty")
         self._stack.set_visible_child_name("table")
@@ -222,6 +235,11 @@ class SongsTable(Adw.BreakpointBin):
 
     def set_context_playlist(self, playlist: Playlist | None) -> None:
         self._context_playlist = playlist
+        self._sync_rubberband_mode()
+
+    def _sync_rubberband_mode(self) -> None:
+        # Enable native rubberband drag-selection everywhere except manual playlist reorder mode
+        self._column_view.set_enable_rubberband(not self._can_reorder_playlist())
 
     def set_sort_mode(self, mode: str | None) -> None:
         normalized = None if mode in (None, "", "playlist-order") else mode
@@ -237,6 +255,7 @@ class SongsTable(Adw.BreakpointBin):
                 self._sort_model.set_sorter(self._sorter)
             else:
                 self._sorter.changed(Gtk.SorterChange.DIFFERENT)
+        self._sync_rubberband_mode()
 
     def _track_sort_key(self, track: Track) -> tuple:
         mode = self._sort_mode or "title-asc"
@@ -336,13 +355,75 @@ class SongsTable(Adw.BreakpointBin):
         self._query = normalized
         self._filter.changed(Gtk.FilterChange.DIFFERENT)
         self._sync_empty_state()
+        self._sync_rubberband_mode()
 
     def get_visible_tracks(self) -> list[Track]:
         n = self._sort_model.get_n_items()
         return [self._sort_model.get_item(i) for i in range(n)]
 
+    def get_selected_tracks(self) -> list[Track]:
+        bs = self._selection.get_selection()
+        if bs.is_empty():
+            return []
+        tracks: list[Track] = []
+        n_items = self._sort_model.get_n_items()
+        ok, it, pos = Gtk.BitsetIter.init_first(bs)
+        while ok:
+            if 0 <= pos < n_items:
+                trk = self._sort_model.get_item(pos)
+                if trk is not None:
+                    tracks.append(trk)
+            ok, pos = it.next()
+        return tracks
+
+    def get_selected_count(self) -> int:
+        return int(self._selection.get_selection().get_size())
+
+    def clear_selection(self) -> None:
+        if not self._selection.get_selection().is_empty():
+            self._selection.unselect_all()
+
+    def select_all(self) -> None:
+        if self._sort_model.get_n_items() > 0:
+            self._selection.select_all()
+
+    def _on_selection_changed(
+        self, _sel: Gtk.MultiSelection, _pos: int, _n_items: int
+    ) -> None:
+        self.emit("selection-changed", self.get_selected_count())
+
+    def _on_table_key_pressed(
+        self,
+        _ctrl: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        state: Gdk.ModifierType,
+    ) -> bool:
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl and keyval in (Gdk.KEY_a, Gdk.KEY_A):
+            self.select_all()
+            return True
+        if keyval == Gdk.KEY_Escape and self.get_selected_count() > 0:
+            self.clear_selection()
+            return True
+        if keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
+            selected = self.get_selected_tracks()
+            if selected:
+                root = self.get_root()
+                if isinstance(root, Gtk.Window):
+                    confirm_remove_tracks_dialog(
+                        parent=root,
+                        library=self._library,
+                        player=self._player,
+                        tracks=selected,
+                        on_toast=lambda msg: self.emit("toast-requested", msg),
+                        on_removed=lambda _n: self.clear_selection(),
+                    )
+                return True
+        return False
+
     # ------------------------------------------------------------------
-    # Right-click context menu (full Apple Music options, unclipped)
+    # Right-click context menu (full Apple Music options, single & multi)
     # ------------------------------------------------------------------
 
     def _attach_row_context_gesture(self, widget: Gtk.Widget, item: Gtk.ListItem) -> None:
@@ -363,6 +444,15 @@ class SongsTable(Adw.BreakpointBin):
         track: Track | None = item.get_item()
         if track is None:
             return
+        pos = item.get_position()
+        if pos != Gtk.INVALID_LIST_POSITION:
+            if self._selection.is_selected(pos):
+                selected = self.get_selected_tracks()
+                if len(selected) > 1:
+                    self._track_menu.popup_tracks(widget, x, y, selected)
+                    return
+            else:
+                self._selection.select_item(pos, True)
         self._track_menu.popup(widget, x, y, track)
 
     # ------------------------------------------------------------------
@@ -781,7 +871,7 @@ class SongsTable(Adw.BreakpointBin):
                     f"Adicione arquivos de áudio em {self._library.music_dir} "
                     "ou gerencie suas pastas em Configurações."
                 )
-            self._empty_status.set_description(desc)
+            self._empty_status.set_description(GLib.markup_escape_text(desc))
             self._stack.set_visible_child_name("empty")
         elif visible == 0:
             self._empty_status.set_icon_name("edit-find-symbolic")
@@ -896,6 +986,7 @@ class SongsView(Gtk.Box):
             zoom_level=zoom_level,
             sort_mode=sort_mode,
         )
+        self._table.connect("selection-changed", lambda _t, _n: self._update_meta())
         self.append(self._table)
         self._tracks_dirty: bool = True
         self._update_meta()
@@ -904,6 +995,10 @@ class SongsView(Gtk.Box):
         library.connect("library-reloaded", self._on_library_reloaded)
 
     def _on_mapped(self, _widget: Gtk.Widget) -> None:
+        if self._tracks_dirty:
+            self.reload_tracks()
+
+    def prewarm(self) -> None:
         if self._tracks_dirty:
             self.reload_tracks()
 
@@ -917,13 +1012,19 @@ class SongsView(Gtk.Box):
     def _update_meta(self) -> None:
         tracks = self._library.tracks
         count = len(tracks)
-        total_secs = sum(t.duration for t in tracks)
-        word = "faixa" if count == 1 else "faixas"
-        self._meta_label.set_label(
-            f"{count} {word} • {format_duration(total_secs)} no total"
-            if count > 0
-            else "0 faixas"
-        )
+        sel_count = self._table.get_selected_count()
+        if sel_count > 1:
+            self._meta_label.set_label(
+                f"{sel_count} músicas selecionadas • Delete para remover • Esc para limpar"
+            )
+        else:
+            total_secs = sum(t.duration for t in tracks)
+            word = "faixa" if count == 1 else "faixas"
+            self._meta_label.set_label(
+                f"{count} {word} • {format_duration(total_secs)} no total"
+                if count > 0
+                else "0 faixas"
+            )
         self._play_all_btn.set_sensitive(count > 0)
         self._shuffle_btn.set_sensitive(count > 0)
 
