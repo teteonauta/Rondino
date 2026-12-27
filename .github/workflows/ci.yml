@@ -9,25 +9,28 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    container:
+      image: registry.fedoraproject.org/fedora:42
     steps:
-      - uses: actions/checkout@v4
-
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          dnf install -y --setopt=install_weak_deps=False \
+            git \
             python3 \
-            python3-gi \
-            python3-gi-cairo \
-            python3-pil \
-            gir1.2-gtk-4.0 \
-            gir1.2-adw-1 \
-            gir1.2-gstreamer-1.0 \
-            gir1.2-gst-plugins-base-1.0 \
-            gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good \
+            python3-gobject \
+            python3-cairo \
+            python3-pillow \
+            gtk4 \
+            libadwaita \
+            gstreamer1 \
+            gstreamer1-plugins-base \
+            gstreamer1-plugins-good \
+            xorg-x11-server-Xvfb \
             desktop-file-utils \
-            appstream
+            appstream \
+            ffmpeg-free
+
+      - uses: actions/checkout@v7
 
       - name: Syntax check
         run: python3 -m py_compile rondino/*.py rondino/widgets/*.py tests/*.py
@@ -38,4 +41,6 @@ jobs:
           appstreamcli validate --no-net data/io.github.teteonauta.Rondino.metainfo.xml
 
       - name: Run unit test suite
-        run: python3 -m unittest discover -s tests -v
+        env:
+          GSK_RENDERER: cairo
+        run: xvfb-run -a -s "-screen 0 1280x800x24" python3 -m unittest discover -s tests -v

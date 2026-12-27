@@ -38,7 +38,9 @@ from rondino.widgets.preferences_dialog import PreferencesDialog
 from rondino.widgets.smart_playlist_dialog import SmartPlaylistDialog
 from rondino.widgets.track_info_dialog import TrackInfoDialog
 
-Adw.init()
+_HAS_DISPLAY = bool(Gtk.init_check())
+if _HAS_DISPLAY:
+    Adw.init()
 Gst.init(None)
 
 
@@ -172,18 +174,27 @@ class AuditEndToEndTests(unittest.TestCase):
             self.lib.albums = [alb]
             self.lib._rebuild_lookups()
 
-        self.win = _DummyParentWindow(self.prefs)
+        self.win: _DummyParentWindow | None = (
+            _DummyParentWindow(self.prefs) if _HAS_DISPLAY else None
+        )
 
     def tearDown(self) -> None:
         self.lib.shutdown()
-        self.win.close()
+        if self.win is not None:
+            self.win.close()
         _drain_main_loop(5)
         for p in reversed(self._patches):
             p.stop()
         self._tmp.cleanup()
 
+    def _require_display(self) -> _DummyParentWindow:
+        if not _HAS_DISPLAY or self.win is None:
+            self.skipTest("No display available for GTK widget test")
+        return self.win
+
     def test_batch_online_apply_lyrics_preserves_cover_and_saves(self) -> None:
         """Regression test for online_metadata_dialog.py:945 TypeError on applying lyrics."""
+        win = self._require_display()
         trk = self.lib.tracks[0]
         # Give track a cover first so we verify lyrics apply does NOT wipe it!
         self.lib.update_tracks_metadata_batch(
@@ -195,7 +206,7 @@ class AuditEndToEndTests(unittest.TestCase):
         toasts: list[str] = []
         with patch.object(BatchOnlineMetadataDialog, "_start_batch_worker", return_value=False):
             dlg = BatchOnlineMetadataDialog(
-                parent=self.win,
+                parent=win,
                 library=self.lib,
                 prefs=self.prefs,
                 mode="lyrics",
@@ -227,6 +238,7 @@ class AuditEndToEndTests(unittest.TestCase):
 
     def test_batch_online_apply_albums_and_artists(self) -> None:
         """Exercise BatchOnlineMetadataDialog._on_apply_selected for both albums & artists."""
+        self._require_display()
         alb = self.lib.albums[0]
         trk = alb.tracks[0]
         # Simulate previously removed cover to verify cover_removed gets cleared!
@@ -301,6 +313,7 @@ class AuditEndToEndTests(unittest.TestCase):
 
     def test_track_info_batch_edit_and_artist_dialogs_full_save(self) -> None:
         """Instantiate & save TrackInfoDialog, BatchTrackEditDialog, ArtistEditorDialog with &/< names."""
+        self._require_display()
         trk = self.lib.tracks[0]
         alb = self.lib.albums[0]
 
@@ -414,6 +427,7 @@ class AuditEndToEndTests(unittest.TestCase):
 
     def test_playlist_smart_prefs_and_maintenance_dialogs_with_ampersand(self) -> None:
         """Exercise PlaylistEditorDialog, SmartPlaylistDialog, PreferencesDialog, MaintenanceDialog."""
+        self._require_display()
         # PlaylistEditorDialog
         created: list[tuple] = []
         pdlg = PlaylistEditorDialog(
@@ -512,6 +526,7 @@ class AuditEndToEndTests(unittest.TestCase):
 
     def test_multi_select_songs_table_and_batch_removal(self) -> None:
         """Exercise SongsTable Gtk.MultiSelection, rubberband, Ctrl+A/Esc, and batch queue/library removal."""
+        self._require_display()
         from rondino.player import PlayerController
         from rondino.widgets.songs_view import SongsTable
 
@@ -552,6 +567,7 @@ class AuditEndToEndTests(unittest.TestCase):
 
     def test_albums_view_multi_select_and_album_deletion(self) -> None:
         """Exercise AlbumsView Ctrl/Shift multi-select, select-all, rubberband, and album removal."""
+        self._require_display()
         from rondino.player import PlayerController
         from rondino.widgets.albums_view import AlbumsView
         from rondino.scanner import group_tracks_into_albums
@@ -680,17 +696,18 @@ class AuditEndToEndTests(unittest.TestCase):
         )
         self.assertTrue(trk.has_word_synced_lyrics)
 
-        player = PlayerController()
-        try:
-            panel = LyricsPanel(player=player, library=self.lib, show_header=True)
-            self.assertFalse(hasattr(panel, "_mode_badge"))
-            panel._render_track(trk)
-            self.assertEqual(len(panel._synced_lines), 1)
-            lbl = panel._synced_lines[0][3]
-            self.assertTrue(lbl.has_word_timing)
-            lbl.set_active_time(True, 28.3)
-        finally:
-            player.shutdown()
+        if _HAS_DISPLAY:
+            player = PlayerController()
+            try:
+                panel = LyricsPanel(player=player, library=self.lib, show_header=True)
+                self.assertFalse(hasattr(panel, "_mode_badge"))
+                panel._render_track(trk)
+                self.assertEqual(len(panel._synced_lines), 1)
+                lbl = panel._synced_lines[0][3]
+                self.assertTrue(lbl.has_word_timing)
+                lbl.set_active_time(True, 28.3)
+            finally:
+                player.shutdown()
 
 
 if __name__ == "__main__":
