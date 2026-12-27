@@ -898,12 +898,18 @@ class PreferencesDialog(Adw.Dialog):
     def _open_batch_online(self, mode: str) -> None:
         if self._library is None:
             return
+
+        def _show_batch_toast(msg: str) -> None:
+            self.add_toast(Adw.Toast(title=msg, use_markup=False, timeout=3))
+            if self._on_toast is not None:
+                self._on_toast(msg)
+
         dlg = BatchOnlineMetadataDialog(
             parent=self._parent,
             library=self._library,
             prefs=self._prefs,
             mode=mode,
-            on_toast=self._on_toast,
+            on_toast=_show_batch_toast,
         )
         dlg.present(self)
 
@@ -1184,11 +1190,9 @@ class PreferencesDialog(Adw.Dialog):
 
         # Always show Rondino's own permanent managed library folder
         managed_dir = get_rondino_library_dir()
-        managed_row = Adw.ActionRow(
-            title="Biblioteca do Rondino",
-            subtitle=f"{_format_folder_subtitle(str(managed_dir))} • Sempre ativa",
-            use_markup=False,
-        )
+        managed_row = Adw.ActionRow(use_markup=False)
+        managed_row.set_title("Biblioteca do Rondino")
+        managed_row.set_subtitle(f"{_format_folder_subtitle(str(managed_dir))} • Sempre ativa")
         managed_row.add_prefix(Gtk.Image.new_from_icon_name("io.github.teteonauta.Rondino-symbolic"))
         self._folders_group.add(managed_row)
         self._rows.append(managed_row)
@@ -1222,11 +1226,9 @@ class PreferencesDialog(Adw.Dialog):
             if not path.is_dir():
                 subtitle = f"{subtitle} • Pasta não encontrada"
 
-            row = Adw.ActionRow(
-                title=title,
-                subtitle=subtitle,
-                use_markup=False,
-            )
+            row = Adw.ActionRow(use_markup=False)
+            row.set_title(title)
+            row.set_subtitle(subtitle)
             row.add_prefix(Gtk.Image.new_from_icon_name("folder-music-symbolic"))
 
             remove_btn = Gtk.Button(

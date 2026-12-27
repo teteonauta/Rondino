@@ -932,18 +932,18 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         tok = self._cover_token
         self._cover_img.set_from_paintable(
             load_item_cover_async(
-                current,
+                updated,
                 size=self.COVER_SIZE * 2,
                 on_ready=lambda tex, t=tok: self._cover_img.set_from_paintable(tex)
                 if getattr(self, "_cover_token", 0) == t
                 else None,
             )
         )
-        self._title_lbl.set_label(current.title)
-        self._rating_badge.set_rating(current.content_rating)
-        self._quality_badge.set_item(current)
-        self._subtitle_lbl.set_label(current.subtitle)
-        if current.has_lyrics:
+        self._title_lbl.set_label(updated.title)
+        self._rating_badge.set_rating(updated.content_rating)
+        self._quality_badge.set_item(updated)
+        self._subtitle_lbl.set_label(updated.subtitle)
+        if updated.has_lyrics:
             self._lyrics_toggle.set_sensitive(True)
             self._lyrics_toggle.set_tooltip_text("Letras (Ctrl+L)")
         else:

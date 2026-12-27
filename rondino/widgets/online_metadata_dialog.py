@@ -506,9 +506,14 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         self._mode = mode
         self._on_toast = on_toast
         self._cancel_event = threading.Event()
+        self._closed = False
         self._items: list[_BatchPreviewItem] = []
 
-        self.connect("closed", lambda *_a: self._cancel_event.set())
+        def _on_closed(*_a: object) -> None:
+            self._closed = True
+            self._cancel_event.set()
+
+        self.connect("closed", _on_closed)
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
@@ -628,7 +633,7 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         self._apply_btn.set_label(f"Aplicar ({count})" if count > 0 else "Aplicar")
 
     def _append_preview_item(self, item: _BatchPreviewItem) -> bool:
-        if self._cancel_event.is_set() and not self._items:
+        if self._closed or (self._cancel_event.is_set() and not self._items):
             return False
         self._items.append(item)
         self._sel_bar.set_visible(True)
@@ -698,11 +703,15 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         return False
 
     def _update_progress(self, fraction: float, text: str) -> bool:
+        if self._closed:
+            return False
         self._progress_bar.set_fraction(max(0.0, min(1.0, fraction)))
         self._status_lbl.set_label(text)
         return False
 
     def _finish_batch(self, total_scanned: int) -> bool:
+        if self._closed:
+            return False
         self._stop_btn.set_visible(False)
         self._progress_bar.set_fraction(1.0)
         found = len(self._items)
@@ -726,30 +735,57 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         return False
 
     def _start_batch_worker(self) -> bool:
+        if self._closed:
+            return False
         mode = self._mode
         use_deezer = self._prefs.service_deezer
         use_itunes = self._prefs.service_itunes
         use_mb = self._prefs.service_musicbrainz
         use_wiki = self._prefs.service_wikipedia
 
+        # Snapshot library targets on the GTK main thread to avoid cross-thread races
+        artist_targets: list[tuple[str, bool, bool]] = []
+        album_targets: list[tuple[Album, bool, bool, bool]] = []
+        track_targets: list[Track] = []
+
+        if mode == "artists":
+            placeholder_names = {"vários artistas", "varios artistas", "artista desconhecido", "unknown artist"}
+            seen: set[str] = set()
+            candidate_artists: list[str] = []
+            for alb in self._library.albums:
+                art = alb.artist.strip()
+                if art and art.casefold() not in placeholder_names and art.casefold() not in seen:
+                    seen.add(art.casefold())
+                    candidate_artists.append(art)
+                for trk in alb.tracks:
+                    tart = trk.artist.strip()
+                    if tart and tart.casefold() not in placeholder_names and tart.casefold() not in seen:
+                        seen.add(tart.casefold())
+                        candidate_artists.append(tart)
+            for art in candidate_artists:
+                prof = self._library.get_artist_profile(art)
+                need_photo = use_deezer and not prof["photo_path"]
+                need_bio = use_wiki and not prof["description"]
+                if need_photo or need_bio:
+                    artist_targets.append((art, need_photo, need_bio))
+        elif mode == "albums":
+            for alb in self._library.albums:
+                need_cov = not alb.cover_path
+                need_year = alb.year <= 0
+                need_genre = not alb.genre.strip()
+                if need_cov or need_year or need_genre:
+                    album_targets.append((alb, need_cov, need_year, need_genre))
+        elif mode == "lyrics":
+            track_targets = [
+                t
+                for t in self._library.tracks
+                if not t.synced_lyrics and not t.plain_lyrics.strip()
+            ]
+
         def _worker() -> None:
             if mode == "artists":
-                # Collect distinct artists missing a custom photo or biography
-                seen: set[str] = set()
-                targets: list[tuple[str, bool, bool]] = []
-                for alb in self._library.albums:
-                    art = alb.artist.strip()
-                    if not art or art in seen:
-                        continue
-                    seen.add(art)
-                    prof = self._library.get_artist_profile(art)
-                    need_photo = use_deezer and not prof["photo_path"]
-                    need_bio = use_wiki and not prof["description"]
-                    if need_photo or need_bio:
-                        targets.append((art, need_photo, need_bio))
-
-                total = len(targets)
-                for idx, (art, need_photo, need_bio) in enumerate(targets, start=1):
+                total = len(artist_targets)
+                for idx, (art, need_photo, need_bio) in enumerate(artist_targets, start=1):
                     if self._cancel_event.is_set():
                         break
                     GLib.idle_add(
@@ -792,17 +828,8 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                 GLib.idle_add(self._finish_batch, total)
 
             elif mode == "albums":
-                # Albums missing cover, year, or genre
-                targets_alb: list[tuple[Album, bool, bool, bool]] = []
-                for alb in self._library.albums:
-                    need_cov = not alb.cover_path
-                    need_year = alb.year <= 0
-                    need_genre = not alb.genre.strip()
-                    if need_cov or need_year or need_genre:
-                        targets_alb.append((alb, need_cov, need_year, need_genre))
-
-                total = len(targets_alb)
-                for idx, (alb, need_cov, need_year, need_genre) in enumerate(targets_alb, start=1):
+                total = len(album_targets)
+                for idx, (alb, need_cov, need_year, need_genre) in enumerate(album_targets, start=1):
                     if self._cancel_event.is_set():
                         break
                     GLib.idle_add(
@@ -857,13 +884,8 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                 GLib.idle_add(self._finish_batch, total)
 
             elif mode == "lyrics":
-                targets_trk = [
-                    t
-                    for t in self._library.tracks
-                    if not t.synced_lyrics and not t.plain_lyrics.strip()
-                ]
-                total = len(targets_trk)
-                for idx, trk in enumerate(targets_trk, start=1):
+                total = len(track_targets)
+                for idx, trk in enumerate(track_targets, start=1):
                     if self._cancel_event.is_set():
                         break
                     GLib.idle_add(
@@ -939,19 +961,15 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
             )
 
         else:
+            lyrics_updates: list[tuple[Track, list[tuple[float, str]], str]] = []
             for it in chosen:
                 trk, raw_text = it.payload  # type: ignore[misc]
                 synced, plain = parse_lrc_text(raw_text)
-                self._library.update_track_metadata(
-                    trk,
-                    title=trk.title,
-                    artist=trk.artist,
-                    album=trk.album,
-                    synced_lyrics=synced,
-                    plain_lyrics=plain,
-                    write_to_file=write_tags,
-                )
-                applied += 1
+                lyrics_updates.append((trk, synced, plain))
+            applied = self._library.update_tracks_lyrics_batch(
+                lyrics_updates,
+                write_to_file=write_tags,
+            )
             msg = (
                 "1 letra salva" if applied == 1 else f"{applied} letras salvas"
             )

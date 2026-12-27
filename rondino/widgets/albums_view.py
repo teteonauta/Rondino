@@ -402,7 +402,7 @@ class AlbumsView(Adw.Bin):
                     f"Adicione arquivos de áudio em {self._library.music_dir} "
                     "ou gerencie suas pastas em Configurações."
                 )
-            self._empty_status.set_description(desc)
+            self._empty_status.set_description(GLib.markup_escape_text(desc))
             self._grid_stack.set_visible_child_name("empty")
             return
         any_match = any(self._matches_album(a) for a in self._albums)

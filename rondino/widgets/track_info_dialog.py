@@ -75,6 +75,8 @@ class TrackInfoDialog(Adw.Dialog):
         self._rating_value: int = max(0, min(5, int(track.rating)))
         self._star_buttons: list[Gtk.Button] = []
         self._reset_saved_pos: bool = False
+        self._closed: bool = False
+        self.connect("closed", lambda *_a: setattr(self, "_closed", True))
 
         self._cover_path: str = track.cover_path
         self._history_paths: list[str] = list(library.get_cover_history(track))
@@ -519,6 +521,8 @@ class TrackInfoDialog(Adw.Dialog):
         ).start()
 
     def _on_lyrics_fetched(self, synced: str, plain: str, status: str) -> bool:
+        if self._closed:
+            return False
         self._fetch_lyrics_btn.set_sensitive(True)
         self._lyrics_status_lbl.set_label(status)
         self._lyrics_status_lbl.set_visible(True)

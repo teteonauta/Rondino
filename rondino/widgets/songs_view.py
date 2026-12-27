@@ -781,7 +781,7 @@ class SongsTable(Adw.BreakpointBin):
                     f"Adicione arquivos de áudio em {self._library.music_dir} "
                     "ou gerencie suas pastas em Configurações."
                 )
-            self._empty_status.set_description(desc)
+            self._empty_status.set_description(GLib.markup_escape_text(desc))
             self._stack.set_visible_child_name("empty")
         elif visible == 0:
             self._empty_status.set_icon_name("edit-find-symbolic")

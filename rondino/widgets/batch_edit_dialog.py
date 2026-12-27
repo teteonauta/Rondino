@@ -6,8 +6,9 @@ import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gio, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
 from rondino.artwork import load_square_image_texture
 from rondino.library import LibraryManager
@@ -91,7 +92,9 @@ class BatchTrackEditDialog(Adw.Dialog):
         # Cover selector row
         cover_group = Adw.PreferencesGroup(
             title="Informações Compartilhadas",
-            description=f"{subtitle_text}. Somente os campos marcados serão alterados.",
+            description=GLib.markup_escape_text(
+                f"{subtitle_text}. Somente os campos marcados serão alterados."
+            ),
         )
 
         if self._prefs is not None and self._prefs.has_any_metadata_service:

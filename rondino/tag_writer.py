@@ -21,6 +21,24 @@ from rondino.models import Track
 
 logger = logging.getLogger(__name__)
 
+# Serialize concurrent file tag writes so batch edits never race on the same file or spike CPU
+_TAG_WRITE_SEMAPHORE = threading.Semaphore(2)
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _get_path_lock(path: Path) -> threading.Lock:
+    try:
+        key = path.resolve()
+    except OSError:
+        key = path
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
 # Formats where ffmpeg supports attached_pic cover streams reliably
 _FFMPEG_COVER_EXTS: frozenset[str] = frozenset({".mp3", ".flac", ".m4a", ".m4b", ".mp4"})
 # Formats where ffmpeg can safely remux/copy tags losslessly
@@ -159,6 +177,8 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
             tags.add(TXXX(encoding=3, desc="ITUNESADVISORY", text=adv))
         if lyrics_text:
             tags.setall("USLT", [USLT(encoding=3, lang="und", desc="", text=lyrics_text)])
+        else:
+            tags.delall("USLT")
         if jpeg_bytes:
             tags.delall("APIC")
             tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=jpeg_bytes))
@@ -199,6 +219,8 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
             mp4.pop("rtng", None)
         if lyrics_text:
             mp4["\xa9lyr"] = [lyrics_text]
+        else:
+            mp4.pop("\xa9lyr", None)
         if jpeg_bytes:
             mp4["covr"] = [MP4Cover(jpeg_bytes, imageformat=MP4Cover.FORMAT_JPEG)]
         elif not track.cover_path:
@@ -238,6 +260,8 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
             fl["ITUNESADVISORY"] = ["1" if track.content_rating == "explicit" else "2"]
         if lyrics_text:
             fl["lyrics"] = [lyrics_text]
+        else:
+            fl.pop("lyrics", None)
         if jpeg_bytes:
             fl.clear_pictures()
             pic = Picture()
@@ -324,10 +348,16 @@ def _write_with_ffmpeg(audio_path: Path, track: Track) -> tuple[bool, str]:
     ]
     if track.content_rating == "explicit":
         meta_pairs.append(("ITUNESADVISORY", "1"))
+        meta_pairs.append(("EXPLICIT", ""))
+        meta_pairs.append(("CONTENT_ADVISORY", ""))
     elif track.content_rating == "clean":
         meta_pairs.append(("ITUNESADVISORY", "2"))
+        meta_pairs.append(("EXPLICIT", ""))
+        meta_pairs.append(("CONTENT_ADVISORY", ""))
     else:
         meta_pairs.append(("ITUNESADVISORY", ""))
+        meta_pairs.append(("EXPLICIT", ""))
+        meta_pairs.append(("CONTENT_ADVISORY", ""))
     if track.rating > 0:
         meta_pairs.append(("rating", str(track.rating * 20)))
 
@@ -336,8 +366,7 @@ def _write_with_ffmpeg(audio_path: Path, track: Track) -> tuple[bool, str]:
         if track.synced_lyrics
         else track.plain_lyrics.strip()
     )
-    if lyrics_text:
-        meta_pairs.append(("lyrics", lyrics_text))
+    meta_pairs.append(("lyrics", lyrics_text))
 
     for k, v in meta_pairs:
         cmd.extend(["-metadata", f"{k}={v}"])
@@ -391,21 +420,26 @@ def write_track_tags_to_file(track: Track) -> tuple[bool, str]:
     if audio_path is None or not audio_path.is_file():
         return False, "Arquivo de áudio não encontrado no disco"
 
-    if track.synced_lyrics:
-        _write_sidecar_lrc(audio_path, track.synced_lyrics)
+    path_lock = _get_path_lock(audio_path)
+    with _TAG_WRITE_SEMAPHORE, path_lock:
+        if not audio_path.is_file():
+            return False, "Arquivo de áudio não encontrado no disco"
 
-    try:
-        import mutagen as _mutagen  # noqa: F401  # type: ignore[import-not-found]
-        has_mutagen = True
-    except ImportError:
-        has_mutagen = False
+        if track.synced_lyrics:
+            _write_sidecar_lrc(audio_path, track.synced_lyrics)
 
-    if has_mutagen:
         try:
-            ok, msg = _write_with_mutagen(audio_path, track)
-            if ok:
-                return True, msg
-        except Exception as exc:
-            logger.debug("Fallback do mutagen para ffmpeg em %s: %s", audio_path, exc)
+            import mutagen as _mutagen  # noqa: F401  # type: ignore[import-not-found]
+            has_mutagen = True
+        except ImportError:
+            has_mutagen = False
 
-    return _write_with_ffmpeg(audio_path, track)
+        if has_mutagen:
+            try:
+                ok, msg = _write_with_mutagen(audio_path, track)
+                if ok:
+                    return True, msg
+            except Exception as exc:
+                logger.debug("Fallback do mutagen para ffmpeg em %s: %s", audio_path, exc)
+
+        return _write_with_ffmpeg(audio_path, track)

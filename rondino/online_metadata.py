@@ -467,14 +467,19 @@ def _search_deezer_artists(artist_name: str, limit: int = 5) -> list[ArtistInfoC
 # ----------------------------------------------------------------------
 
 
+def _escape_lucene(text: str) -> str:
+    """Escape characters that break MusicBrainz Lucene quoted-phrase queries."""
+    return text.strip().replace("\\", " ").replace('"', " ").strip()
+
+
 def _search_musicbrainz_tracks(title: str, artist: str, album: str = "", limit: int = 4) -> list[TrackMetadataCandidate]:
     parts: list[str] = []
-    if title.strip():
-        parts.append(f'recording:"{title.strip()}"')
-    if artist.strip():
-        parts.append(f'artist:"{artist.strip()}"')
-    if album.strip():
-        parts.append(f'release:"{album.strip()}"')
+    if _escape_lucene(title):
+        parts.append(f'recording:"{_escape_lucene(title)}"')
+    if _escape_lucene(artist):
+        parts.append(f'artist:"{_escape_lucene(artist)}"')
+    if _escape_lucene(album):
+        parts.append(f'release:"{_escape_lucene(album)}"')
     if not parts:
         return []
     qs = urllib.parse.urlencode({"query": " AND ".join(parts), "fmt": "json", "limit": str(limit)})
@@ -544,10 +549,10 @@ def _search_musicbrainz_tracks(title: str, artist: str, album: str = "", limit: 
 
 def _search_musicbrainz_albums(album: str, artist: str, limit: int = 4) -> list[TrackMetadataCandidate]:
     parts: list[str] = []
-    if album.strip():
-        parts.append(f'release:"{album.strip()}"')
-    if artist.strip():
-        parts.append(f'artist:"{artist.strip()}"')
+    if _escape_lucene(album):
+        parts.append(f'release:"{_escape_lucene(album)}"')
+    if _escape_lucene(artist):
+        parts.append(f'artist:"{_escape_lucene(artist)}"')
     if not parts:
         return []
     qs = urllib.parse.urlencode({"query": " AND ".join(parts), "fmt": "json", "limit": str(limit)})

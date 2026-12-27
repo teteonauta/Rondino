@@ -1135,6 +1135,75 @@ class LibraryManager(GObject.Object):
                 daemon=True,
             ).start()
 
+    def update_tracks_lyrics_batch(
+        self,
+        items: list[tuple[Track, list[tuple[float, str]], str]],
+        *,
+        write_to_file: bool = False,
+    ) -> int:
+        """Update only synced/plain lyrics for one or more tracks without touching other tags or covers."""
+        if not items:
+            return 0
+
+        tracks_meta = self._meta_store.setdefault("tracks", {})
+        updated_tracks: list[Track] = []
+
+        for raw_track, synced_lyrics, plain_lyrics in items:
+            live = self._resolve_live_track(raw_track)
+            live.synced_lyrics = list(synced_lyrics)
+            live.plain_lyrics = str(plain_lyrics or "")
+            if live is not raw_track:
+                raw_track.synced_lyrics = list(synced_lyrics)
+                raw_track.plain_lyrics = str(plain_lyrics or "")
+
+            if live.uri:
+                entry = dict(tracks_meta.get(live.uri, {}))
+                entry["synced_lyrics"] = [[ts, txt] for ts, txt in live.synced_lyrics]
+                entry["plain_lyrics"] = live.plain_lyrics
+                tracks_meta[live.uri] = entry
+
+            updated_tracks.append(live)
+
+        self._save_metadata_store()
+        self.reevaluate_smart_playlists()
+
+        for trk in updated_tracks:
+            self.emit("track-updated", trk)
+
+        if write_to_file:
+            write_targets = [t for t in updated_tracks if t.uri]
+            if write_targets:
+                def _write_lyrics_worker() -> None:
+                    for trk in write_targets:
+                        try:
+                            ok, msg = write_track_tags_to_file(trk)
+                            if not ok:
+                                logger.warning("Falha ao gravar letra em %s: %s", trk.uri, msg)
+                        except Exception as exc:
+                            logger.warning("Erro ao gravar letra em %s: %s", trk.uri, exc)
+
+                threading.Thread(
+                    target=_write_lyrics_worker,
+                    name="rondino-lyrics-tag-writer",
+                    daemon=True,
+                ).start()
+
+        return len(updated_tracks)
+
+    def update_track_lyrics(
+        self,
+        track: Track,
+        synced_lyrics: list[tuple[float, str]],
+        plain_lyrics: str,
+        *,
+        write_to_file: bool = False,
+    ) -> None:
+        """Update only synced/plain lyrics for a single track without altering cover or other tags."""
+        self.update_tracks_lyrics_batch(
+            [(track, synced_lyrics, plain_lyrics)],
+            write_to_file=write_to_file,
+        )
+
     def _persist_playback_options(self, track: Track) -> None:
         if not track.uri:
             return
@@ -1794,7 +1863,7 @@ class LibraryManager(GObject.Object):
         cached_cover = ""
         if cover_path is not _UNSET and isinstance(cover_path, str) and cover_path:
             cached_cover = self.add_cover_to_history(
-                live_tracks[0], cover_path, apply_to_album=False
+                live_tracks[0], cover_path, apply_to_album=True
             )
 
         regroup_needed = (
@@ -1848,6 +1917,8 @@ class LibraryManager(GObject.Object):
                         "cover_path": trk.cover_path,
                     }
                 )
+                if cached_cover:
+                    entry["cover_removed"] = False
                 tracks_meta[trk.uri] = entry
 
         if regroup_needed:
