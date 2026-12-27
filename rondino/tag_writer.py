@@ -146,6 +146,14 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
         if track.rating > 0:
             popm_map = {1: 1, 2: 64, 3: 128, 4: 196, 5: 255}
             tags.setall("POPM", [POPM(email="rondino", rating=popm_map.get(track.rating, 0), count=track.play_count)])
+        # Remove any existing advisory TXXX frames before writing (or clearing) rating
+        advisory_descs = {"itunesadvisory", "explicit", "content_advisory", "content advisory", "rating"}
+        for key in list(tags.keys()):
+            if key.startswith("TXXX:"):
+                frame = tags.get(key)
+                desc = str(getattr(frame, "desc", "") or "").strip().casefold()
+                if desc in advisory_descs:
+                    del tags[key]
         if track.content_rating in ("explicit", "clean"):
             adv = "1" if track.content_rating == "explicit" else "2"
             tags.add(TXXX(encoding=3, desc="ITUNESADVISORY", text=adv))
@@ -224,6 +232,8 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
         fl["compilation"] = ["1" if track.is_compilation else "0"]
         if track.rating > 0:
             fl["rating"] = [str(track.rating * 20)]
+        for adv_key in ("ITUNESADVISORY", "itunesadvisory", "EXPLICIT", "explicit", "CONTENT_ADVISORY"):
+            fl.pop(adv_key, None)
         if track.content_rating in ("explicit", "clean"):
             fl["ITUNESADVISORY"] = ["1" if track.content_rating == "explicit" else "2"]
         if lyrics_text:
@@ -316,6 +326,8 @@ def _write_with_ffmpeg(audio_path: Path, track: Track) -> tuple[bool, str]:
         meta_pairs.append(("ITUNESADVISORY", "1"))
     elif track.content_rating == "clean":
         meta_pairs.append(("ITUNESADVISORY", "2"))
+    else:
+        meta_pairs.append(("ITUNESADVISORY", ""))
     if track.rating > 0:
         meta_pairs.append(("rating", str(track.rating * 20)))
 

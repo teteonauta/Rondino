@@ -1888,11 +1888,10 @@ class LibraryManager(GObject.Object):
                 daemon=True,
             ).start()
 
+        for trk in live_tracks:
+            self.emit("track-updated", trk)
         if regroup_needed or album_meta_changed:
             self.emit("library-reloaded")
-        else:
-            for trk in live_tracks:
-                self.emit("track-updated", trk)
         return len(live_tracks)
 
     def get_track_by_uri(self, uri: str) -> Track | None:

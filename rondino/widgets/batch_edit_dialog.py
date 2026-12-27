@@ -162,12 +162,18 @@ class BatchTrackEditDialog(Adw.Dialog):
         self._year_row.connect("notify::value", lambda *_a: self._year_check.set_active(True))
         fields_group.add(self._year_row)
 
-        # Content rating field
+        # Content rating field (pre-select the album's existing common rating!)
+        ratings_set = {t.content_rating for t in self._tracks}
+        common_rating = next(iter(ratings_set)) if len(ratings_set) == 1 else None
+        init_rating_idx = (
+            1 if common_rating == "explicit" else (2 if common_rating == "clean" else 0)
+        )
         self._rating_check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
         self._rating_row = Adw.ComboRow(
             title="Classificação",
             model=Gtk.StringList.new([lbl for _val, lbl in _RATING_OPTIONS]),
         )
+        self._rating_row.set_selected(init_rating_idx)
         self._rating_row.add_prefix(self._rating_check)
         self._rating_row.connect("notify::selected", lambda *_a: self._rating_check.set_active(True))
         fields_group.add(self._rating_row)

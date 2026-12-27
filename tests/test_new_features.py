@@ -72,6 +72,17 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                     self.assertEqual(count2, 2)
                     self.assertEqual(t1.content_rating, "clean")
                     self.assertEqual(t2.content_rating, "clean")
+
+                    # Verify clearing content_rating back to None works properly
+                    count3 = lib.update_tracks_metadata_batch(
+                        [t1, t2],
+                        content_rating=None,
+                        write_to_file=False,
+                    )
+                    self.assertEqual(count3, 2)
+                    self.assertIsNone(t1.content_rating)
+                    self.assertIsNone(t2.content_rating)
+                    self.assertIsNone(lib.albums[0].content_rating)
                 finally:
                     lib.shutdown()
 
