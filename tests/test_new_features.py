@@ -179,6 +179,7 @@ class TestM3UAndBatchEditing(unittest.TestCase):
             with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
                 lib = LibraryManager(
                     music_dirs=[music_dir],
+                    managed_dir=music_dir / "Rondino" / "Músicas",
                     auto_sync_on_startup=False,
                 )
                 try:
@@ -270,6 +271,7 @@ class TestM3UAndBatchEditing(unittest.TestCase):
             with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
                 lib = LibraryManager(
                     music_dirs=[music_dir],
+                    managed_dir=music_dir / "Rondino" / "Músicas",
                     auto_sync_on_startup=False,
                 )
                 try:
@@ -288,6 +290,55 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                     self.assertTrue(ext_file.is_file())
                     self.assertNotIn(t_ext, lib.tracks)
                     self.assertIn(t_ext.uri, lib._meta_store.get("excluded_uris", []))
+                finally:
+                    lib.shutdown()
+
+    def test_empty_music_dirs_still_scans_and_imports_into_rondino_managed_folder(self) -> None:
+        import struct, wave
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            music_dir = root / "Musicas"
+            music_dir.mkdir()
+            managed = music_dir / "Rondino" / "Músicas"
+
+            # Two loose files inside ~/Musicas (which user REMOVED from music_dirs)
+            loose_ignored = music_dir / "ignored.wav"
+            loose_to_drop = music_dir / "dropped.wav"
+            for f in (loose_ignored, loose_to_drop):
+                with wave.open(str(f), "wb") as wf:
+                    wf.setnchannels(2)
+                    wf.setsampwidth(2)
+                    wf.setframerate(44100)
+                    wf.writeframes(struct.pack("<hh", 0, 0) * 4410)
+
+            with (
+                patch("rondino.library.GLib.get_user_config_dir", return_value=tmp),
+                patch("rondino.scanner.GLib.get_user_cache_dir", return_value=tmp),
+            ):
+                # User removed ~/Musicas -> music_dirs=[]
+                lib = LibraryManager(
+                    music_dirs=[],
+                    managed_dir=managed,
+                    auto_sync_on_startup=False,
+                )
+                try:
+                    # Dropping loose_to_drop (even though it lives in ~/Musicas!) MUST copy it
+                    # into Rondino/Músicas/Artista/Álbum and rescan MUST find ONLY that imported track!
+                    fake_meta = Track("d1", "Dropped Song", "Artist Z", "Album Z", "az", 1, uri=loose_to_drop.as_uri())
+                    with patch("rondino.scanner.discover_audio_file", return_value=fake_meta):
+                        copied, imported, already = lib.import_external_audio_paths([loose_to_drop])
+                    self.assertEqual(imported, 1)
+                    self.assertEqual(already, 0)
+                    self.assertEqual(len(copied), 1)
+                    self.assertTrue(managed in copied[0].parents)
+
+                    count = lib.rescan()
+                    self.assertEqual(count, 1)
+                    self.assertEqual(len(lib.tracks), 1)
+                    # ignored.wav in ~/Musicas was NOT scanned!
+                    self.assertNotIn("ignored.wav", lib.tracks[0].uri)
+                    self.assertIn("dropped.wav", lib.tracks[0].uri)
                 finally:
                     lib.shutdown()
 

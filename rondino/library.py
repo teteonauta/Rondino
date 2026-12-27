@@ -25,6 +25,7 @@ from rondino.scanner import (
     ScanResult,
     cache_cover_file,
     get_music_directory,
+    get_rondino_library_dir,
     group_tracks_into_albums,
     load_cached_library,
     scan_music_directories_incremental,
@@ -77,6 +78,7 @@ class LibraryManager(GObject.Object):
         self,
         music_dirs: list[Path] | None = None,
         *,
+        managed_dir: Path | None = None,
         auto_sync_on_startup: bool = True,
     ) -> None:
         super().__init__()
@@ -84,6 +86,11 @@ class LibraryManager(GObject.Object):
             [Path(d).expanduser() for d in music_dirs]
             if music_dirs is not None
             else [get_music_directory()]
+        )
+        self._managed_dir: Path = (
+            Path(managed_dir).expanduser()
+            if managed_dir is not None
+            else get_rondino_library_dir()
         )
         config_dir = Path(GLib.get_user_config_dir()) / "rondino"
         self._state_path = config_dir / "playlists.json"
@@ -108,7 +115,8 @@ class LibraryManager(GObject.Object):
 
         # Instant startup from disk index (zero blocking GStreamer calls);
         # optionally reconcile disk changes in a background thread.
-        cached = load_cached_library(self._music_dirs)
+        scan_dirs = self._effective_scan_dirs()
+        cached = load_cached_library(scan_dirs)
         if cached is not None:
             self._initial_scan_completed = True
             self._apply_scan_result(cached, initial=True)
@@ -118,10 +126,35 @@ class LibraryManager(GObject.Object):
             # First-ever run: initialize empty playlists immediately so the window
             # appears instantly, then populate as soon as the background scan finishes.
             self._apply_scan_result(
-                ScanResult(music_dirs=list(self._music_dirs), albums=[], tracks=[]),
+                ScanResult(music_dirs=list(scan_dirs), albums=[], tracks=[]),
                 initial=True,
             )
             self._start_background_sync(force_reload=True)
+
+    @property
+    def managed_library_dir(self) -> Path:
+        return self._managed_dir
+
+    def _effective_scan_dirs(self) -> list[Path]:
+        """Return configured music folders plus Rondino's own managed folder (deduplicated)."""
+        dirs = list(self._music_dirs)
+        try:
+            managed_res = self._managed_dir.resolve()
+        except OSError:
+            managed_res = self._managed_dir
+
+        already_covered = False
+        for d in dirs:
+            try:
+                d_res = d.resolve()
+            except OSError:
+                d_res = d
+            if managed_res == d_res or d_res in managed_res.parents:
+                already_covered = True
+                break
+        if not already_covered:
+            dirs.append(self._managed_dir)
+        return dirs
 
     @property
     def music_dirs(self) -> list[Path]:
@@ -129,7 +162,7 @@ class LibraryManager(GObject.Object):
 
     @property
     def music_dir(self) -> Path:
-        return self._music_dirs[0] if self._music_dirs else get_music_directory()
+        return self._music_dirs[0] if self._music_dirs else self._managed_dir
 
     def set_music_dirs(self, dirs: list[Path]) -> int:
         """Replace configured music directories and rescan the library synchronously."""
@@ -146,19 +179,19 @@ class LibraryManager(GObject.Object):
         self.rescan_async(on_done=on_done)
 
     def rescan(self) -> int:
-        """Rescan all configured Music directories synchronously."""
+        """Rescan all configured Music directories plus Rondino's managed library synchronously."""
         if self._initial_scan_completed:
             self._save_playlists_state()
         self.flush_pending_saves()
         self._scan_generation += 1
-        scan, _changed = scan_music_directories_incremental(self._music_dirs)
+        scan, _changed = scan_music_directories_incremental(self._effective_scan_dirs())
         self._initial_scan_completed = True
         self._apply_scan_result(scan, initial=False)
         self.emit("library-reloaded")
         return len(self.tracks)
 
     def rescan_async(self, on_done: Callable[[int], None] | None = None) -> None:
-        """Rescan all configured Music directories without blocking the UI thread."""
+        """Rescan all configured Music directories plus Rondino's managed library asynchronously."""
         if self._initial_scan_completed:
             self._save_playlists_state()
         self.flush_pending_saves()
@@ -171,7 +204,7 @@ class LibraryManager(GObject.Object):
     ) -> None:
         self._scan_generation += 1
         gen = self._scan_generation
-        dirs = list(self._music_dirs)
+        dirs = self._effective_scan_dirs()
 
         def _worker() -> None:
             scan, changed = scan_music_directories_incremental(dirs)
@@ -699,7 +732,6 @@ class LibraryManager(GObject.Object):
     # ------------------------------------------------------------------
 
     def _apply_scan_result(self, scan: ScanResult, initial: bool) -> None:
-        self._music_dirs = scan.music_dirs
         excluded_uris = set(self._meta_store.get("excluded_uris", []))
         if excluded_uris:
             self.tracks = [t for t in scan.tracks if t.uri not in excluded_uris]
@@ -1643,8 +1675,22 @@ class LibraryManager(GObject.Object):
             self.emit("library-reloaded")
         return len(target_uris)
 
+    def _all_managed_roots(self) -> list[Path]:
+        candidates = [self._managed_dir]
+        for mdir in self._music_dirs:
+            candidates.append(mdir / "Rondino" / "Músicas")
+        out: list[Path] = []
+        for c in candidates:
+            try:
+                res = c.resolve()
+            except OSError:
+                res = c
+            if res not in out:
+                out.append(res)
+        return out
+
     def is_track_managed_by_rondino(self, track: Track) -> bool:
-        """Return True if the track's file lives inside `<music_dir>/Rondino/Músicas/`."""
+        """Return True if the track's file lives inside Rondino's managed `Rondino/Músicas/` folder."""
         local = uri_to_local_path(track.uri)
         if local is None:
             return False
@@ -1652,34 +1698,11 @@ class LibraryManager(GObject.Object):
             resolved = local.resolve()
         except OSError:
             resolved = local
-
-        roots = list(self._music_dirs)
-        default_dir = get_music_directory()
-        if default_dir not in roots:
-            roots.append(default_dir)
-        for mdir in roots:
-            managed_root = mdir / "Rondino" / "Músicas"
-            try:
-                managed_resolved = managed_root.resolve()
-            except OSError:
-                managed_resolved = managed_root
-            if managed_resolved in resolved.parents:
-                return True
-        return False
+        return any(mr in resolved.parents for mr in self._all_managed_roots())
 
     def _cleanup_empty_managed_dirs(self, audio_path: Path) -> None:
         """Remove empty Album / Artist subfolders inside `Rondino/Músicas/` without touching parent roots."""
-        roots = list(self._music_dirs)
-        default_dir = get_music_directory()
-        if default_dir not in roots:
-            roots.append(default_dir)
-        managed_roots: set[Path] = set()
-        for mdir in roots:
-            mr = mdir / "Rondino" / "Músicas"
-            try:
-                managed_roots.add(mr.resolve())
-            except OSError:
-                managed_roots.add(mr)
+        managed_roots = set(self._all_managed_roots())
 
         cur = audio_path.parent
         for _ in range(3):
@@ -1978,31 +2001,36 @@ class LibraryManager(GObject.Object):
         paths: list[Path],
         dest_base_dir: Path | None = None,
     ) -> tuple[list[Path], int, int]:
-        """Copy external audio files (and matching .lrc lyrics) into `<music>/Rondino/Músicas/<Artista>/<Álbum>/`.
+        """Copy external audio files (and matching .lrc lyrics) into `Rondino/Músicas/<Artista>/<Álbum>/`.
 
         Returns `(copied_paths, imported_count, already_present_count)`.
         """
         import shutil
-        from rondino.scanner import AUDIO_EXTENSIONS, discover_audio_file, get_music_directory
+        from rondino.scanner import AUDIO_EXTENSIONS, discover_audio_file
 
-        base_dir = (
-            dest_base_dir.expanduser()
+        managed_root = (
+            dest_base_dir.expanduser() / "Rondino" / "Músicas"
             if dest_base_dir is not None
-            else (self._music_dirs[0] if self._music_dirs else get_music_directory())
+            else self._managed_dir
         )
-        try:
-            base_resolved = base_dir.resolve()
-        except OSError:
-            base_resolved = base_dir
 
+        # Only treat actively watched scan roots (configured folders + Rondino/Músicas) as
+        # already-in-library locations so removing ~/Músicas still lets the user drag songs
+        # from ~/Músicas into Rondino's own managed folder!
         watched_roots: list[Path] = []
-        for mdir in self._music_dirs:
+        for mdir in self._effective_scan_dirs():
             try:
-                watched_roots.append(mdir.resolve())
+                r = mdir.resolve()
             except OSError:
-                watched_roots.append(mdir)
-        if base_resolved not in watched_roots:
-            watched_roots.append(base_resolved)
+                r = mdir
+            if r not in watched_roots:
+                watched_roots.append(r)
+        try:
+            managed_res = managed_root.resolve()
+        except OSError:
+            managed_res = managed_root
+        if managed_res not in watched_roots:
+            watched_roots.append(managed_res)
 
         expanded: list[Path] = []
         seen_src: set[Path] = set()
@@ -2107,7 +2135,7 @@ class LibraryManager(GObject.Object):
             safe_artist = self._sanitize_folder_component(raw_artist, "Artista Desconhecido")
             safe_album = self._sanitize_folder_component(raw_album, "Álbum Desconhecido")
 
-            target_dir = base_dir / "Rondino" / "Músicas" / safe_artist / safe_album
+            target_dir = managed_root / safe_artist / safe_album
             try:
                 target_dir.mkdir(parents=True, exist_ok=True)
             except OSError as exc:

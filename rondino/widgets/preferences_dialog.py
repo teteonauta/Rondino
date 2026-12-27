@@ -32,7 +32,7 @@ from rondino.library import LibraryManager
 from rondino.models import format_duration
 from rondino.player import PlayerController
 from rondino.preferences import DEFAULT_LIBRARY_ORDER, STARTUP_VIEW_OPTIONS, PreferencesStore
-from rondino.scanner import get_music_directory
+from rondino.scanner import get_music_directory, get_rondino_library_dir
 from rondino.widgets.online_metadata_dialog import BatchOnlineMetadataDialog
 from rondino.widgets.sidebar import LIBRARY_ITEMS_META
 
@@ -1182,11 +1182,22 @@ class PreferencesDialog(Adw.Dialog):
             self._folders_group.remove(row)
         self._rows.clear()
 
+        # Always show Rondino's own permanent managed library folder
+        managed_dir = get_rondino_library_dir()
+        managed_row = Adw.ActionRow(
+            title="Biblioteca do Rondino",
+            subtitle=f"{_format_folder_subtitle(str(managed_dir))} • Sempre ativa",
+            use_markup=False,
+        )
+        managed_row.add_prefix(Gtk.Image.new_from_icon_name("io.github.teteonauta.Rondino-symbolic"))
+        self._folders_group.add(managed_row)
+        self._rows.append(managed_row)
+
         folders = self._prefs.music_folders
         if not folders:
             empty_row = Adw.ActionRow(
-                title="Nenhuma pasta configurada",
-                subtitle="Adicione uma ou mais pastas para exibir suas músicas na biblioteca.",
+                title="Nenhuma pasta extra adicionada",
+                subtitle="O Rondino monitora apenas sua própria pasta acima. Adicione outras pastas se desejar.",
             )
             empty_row.add_prefix(Gtk.Image.new_from_icon_name("folder-symbolic"))
 
@@ -1194,7 +1205,7 @@ class PreferencesDialog(Adw.Dialog):
             restore_btn = Gtk.Button(
                 label=f"Usar {default_dir.name}",
                 valign=Gtk.Align.CENTER,
-                tooltip_text=f"Restaurar pasta padrão ({_format_folder_subtitle(str(default_dir))})",
+                tooltip_text=f"Adicionar pasta padrão ({_format_folder_subtitle(str(default_dir))})",
             )
             restore_btn.add_css_class("flat")
             restore_btn.connect("clicked", lambda _b: self._add_paths([str(default_dir)]))

@@ -90,6 +90,11 @@ def get_music_directory() -> Path:
     return Path.home() / "Music"
 
 
+def get_rondino_library_dir() -> Path:
+    """Return Rondino's own managed music library folder (`<Music>/Rondino/Músicas`)."""
+    return get_music_directory() / "Rondino" / "Músicas"
+
+
 def _get_cover_cache_dir() -> Path:
     cache_root = Path(GLib.get_user_cache_dir()) / "rondino" / "covers"
     cache_root.mkdir(parents=True, exist_ok=True)
