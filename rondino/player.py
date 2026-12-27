@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import logging
 import math
 import random
@@ -26,6 +27,12 @@ from rondino.models import Track
 logger = logging.getLogger(__name__)
 
 REPEAT_MODES: tuple[str, ...] = ("off", "all", "one")
+
+# GstPlayFlags: pure audio + soft-volume (skips decoding embedded cover art as video streams,
+# preventing video-chain teardown stalls during gapless track transitions)
+_GST_PLAY_FLAG_AUDIO = 1 << 1
+_GST_PLAY_FLAG_SOFT_VOLUME = 1 << 4
+_AUDIO_ONLY_PLAY_FLAGS = _GST_PLAY_FLAG_AUDIO | _GST_PLAY_FLAG_SOFT_VOLUME
 
 
 class _AudioDeck:
@@ -52,7 +59,9 @@ class _AudioDeck:
         self._current_uri: str = ""
 
         if self.playbin is not None:
-            # Never open a video window when playing MP3/FLAC/M4A files with embedded cover art
+            # Pure audio-only flags: skips video/subtitle/deinterlace decoding on embedded cover art
+            # so gapless about-to-finish transitions stay sample-accurate without video-sink teardown.
+            self.playbin.set_property("flags", _AUDIO_ONLY_PLAY_FLAGS)
             null_vsink = Gst.ElementFactory.make("fakesink", f"rondino-null-vsink-{deck_name}")
             if null_vsink is not None:
                 self.playbin.set_property("video-sink", null_vsink)
@@ -116,6 +125,10 @@ class _AudioDeck:
         conv_out = Gst.ElementFactory.make("audioconvert", None)
         if conv_out is not None and len(chain) > 0:
             chain.append(conv_out)
+
+        resampler = Gst.ElementFactory.make("audioresample", None)
+        if resampler is not None and len(chain) > 0:
+            chain.append(resampler)
 
         if not chain:
             self.eq = None
@@ -299,6 +312,7 @@ class PlayerController(GObject.Object):
 
         # Gapless transition state (shared between streaming thread and main thread)
         self._gapless_lock = threading.Lock()
+        self._gapless_pending_queue: deque[tuple[_AudioDeck, int]] = deque()
         self._gapless_pending_index: int | None = None
         self._gapless_pending_deck: _AudioDeck | None = None
         self._gapless_stale_queued: bool = False
@@ -832,10 +846,8 @@ class PlayerController(GObject.Object):
         if mode not in REPEAT_MODES or mode == self._repeat_mode:
             return
         with self._gapless_lock:
-            had_pending = (
-                self._gapless_pending_deck is self._active_deck
-                and self._gapless_pending_index is not None
-            )
+            had_pending = any(d is self._active_deck for d, _i in self._gapless_pending_queue)
+            self._gapless_pending_queue.clear()
             self._gapless_pending_index = None
             self._gapless_pending_deck = None
             if had_pending:
@@ -883,24 +895,27 @@ class PlayerController(GObject.Object):
         track.saved_position = pos
         self.emit("track-position-saved", track, pos)
 
-    def _peek_next_index_for_auto_advance(self) -> int | None:
-        if not self._queue or self._current_index < 0:
+    def _peek_next_index_from(self, base_index: int) -> int | None:
+        if not self._queue or base_index < 0:
             return None
         if self._repeat_mode == "one":
-            return self._current_index
+            return base_index
         n = len(self._queue)
-        cand = self._current_index + 1
+        cand = base_index + 1
         while cand < n:
             if not (self._shuffle and self._queue[cand].skip_when_shuffling):
                 return cand
             cand += 1
         if self._repeat_mode == "all":
             cand = 0
-            while cand <= self._current_index:
+            while cand <= base_index:
                 if not (self._shuffle and self._queue[cand].skip_when_shuffling):
                     return cand
                 cand += 1
         return None
+
+    def _peek_next_index_for_auto_advance(self) -> int | None:
+        return self._peek_next_index_from(self._current_index)
 
     def _load_track(self, index: int, autoplay: bool = True) -> None:
         prev_track = self.current_track
@@ -1084,14 +1099,41 @@ class PlayerController(GObject.Object):
         if self.current_track is None:
             return
         self._cancel_crossfade()
-        self._clear_gapless_pending()
+        with self._gapless_lock:
+            had_queued_next = any(d is self._active_deck for d, _i in self._gapless_pending_queue)
+            self._gapless_pending_queue.clear()
+            self._gapless_pending_index = None
+            self._gapless_pending_deck = None
+            self._gapless_stale_queued = False
         clamped = max(0.0, min(position_seconds, self._duration))
         self._position = clamped
         self._last_tick = time.monotonic()
         self._seek_guard_until = time.monotonic() + 0.25
 
         if not self._mock_mode:
-            self._active_deck.seek(clamped)
+            if had_queued_next and self.current_track.uri:
+                # Re-sync active deck URI if about-to-finish had already queued the next track
+                was_playing = self._is_playing
+                self._active_deck.stop()
+                self._active_deck.awaiting_initial_stream_start = True
+                self._active_deck.set_uri(self.current_track.uri)
+                self._active_deck.set_volume(self._volume)
+                self._active_deck.set_state(
+                    Gst.State.PLAYING if was_playing else Gst.State.PAUSED
+                )
+                expected_uri = self.current_track.uri
+                target_pos = clamped
+
+                def _seek_after_reset() -> bool:
+                    cur = self.current_track
+                    if cur is not None and cur.uri == expected_uri:
+                        self._active_deck.seek(target_pos)
+                        self._seek_guard_until = time.monotonic() + 0.25
+                    return False
+
+                GLib.timeout_add(60, _seek_after_reset)
+            else:
+                self._active_deck.seek(clamped)
 
         self.emit("progress-changed", self._position, self._duration)
         self.emit("seeked", self._position)
@@ -1120,6 +1162,7 @@ class PlayerController(GObject.Object):
 
     def _clear_gapless_pending(self) -> None:
         with self._gapless_lock:
+            self._gapless_pending_queue.clear()
             self._gapless_pending_index = None
             self._gapless_pending_deck = None
             self._gapless_stale_queued = False
@@ -1299,9 +1342,13 @@ class PlayerController(GObject.Object):
             return
 
         with self._gapless_lock:
-            if self._gapless_pending_index is not None:
-                return
-            next_idx = self._peek_next_index_for_auto_advance()
+            # Base index is the last queued gapless track (if rapid short-track chaining) or current
+            base_idx = (
+                self._gapless_pending_queue[-1][1]
+                if self._gapless_pending_queue and self._gapless_pending_queue[-1][0] is deck
+                else self._current_index
+            )
+            next_idx = self._peek_next_index_from(base_idx)
             if next_idx is None:
                 return
             next_track = self._queue[next_idx]
@@ -1309,8 +1356,8 @@ class PlayerController(GObject.Object):
                 next_track.remember_position and next_track.saved_position > 1.0
             ):
                 return
-            self._gapless_pending_index = next_idx
-            self._gapless_pending_deck = deck
+            self._gapless_pending_queue.append((deck, next_idx))
+            self._gapless_pending_deck, self._gapless_pending_index = self._gapless_pending_queue[0]
             deck.set_uri(next_track.uri)
 
     def _on_deck_stream_start(self, deck: _AudioDeck) -> None:
@@ -1322,18 +1369,21 @@ class PlayerController(GObject.Object):
             return
 
         should_restart_repeat = False
+        next_idx = -1
         with self._gapless_lock:
             stale = self._gapless_stale_queued
             self._gapless_stale_queued = False
-            if self._gapless_pending_deck is not deck or self._gapless_pending_index is None:
-                if stale and self._repeat_mode == "one" and self.current_track is not None:
-                    should_restart_repeat = True
+            if self._gapless_pending_queue and self._gapless_pending_queue[0][0] is deck:
+                _d, next_idx = self._gapless_pending_queue.popleft()
+                if self._gapless_pending_queue:
+                    self._gapless_pending_deck, self._gapless_pending_index = self._gapless_pending_queue[0]
                 else:
-                    return
+                    self._gapless_pending_deck = None
+                    self._gapless_pending_index = None
+            elif stale and self._repeat_mode == "one" and self.current_track is not None:
+                should_restart_repeat = True
             else:
-                next_idx = self._gapless_pending_index
-                self._gapless_pending_index = None
-                self._gapless_pending_deck = None
+                return
 
         if should_restart_repeat:
             self._mark_current_track_played()

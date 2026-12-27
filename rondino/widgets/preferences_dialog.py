@@ -619,7 +619,7 @@ class PreferencesDialog(Adw.Dialog):
 
         self._eq_preset_ids = [pid for pid, _lbl, _vals in EQ_PRESETS]
         self._eq_preset_row = Adw.ComboRow(
-            title="Predefinição (Preset)",
+            title="Predefinição",
             model=Gtk.StringList.new([lbl for _pid, lbl, _vals in EQ_PRESETS]),
         )
         cur_preset = self._prefs.eq_preset
@@ -697,9 +697,9 @@ class PreferencesDialog(Adw.Dialog):
         self._sync_eq_sensitivity()
         page.add(eq_group)
 
-        # --- Group 4: Temporizador (Sleep Timer) ---
+        # --- Group 4: Temporizador ---
         sleep_group = Adw.PreferencesGroup(
-            title="Temporizador (Sleep Timer)",
+            title="Temporizador",
             description="Pausa a reprodução automaticamente com redução suave de volume.",
         )
 
