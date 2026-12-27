@@ -270,6 +270,8 @@ class AlbumsView(Adw.Bin):
         self._stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
             transition_duration=240,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -287,6 +289,10 @@ class AlbumsView(Adw.Bin):
         self._player.connect("track-changed", self._on_player_track_changed)
 
     def _on_mapped(self, _widget: Gtk.Widget) -> None:
+        if self._grid_dirty:
+            self._populate_cards()
+
+    def prewarm(self) -> None:
         if self._grid_dirty:
             self._populate_cards()
 
@@ -716,7 +722,9 @@ class AlbumsView(Adw.Bin):
         if isinstance(discs_vp, Gtk.Viewport):
             discs_vp.set_scroll_to_focus(False)
 
-        self._detail_tracks_stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._detail_tracks_stack = Gtk.Stack(
+            hhomogeneous=False, vhomogeneous=False, vexpand=True, hexpand=True
+        )
         self._detail_tracks_stack.add_named(self._detail_table, "single-disc")
         self._detail_tracks_stack.add_named(self._discs_scroll, "multi-disc")
         self._detail_tracks_stack.set_visible_child_name("single-disc")

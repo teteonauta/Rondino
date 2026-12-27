@@ -87,9 +87,8 @@ class _ProgressiveLyricLabel(Gtk.Widget):
         if self._layout is None:
             layout = self.create_pango_layout(self._text)
             layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-            layout.set_alignment(Pango.Alignment.LEFT)
-            layout.set_justify(True)
-            layout.set_justify_last_line(False)
+            layout.set_alignment(Pango.Alignment.CENTER)
+            layout.set_justify(False)
             layout.set_line_spacing(1.24)
             self._layout = layout
             self._layout_width = -1
@@ -714,10 +713,10 @@ class LyricsPanel(Adw.Bin):
             prev_blank = False
             lbl = Gtk.Label(
                 label=line,
-                xalign=0.0,
+                xalign=0.5,
                 wrap=True,
                 wrap_mode=Pango.WrapMode.WORD_CHAR,
-                justify=Gtk.Justification.FILL,
+                justify=Gtk.Justification.CENTER,
                 selectable=True,
                 hexpand=True,
             )

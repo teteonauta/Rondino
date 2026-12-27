@@ -1146,6 +1146,7 @@ class HomeView(Adw.Bin):
         self._query = ""
         self._dirty = True
         self._refresh_idle_id = 0
+        self._prewarm_timer_id = 0
         self._restore_scroll_idle_id = 0
         self._active_mix: PersonalizedMix | None = None
         self._shelves: list[tuple[_HomeShelf, Gtk.Separator | None]] = []
@@ -1216,6 +1217,8 @@ class HomeView(Adw.Bin):
         self._stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
             transition_duration=180,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -1478,8 +1481,36 @@ class HomeView(Adw.Bin):
         if self._dirty and not self.in_detail:
             self._rebuild_shelves()
 
+    def prewarm(self) -> None:
+        """Build Home shelves ahead of time so switching to Início never stalls Frame 0."""
+        self.cancel_background_prewarm()
+        if self._dirty and not self.in_detail:
+            self._rebuild_shelves()
+
+    def cancel_background_prewarm(self) -> None:
+        if self._prewarm_timer_id != 0:
+            GLib.source_remove(self._prewarm_timer_id)
+            self._prewarm_timer_id = 0
+
+    def _schedule_background_prewarm(self) -> None:
+        """Quietly rebuild dirty shelves in the background so returning to Início is instant."""
+        if self.get_mapped() or self.in_detail or self._prewarm_timer_id != 0:
+            return
+
+        def _fire() -> bool:
+            self._prewarm_timer_id = 0
+            if self._dirty and not self.get_mapped() and not self.in_detail:
+                self._rebuild_shelves()
+            return False
+
+        self._prewarm_timer_id = GLib.timeout_add(
+            650, _fire, priority=GLib.PRIORITY_LOW
+        )
+
     def _mark_deferred_dirty(self) -> None:
         self._dirty = True
+        if not self.get_mapped():
+            self._schedule_background_prewarm()
 
     @staticmethod
     def _format_playlist_subtitle(playlist: Playlist) -> str:
@@ -1494,6 +1525,7 @@ class HomeView(Adw.Bin):
     def _on_playlist_updated_in_place(self, _lib: LibraryManager, playlist: Playlist) -> None:
         self._dirty = True
         if not self.get_mapped():
+            self._schedule_background_prewarm()
             return
         cards = self._playlist_cards.get(playlist.playlist_id)
         if not cards:
@@ -1506,7 +1538,10 @@ class HomeView(Adw.Bin):
 
     def _schedule_refresh(self) -> None:
         self._dirty = True
-        if not self.get_mapped() or self.in_detail:
+        if self.in_detail:
+            return
+        if not self.get_mapped():
+            self._schedule_background_prewarm()
             return
         if self._refresh_idle_id != 0:
             return
@@ -1594,6 +1629,7 @@ class HomeView(Adw.Bin):
 
     def _rebuild_shelves(self) -> None:
         self._dirty = False
+        self.cancel_background_prewarm()
         saved_vscroll = self._main_scroll.get_vadjustment().get_value()
         self._clear_shelves()
         self._greeting_lbl.set_label(_build_time_greeting())

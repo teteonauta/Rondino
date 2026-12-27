@@ -178,7 +178,9 @@ class SongsTable(Adw.BreakpointBin):
             vexpand=True,
         )
 
-        self._stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._stack = Gtk.Stack(
+            hhomogeneous=False, vhomogeneous=False, vexpand=True, hexpand=True
+        )
         self._stack.add_named(self._scrolled, "table")
         self._stack.add_named(self._empty_status, "empty")
         self._stack.set_visible_child_name("table")
@@ -993,6 +995,10 @@ class SongsView(Gtk.Box):
         library.connect("library-reloaded", self._on_library_reloaded)
 
     def _on_mapped(self, _widget: Gtk.Widget) -> None:
+        if self._tracks_dirty:
+            self.reload_tracks()
+
+    def prewarm(self) -> None:
         if self._tracks_dirty:
             self.reload_tracks()
 

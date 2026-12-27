@@ -102,6 +102,10 @@ class PreferencesDialog(Adw.Dialog):
         self._syncing_eq_ui: bool = False
         self._syncing_sleep_ui: bool = False
         self._sleep_signal_id: int = 0
+        self._built_pages: set[str] = {"library"}
+        self._page_bins: dict[str, Adw.Bin] = {}
+        self._sidebar_rows_built: bool = False
+        self._sleep_status_row: Adw.ActionRow | None = None
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -112,9 +116,10 @@ class PreferencesDialog(Adw.Dialog):
         )
         header.pack_start(self._search_toggle)
 
-        self._tab_toggle = Adw.ToggleGroup(homogeneous=True)
+        self._tab_toggle = Adw.ToggleGroup(homogeneous=False)
         self._tab_toggle.add_css_class("round")
         self._tab_toggle.add(Adw.Toggle(name="library", label="Biblioteca"))
+        self._tab_toggle.add(Adw.Toggle(name="appearance", label="Aparência"))
         self._tab_toggle.add(Adw.Toggle(name="audio", label="Áudio"))
         self._tab_toggle.add(Adw.Toggle(name="services", label="Serviços"))
         header.set_title_widget(self._tab_toggle)
@@ -138,11 +143,14 @@ class PreferencesDialog(Adw.Dialog):
         )
         toolbar.add_top_bar(self._search_bar)
 
-        self._view_stack = Adw.ViewStack()
+        self._view_stack = Adw.ViewStack(vhomogeneous=False, hhomogeneous=False)
         self._view_stack.add_named(self._build_library_page(), "library")
-        self._view_stack.add_named(self._build_audio_page(), "audio")
-        self._view_stack.add_named(self._build_services_page(), "services")
+        for lazy_name in ("appearance", "audio", "services"):
+            placeholder = Adw.Bin(vexpand=True, hexpand=True)
+            self._page_bins[lazy_name] = placeholder
+            self._view_stack.add_named(placeholder, lazy_name)
 
+        self._view_stack.connect("notify::visible-child-name", self._on_visible_page_changed)
         self._tab_toggle.bind_property(
             "active-name",
             self._view_stack,
@@ -151,7 +159,12 @@ class PreferencesDialog(Adw.Dialog):
         )
         self._tab_toggle.set_active_name("library")
 
-        self._content_stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._content_stack = Gtk.Stack(
+            vhomogeneous=False,
+            hhomogeneous=False,
+            vexpand=True,
+            hexpand=True,
+        )
         self._content_stack.add_named(self._view_stack, "pages")
         self._content_stack.add_named(
             Adw.StatusPage(
@@ -176,11 +189,35 @@ class PreferencesDialog(Adw.Dialog):
             self._sleep_signal_id = self._player.connect(
                 "sleep-timer-changed", self._on_player_sleep_timer_changed
             )
-            self._sync_sleep_timer_ui(
-                self._player.sleep_timer_remaining,
-                self._player.sleep_timer_end_of_track,
-            )
         self.connect("closed", self._on_closed)
+
+    def _ensure_page_built(self, page_name: str) -> None:
+        if page_name in self._built_pages:
+            return
+        placeholder = self._page_bins.get(page_name)
+        if placeholder is None:
+            return
+        self._built_pages.add(page_name)
+        if page_name == "appearance":
+            placeholder.set_child(self._build_appearance_page())
+        elif page_name == "audio":
+            placeholder.set_child(self._build_audio_page())
+            if self._player is not None:
+                self._sync_sleep_timer_ui(
+                    self._player.sleep_timer_remaining,
+                    self._player.sleep_timer_end_of_track,
+                )
+        elif page_name == "services":
+            placeholder.set_child(self._build_services_page())
+
+    def _ensure_all_pages_built(self) -> None:
+        self._ensure_sidebar_rows_built()
+        for name in ("appearance", "audio", "services"):
+            self._ensure_page_built(name)
+
+    def _on_visible_page_changed(self, stack: Adw.ViewStack, _pspec: object) -> None:
+        name = stack.get_visible_child_name() or "library"
+        self._ensure_page_built(name)
 
     def _register_searchable(
         self,
@@ -223,7 +260,7 @@ class PreferencesDialog(Adw.Dialog):
         query = _normalize_search_text(entry.get_text().strip())
         if not query:
             for row, _grp, _page, _blob in self._search_entries:
-                if row is self._sleep_status_row:
+                if self._sleep_status_row is not None and row is self._sleep_status_row:
                     continue
                 row.set_visible(True)
             for grp, _page in self._search_groups:
@@ -232,8 +269,15 @@ class PreferencesDialog(Adw.Dialog):
             self._content_stack.set_visible_child_name("pages")
             return
 
+        self._ensure_all_pages_built()
+
         group_has_match: dict[Adw.PreferencesGroup, bool] = {}
-        page_has_match: dict[str, bool] = {"library": False, "audio": False, "services": False}
+        page_has_match: dict[str, bool] = {
+            "library": False,
+            "appearance": False,
+            "audio": False,
+            "services": False,
+        }
 
         # Check folder group text too
         folder_blob = _normalize_search_text(
@@ -245,7 +289,7 @@ class PreferencesDialog(Adw.Dialog):
             page_has_match["library"] = True
 
         for row, grp, page_name, blob in self._search_entries:
-            if row is self._sleep_status_row:
+            if self._sleep_status_row is not None and row is self._sleep_status_row:
                 continue
             matched = query in blob
             row.set_visible(matched)
@@ -256,7 +300,7 @@ class PreferencesDialog(Adw.Dialog):
         for grp, _page in self._search_groups:
             grp.set_visible(bool(group_has_match.get(grp, False)))
 
-        any_match = page_has_match["library"] or page_has_match["audio"] or page_has_match["services"]
+        any_match = any(page_has_match.values())
         if not any_match:
             self._content_stack.set_visible_child_name("no-results")
             return
@@ -264,17 +308,16 @@ class PreferencesDialog(Adw.Dialog):
         self._content_stack.set_visible_child_name("pages")
         cur_page = self._view_stack.get_visible_child_name() or "library"
         if not page_has_match.get(cur_page, False):
-            target = (
-                "services"
-                if page_has_match["services"]
-                else ("audio" if page_has_match["audio"] else "library")
-            )
-            self._tab_toggle.set_active_name(target)
+            for candidate in ("library", "appearance", "audio", "services"):
+                if page_has_match[candidate]:
+                    self._tab_toggle.set_active_name(candidate)
+                    break
 
     def add_toast(self, toast: Adw.Toast) -> None:
         self._toast_overlay.add_toast(toast)
 
     def set_visible_page_name(self, name: str) -> None:
+        self._ensure_page_built(name)
         self._tab_toggle.set_active_name(name)
 
     def _on_closed(self, *_args: object) -> None:
@@ -286,7 +329,7 @@ class PreferencesDialog(Adw.Dialog):
             self._sleep_signal_id = 0
 
     # ------------------------------------------------------------------
-    # Page 1: Biblioteca & Aparência
+    # Page 1: Biblioteca (Pastas, Barra Lateral, Tags e Manutenção)
     # ------------------------------------------------------------------
 
     def _build_library_page(self) -> Adw.PreferencesPage:
@@ -315,74 +358,6 @@ class PreferencesDialog(Adw.Dialog):
 
         page.add(self._folders_group)
 
-        # --- Appearance & Startup group ---
-        appearance_group = Adw.PreferencesGroup(title="Aparência e Inicialização")
-
-        self._startup_view_ids = [vid for vid, _lbl in STARTUP_VIEW_OPTIONS]
-        self._startup_row = Adw.ComboRow(
-            title="Abrir ao iniciar",
-            subtitle="Seção da biblioteca exibida quando o Rondino é aberto",
-            model=Gtk.StringList.new([lbl for _vid, lbl in STARTUP_VIEW_OPTIONS]),
-        )
-        cur_startup = self._prefs.startup_view
-        self._startup_row.set_selected(
-            self._startup_view_ids.index(cur_startup)
-            if cur_startup in self._startup_view_ids
-            else 0
-        )
-        self._startup_row.connect("notify::selected", self._on_startup_view_changed)
-        appearance_group.add(self._startup_row)
-        self._register_searchable(self._startup_row, appearance_group, "library", "inicio abrir startup")
-
-        self._restore_session_row = Adw.SwitchRow(
-            title="Lembrar última música e fila ao fechar",
-            subtitle="Retoma a fila de reprodução e a faixa atual ao abrir o Rondino novamente",
-            active=self._prefs.restore_session_on_startup,
-        )
-        self._restore_session_row.connect(
-            "notify::active",
-            lambda r, _p: setattr(self._prefs, "restore_session_on_startup", bool(r.get_active())),
-        )
-        appearance_group.add(self._restore_session_row)
-        self._register_searchable(self._restore_session_row, appearance_group, "library", "sessao fila lembrar ultima")
-
-        self._show_covers_row = Adw.SwitchRow(
-            title="Mostrar capa do álbum na lista de músicas",
-            subtitle="Quando desativado, exibe a numeração das faixas no lugar das miniaturas",
-            active=self._prefs.show_track_covers,
-        )
-        self._show_covers_row.connect("notify::active", self._on_show_covers_toggled)
-        appearance_group.add(self._show_covers_row)
-        self._register_searchable(self._show_covers_row, appearance_group, "library", "capa miniatura lista")
-
-        self._animated_stage_row = Adw.SwitchRow(
-            title="Fundo animado em Tocando Agora",
-            subtitle="Move suavemente as cores da capa no fundo (desative para economizar bateria)",
-            active=self._prefs.animated_stage_backdrop,
-        )
-        self._animated_stage_row.connect("notify::active", self._on_visual_pref_toggled)
-        appearance_group.add(self._animated_stage_row)
-        self._register_searchable(self._animated_stage_row, appearance_group, "library", "animacao fundo tocando agora bateria")
-
-        self._quality_badges_row = Adw.SwitchRow(
-            title="Exibir selo de qualidade (Lossless / Hi-Res)",
-            subtitle="Mostra a identificação de áudio sem perda em faixas e álbuns compatíveis",
-            active=self._prefs.show_audio_quality_badges,
-        )
-        self._quality_badges_row.connect("notify::active", self._on_visual_pref_toggled)
-        appearance_group.add(self._quality_badges_row)
-        self._register_searchable(self._quality_badges_row, appearance_group, "library", "lossless hi-res flac selo qualidade")
-
-        self._rating_badges_row = Adw.SwitchRow(
-            title="Exibir selos de classificação (E / C)",
-            subtitle="Mostra os indicadores de conteúdo Explícito (E) e Limpo (C) ao lado dos títulos",
-            active=self._prefs.show_content_rating_badges,
-        )
-        self._rating_badges_row.connect("notify::active", self._on_visual_pref_toggled)
-        appearance_group.add(self._rating_badges_row)
-        self._register_searchable(self._rating_badges_row, appearance_group, "library", "explicito explicit clean selo classificacao")
-        page.add(appearance_group)
-
         # --- Sidebar customization & restore group ---
         sidebar_group = Adw.PreferencesGroup(
             title="Barra Lateral",
@@ -393,18 +368,8 @@ class PreferencesDialog(Adw.Dialog):
             title="Itens da Biblioteca",
             subtitle="",
         )
-        hidden_set = set(self._prefs.hidden_library_items)
         self._sidebar_item_switches = {}
-        for vid in DEFAULT_LIBRARY_ORDER:
-            label, icon_name = LIBRARY_ITEMS_META[vid]
-            sw = Adw.SwitchRow(
-                title=label,
-                active=vid not in hidden_set,
-            )
-            sw.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
-            sw.connect("notify::active", self._on_sidebar_item_toggled, vid)
-            self._sidebar_expander.add_row(sw)
-            self._sidebar_item_switches[vid] = sw
+        self._sidebar_expander.connect("notify::expanded", self._on_sidebar_expander_toggled)
         sidebar_group.add(self._sidebar_expander)
         self._register_searchable(
             self._sidebar_expander,
@@ -482,7 +447,106 @@ class PreferencesDialog(Adw.Dialog):
             self._register_searchable(maint_row, tags_group, "library", "manutencao duplicadas faltando limpar")
         page.add(tags_group)
 
-        # --- Background playback & notifications group ---
+        return page
+
+    def _on_sidebar_expander_toggled(self, row: Adw.ExpanderRow, _pspec: object) -> None:
+        if row.get_expanded():
+            self._ensure_sidebar_rows_built()
+
+    def _ensure_sidebar_rows_built(self) -> None:
+        if self._sidebar_rows_built:
+            return
+        self._sidebar_rows_built = True
+        hidden_set = set(self._prefs.hidden_library_items)
+        for vid in DEFAULT_LIBRARY_ORDER:
+            label, icon_name = LIBRARY_ITEMS_META[vid]
+            sw = Adw.SwitchRow(
+                title=label,
+                active=vid not in hidden_set,
+            )
+            sw.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
+            sw.connect("notify::active", self._on_sidebar_item_toggled, vid)
+            self._sidebar_expander.add_row(sw)
+            self._sidebar_item_switches[vid] = sw
+
+    # ------------------------------------------------------------------
+    # Page 2: Aparência, Inicialização & Segundo Plano
+    # ------------------------------------------------------------------
+
+    def _build_appearance_page(self) -> Adw.PreferencesPage:
+        page = Adw.PreferencesPage(
+            name="appearance",
+            title="Aparência",
+            icon_name="preferences-desktop-appearance-symbolic",
+        )
+
+        appearance_group = Adw.PreferencesGroup(title="Aparência e Inicialização")
+
+        self._startup_view_ids = [vid for vid, _lbl in STARTUP_VIEW_OPTIONS]
+        self._startup_row = Adw.ComboRow(
+            title="Abrir ao iniciar",
+            subtitle="Seção da biblioteca exibida quando o Rondino é aberto",
+            model=Gtk.StringList.new([lbl for _vid, lbl in STARTUP_VIEW_OPTIONS]),
+        )
+        cur_startup = self._prefs.startup_view
+        self._startup_row.set_selected(
+            self._startup_view_ids.index(cur_startup)
+            if cur_startup in self._startup_view_ids
+            else 0
+        )
+        self._startup_row.connect("notify::selected", self._on_startup_view_changed)
+        appearance_group.add(self._startup_row)
+        self._register_searchable(self._startup_row, appearance_group, "appearance", "inicio abrir startup")
+
+        self._restore_session_row = Adw.SwitchRow(
+            title="Lembrar última música e fila ao fechar",
+            subtitle="Retoma a fila de reprodução e a faixa atual ao abrir o Rondino novamente",
+            active=self._prefs.restore_session_on_startup,
+        )
+        self._restore_session_row.connect(
+            "notify::active",
+            lambda r, _p: setattr(self._prefs, "restore_session_on_startup", bool(r.get_active())),
+        )
+        appearance_group.add(self._restore_session_row)
+        self._register_searchable(self._restore_session_row, appearance_group, "appearance", "sessao fila lembrar ultima")
+
+        self._show_covers_row = Adw.SwitchRow(
+            title="Mostrar capa do álbum na lista de músicas",
+            subtitle="Quando desativado, exibe a numeração das faixas no lugar das miniaturas",
+            active=self._prefs.show_track_covers,
+        )
+        self._show_covers_row.connect("notify::active", self._on_show_covers_toggled)
+        appearance_group.add(self._show_covers_row)
+        self._register_searchable(self._show_covers_row, appearance_group, "appearance", "capa miniatura lista")
+
+        self._animated_stage_row = Adw.SwitchRow(
+            title="Fundo animado em Tocando Agora",
+            subtitle="Move suavemente as cores da capa no fundo (desative para economizar bateria)",
+            active=self._prefs.animated_stage_backdrop,
+        )
+        self._animated_stage_row.connect("notify::active", self._on_visual_pref_toggled)
+        appearance_group.add(self._animated_stage_row)
+        self._register_searchable(self._animated_stage_row, appearance_group, "appearance", "animacao fundo tocando agora bateria")
+
+        self._quality_badges_row = Adw.SwitchRow(
+            title="Exibir selo de qualidade (Lossless / Hi-Res)",
+            subtitle="Mostra a identificação de áudio sem perda em faixas e álbuns compatíveis",
+            active=self._prefs.show_audio_quality_badges,
+        )
+        self._quality_badges_row.connect("notify::active", self._on_visual_pref_toggled)
+        appearance_group.add(self._quality_badges_row)
+        self._register_searchable(self._quality_badges_row, appearance_group, "appearance", "lossless hi-res flac selo qualidade")
+
+        self._rating_badges_row = Adw.SwitchRow(
+            title="Exibir selos de classificação (E / C)",
+            subtitle="Mostra os indicadores de conteúdo Explícito (E) e Limpo (C) ao lado dos títulos",
+            active=self._prefs.show_content_rating_badges,
+        )
+        self._rating_badges_row.connect("notify::active", self._on_visual_pref_toggled)
+        appearance_group.add(self._rating_badges_row)
+        self._register_searchable(self._rating_badges_row, appearance_group, "appearance", "explicito explicit clean selo classificacao")
+        page.add(appearance_group)
+
         bg_group = Adw.PreferencesGroup(title="Segundo Plano e Notificações")
         self._bg_play_row = Adw.SwitchRow(
             title="Continuar tocando em segundo plano",
@@ -494,7 +558,7 @@ class PreferencesDialog(Adw.Dialog):
         )
         self._bg_play_row.connect("notify::active", self._on_background_playback_toggled)
         bg_group.add(self._bg_play_row)
-        self._register_searchable(self._bg_play_row, bg_group, "library", "segundo plano fechar janela background")
+        self._register_searchable(self._bg_play_row, bg_group, "appearance", "segundo plano fechar janela background")
 
         self._notif_row = Adw.SwitchRow(
             title="Notificar ao trocar de música em segundo plano",
@@ -506,7 +570,7 @@ class PreferencesDialog(Adw.Dialog):
             lambda r, _p: setattr(self._prefs, "desktop_notifications", bool(r.get_active())),
         )
         bg_group.add(self._notif_row)
-        self._register_searchable(self._notif_row, bg_group, "library", "notificacao alerta desktop aviso musica")
+        self._register_searchable(self._notif_row, bg_group, "appearance", "notificacao alerta desktop aviso musica")
         page.add(bg_group)
 
         return page
@@ -1141,9 +1205,12 @@ class PreferencesDialog(Adw.Dialog):
     def _on_player_sleep_timer_changed(
         self, _player: PlayerController, remaining_sec: int, end_of_track: bool
     ) -> None:
-        self._sync_sleep_timer_ui(remaining_sec, end_of_track)
+        if "audio" in self._built_pages:
+            self._sync_sleep_timer_ui(remaining_sec, end_of_track)
 
     def _sync_sleep_timer_ui(self, remaining_sec: int, end_of_track: bool) -> None:
+        if self._sleep_status_row is None:
+            return
         self._syncing_sleep_ui = True
         try:
             if end_of_track:

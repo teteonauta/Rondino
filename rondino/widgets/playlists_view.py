@@ -168,6 +168,8 @@ class PlaylistsOverview(Gtk.Box):
         self._content_stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             transition_duration=140,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -196,6 +198,11 @@ class PlaylistsOverview(Gtk.Box):
         self._cover_manager.connect("accent-changed", self._on_accent_changed)
 
     def _on_mapped(self, _widget: Gtk.Widget) -> None:
+        if self._dirty_cards:
+            self._dirty_cards = False
+            self._refresh_all_cards()
+
+    def prewarm(self) -> None:
         if self._dirty_cards:
             self._dirty_cards = False
             self._refresh_all_cards()
@@ -610,7 +617,9 @@ class PlaylistDetailView(Gtk.Box):
             vexpand=True,
         )
 
-        self._body_stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._body_stack = Gtk.Stack(
+            hhomogeneous=False, vhomogeneous=False, vexpand=True, hexpand=True
+        )
         self._body_stack.add_named(self._table, "tracks")
         self._body_stack.add_named(self._empty, "empty")
         self.append(self._body_stack)

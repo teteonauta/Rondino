@@ -283,6 +283,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._syncing_drawer = False
         self._navigating_programmatically = False
         self._search_debounce_id: int = 0
+        self._prewarm_timers: list[int] = []
         self._active_search_query: str = ""
         self._back_stack: list[tuple[str, str, str]] = []
         self._in_background: bool = False
@@ -475,6 +476,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._sidebar.select_item(self._prefs.startup_view)
         self._sync_zoom_controls()
         self._try_restore_playback_session()
+        self._start_background_prewarm()
 
     # ------------------------------------------------------------------
     # Sidebar Pane (GNOME HIG: Search left, Title center, Hamburger right)
@@ -792,6 +794,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._drawer_stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             transition_duration=150,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -2214,10 +2218,43 @@ class RondinoWindow(Adw.ApplicationWindow):
         else:
             self.fullscreen()
 
+    def _start_background_prewarm(self) -> None:
+        """Gently pre-populate heavy views at low priority so first clicks never stall Frame 0."""
+        self._cancel_background_prewarm()
+        targets = (
+            (350, self._home_view),
+            (700, self._albums_view),
+            (1050, self._recent_view),
+            (1400, self._songs_view),
+            (1750, self._all_playlists_view),
+        )
+        for delay_ms, view in targets:
+            holder: list[int] = [0]
+
+            def _run(v=view, h=holder) -> bool:
+                tid = h[0]
+                if tid in self._prewarm_timers:
+                    self._prewarm_timers.remove(tid)
+                if not self._is_shutdown and not self._in_background:
+                    v.prewarm()
+                return False
+
+            tid = GLib.timeout_add(delay_ms, _run, priority=GLib.PRIORITY_LOW)
+            holder[0] = tid
+            self._prewarm_timers.append(tid)
+
+    def _cancel_background_prewarm(self) -> None:
+        for tid in self._prewarm_timers:
+            GLib.source_remove(tid)
+        self._prewarm_timers.clear()
+        if hasattr(self, "_home_view"):
+            self._home_view.cancel_background_prewarm()
+
     def enter_background_mode(self) -> None:
         """Hide the main window cleanly while keeping playback & MPRIS2 controls active."""
         if self._in_now_playing:
             self.close_now_playing()
+        self._cancel_background_prewarm()
         dismiss_active_context_menu(self)
         self._floating_player.dismiss_popovers()
         if hasattr(self, "_menu_btn"):
@@ -2315,6 +2352,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         if self._search_debounce_id != 0:
             GLib.source_remove(self._search_debounce_id)
             self._search_debounce_id = 0
+        self._cancel_background_prewarm()
         self._lyrics_panel.pause_animations()
         self._home_view.pause_animations()
         self._fullscreen_view.pause_animations()

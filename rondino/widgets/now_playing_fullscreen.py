@@ -618,9 +618,11 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT,
             transition_duration=320,
             reveal_child=False,
+            visible=False,
             vexpand=True,
             hexpand=False,
         )
+        self._side_revealer.connect("notify::child-revealed", self._on_side_revealer_settled)
         self._side_wrap = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             vexpand=True,
@@ -633,6 +635,8 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._side_stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             transition_duration=220,
+            hhomogeneous=False,
+            vhomogeneous=False,
             vexpand=True,
             hexpand=True,
         )
@@ -897,7 +901,13 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         if cur is not None and cur.album_id:
             self.emit("navigate-album", cur.album_id)
 
+    def _on_side_revealer_settled(self, revealer: Gtk.Revealer, _pspec: object) -> None:
+        if not revealer.get_reveal_child() and not revealer.get_child_revealed():
+            revealer.set_visible(False)
+
     def _animate_side_panel(self, reveal: bool, *, instant: bool = False) -> None:
+        if reveal:
+            self._side_revealer.set_visible(True)
         self._side_revealer.set_reveal_child(reveal)
         target_opacity = 1.0 if reveal else 0.0
         if self._side_opacity_anim is not None:
@@ -905,6 +915,8 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             self._side_opacity_anim = None
         if instant or not self.get_mapped():
             self._side_wrap.set_opacity(target_opacity)
+            if not reveal:
+                self._side_revealer.set_visible(False)
             return
         cur_op = self._side_wrap.get_opacity()
         if abs(cur_op - target_opacity) < 0.01:
