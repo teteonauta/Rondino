@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERSION="${1:-1.0.0-beta.2}"
+VERSION="${1:-1.0.0}"
 OUT_DIR="${2:-$ROOT_DIR/dist}"
 RUNTIME_VER="${FLATPAK_RUNTIME_VERSION:-50}"
 APP_ID="io.github.teteonauta.Rondino"

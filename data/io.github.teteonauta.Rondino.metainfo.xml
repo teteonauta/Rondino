@@ -72,6 +72,17 @@
   </screenshots>
 
   <releases>
+    <release version="1.0.0" date="2026-12-27">
+      <description>
+        <p>First stable release of Rondino 1.0:</p>
+        <ul>
+          <li>Dual-deck GStreamer audio engine with gapless playback, equal-power crossfade, ReplayGain normalization, 10-band live equalizer, and sleep timer</li>
+          <li>Unified Home dashboard with personalized mixes, listening highlights, top tracks, and genre shortcuts</li>
+          <li>Full library organization with Albums, Artists, Songs, Genres, Composers, Playlist Folders, Smart Playlists, multi-select batch actions, and managed drag-and-drop import</li>
+          <li>HD artwork in Now Playing, word/syllable-synced and line-synced lyrics, optional online services with preview pickers, direct file tag writing, and library maintenance tools</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0~beta2" date="2026-12-27" type="development">
       <description>
         <p>Second public beta release of Rondino 1.0:</p>
