@@ -63,6 +63,15 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                     self.assertEqual(t1.composer, "Compositor Teste")
                     self.assertEqual(t2.year, 2024)
                     self.assertEqual(t1.content_rating, "explicit")
+
+                    # Also verify default write_to_file=None does NOT crash with AttributeError
+                    count2 = lib.update_tracks_metadata_batch(
+                        [t1, t2],
+                        content_rating="clean",
+                    )
+                    self.assertEqual(count2, 2)
+                    self.assertEqual(t1.content_rating, "clean")
+                    self.assertEqual(t2.content_rating, "clean")
                 finally:
                     lib.shutdown()
 

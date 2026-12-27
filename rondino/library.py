@@ -1790,9 +1790,7 @@ class LibraryManager(GObject.Object):
         if not live_tracks:
             return 0
 
-        should_write = (
-            self.write_tags_to_files if write_to_file is None else bool(write_to_file)
-        )
+        should_write = True if write_to_file is None else bool(write_to_file)
         cached_cover = ""
         if cover_path is not _UNSET and isinstance(cover_path, str) and cover_path:
             cached_cover = self.add_cover_to_history(
@@ -1803,6 +1801,13 @@ class LibraryManager(GObject.Object):
             album is not _UNSET
             or artist is not _UNSET
             or album_artist is not _UNSET
+        )
+        album_meta_changed = bool(
+            cached_cover
+            or genre is not _UNSET
+            or year is not _UNSET
+            or content_rating is not _UNSET
+            or composer is not _UNSET
         )
         tracks_meta = self._meta_store.setdefault("tracks", {})
 
@@ -1871,23 +1876,11 @@ class LibraryManager(GObject.Object):
                     if not trk.uri:
                         continue
                     try:
-                        write_track_tags(
-                            trk.uri,
-                            title=trk.title,
-                            artist=trk.artist,
-                            album=trk.album,
-                            album_artist=trk.album_artist,
-                            composer=trk.composer,
-                            genre=trk.genre,
-                            year=trk.year,
-                            track_number=trk.track_number,
-                            disc_number=trk.disc_number,
-                            is_compilation=trk.is_compilation,
-                            content_rating=trk.content_rating,
-                            cover_path=cached_cover or None,
-                        )
-                    except Exception:
-                        pass
+                        ok, msg = write_track_tags_to_file(trk)
+                        if not ok:
+                            logger.warning("Falha ao gravar tags em %s: %s", trk.uri, msg)
+                    except Exception as exc:
+                        logger.warning("Erro ao gravar tags em %s: %s", trk.uri, exc)
 
             threading.Thread(
                 target=_write_batch,
@@ -1895,7 +1888,7 @@ class LibraryManager(GObject.Object):
                 daemon=True,
             ).start()
 
-        if regroup_needed:
+        if regroup_needed or album_meta_changed:
             self.emit("library-reloaded")
         else:
             for trk in live_tracks:

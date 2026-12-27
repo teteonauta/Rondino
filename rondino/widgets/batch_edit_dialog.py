@@ -280,7 +280,12 @@ class BatchTrackEditDialog(Adw.Dialog):
             self.close()
             return
 
-        updated = self._library.update_tracks_metadata_batch(self._tracks, **changes)
+        write_tags = bool(getattr(self._prefs, "write_tags_to_files", True))
+        updated = self._library.update_tracks_metadata_batch(
+            self._tracks,
+            write_to_file=write_tags,
+            **changes,
+        )
         self.close()
         if self._on_toast is not None and updated > 0:
             word = "faixa atualizada" if updated == 1 else "faixas atualizadas"
