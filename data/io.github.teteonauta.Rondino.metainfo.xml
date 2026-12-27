@@ -50,20 +50,24 @@
 
   <screenshots>
     <screenshot type="default">
-      <caption>Home dashboard with editorial picks, recently played, and top tracks</caption>
+      <caption>Home dashboard with listening summary, picks, and personalized mixes</caption>
       <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/01-home.png</image>
     </screenshot>
     <screenshot>
-      <caption>Now Playing view with synchronized lyrics and dynamic album backdrop</caption>
-      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/02-now-playing.png</image>
+      <caption>Now Playing view with HD artwork, synchronized lyrics, and dynamic backdrop</caption>
+      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/03-now-playing.png</image>
     </screenshot>
     <screenshot>
-      <caption>Album detail view with audio quality badges and multi-disc support</caption>
-      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/03-album-detail.png</image>
+      <caption>Album detail view with track listing and adaptive header tint</caption>
+      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/04-album-detail.png</image>
     </screenshot>
     <screenshot>
-      <caption>Preferences dialog with searchable audio and library settings</caption>
-      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/04-preferences.png</image>
+      <caption>Preferences dialog organized into Library, Appearance, Audio, and Services</caption>
+      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/07-preferences.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Optional online services for lyrics, artwork, metadata, and artist profiles</caption>
+      <image>https://raw.githubusercontent.com/teteonauta/Rondino/main/docs/screenshots/09-services.png</image>
     </screenshot>
   </screenshots>
 
