@@ -155,6 +155,72 @@ class TestM3UAndBatchEditing(unittest.TestCase):
                 finally:
                     lib.shutdown()
 
+    def test_import_external_audio_organizes_into_rondino_musicas_artist_album_with_lrc(self) -> None:
+        import struct, wave
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            music_dir = root / "Musicas"
+            music_dir.mkdir()
+            downloads_dir = root / "Downloads"
+            downloads_dir.mkdir()
+
+            # Create a real minimal FLAC or WAV (use real FLAC via mutagen? Or WAV + fallback, or real MP3/FLAC!)
+            wav_file = downloads_dir / "track01.wav"
+            with wave.open(str(wav_file), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(44100)
+                wf.writeframes(struct.pack("<hh", 0, 0) * 4410)
+
+            lrc_file = downloads_dir / "track01.lrc"
+            lrc_file.write_text("[00:01.00] Hello Rondino\n", encoding="utf-8")
+
+            with patch("rondino.library.GLib.get_user_config_dir", return_value=tmp):
+                lib = LibraryManager(
+                    music_dirs=[music_dir],
+                    auto_sync_on_startup=False,
+                )
+                try:
+                    fake_meta = Track(
+                        "m1",
+                        "Back In Black",
+                        "AC/DC",
+                        "Back: In Black",
+                        "a1",
+                        200,
+                        album_artist="AC/DC",
+                        uri=wav_file.as_uri(),
+                    )
+                    with patch("rondino.scanner.discover_audio_file", return_value=fake_meta):
+                        copied, imported, already = lib.import_external_audio_paths([wav_file])
+
+                    self.assertEqual(imported, 1)
+                    self.assertEqual(already, 0)
+                    expected_audio = music_dir / "Rondino" / "Músicas" / "AC DC" / "Back In Black" / "track01.wav"
+                    expected_lrc = expected_audio.with_suffix(".lrc")
+                    self.assertEqual(copied, [expected_audio])
+                    self.assertTrue(expected_audio.is_file())
+                    self.assertTrue(expected_lrc.is_file())
+                    self.assertIn("Hello Rondino", expected_lrc.read_text(encoding="utf-8"))
+                    # Original file is preserved (copied, not moved/deleted)
+                    self.assertTrue(wav_file.is_file())
+
+                    # Re-importing the exact same file does NOT duplicate it
+                    with patch("rondino.scanner.discover_audio_file", return_value=fake_meta):
+                        copied2, imported2, already2 = lib.import_external_audio_paths([wav_file])
+                    self.assertEqual(imported2, 0)
+                    self.assertEqual(already2, 1)
+                    self.assertEqual(copied2, [])
+
+                    # Dropping a file already inside music_dir does NOT copy it
+                    copied3, imported3, already3 = lib.import_external_audio_paths([expected_audio])
+                    self.assertEqual(imported3, 0)
+                    self.assertEqual(already3, 1)
+                    self.assertEqual(copied3, [])
+                finally:
+                    lib.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

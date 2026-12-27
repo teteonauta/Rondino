@@ -265,6 +265,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._stage_stack.set_visible_child_name("main")
 
         self._root_overlay = Gtk.Overlay(child=self._stage_stack)
+        self._drop_overlay = self._build_drop_overlay()
+        self._root_overlay.add_overlay(self._drop_overlay)
         self.set_content(self._root_overlay)
 
         # Smooth spring-animated sidebar collapse below 820sp (keeps content spacious!)
@@ -286,6 +288,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         drop_target.set_gtypes([Gdk.FileList.__gtype__, Gio.File.__gtype__])
         drop_target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         drop_target.connect("accept", self._on_files_drop_accept)
+        drop_target.connect("enter", self._on_files_drop_enter)
+        drop_target.connect("leave", self._on_files_drop_leave)
         drop_target.connect("drop", self._on_files_dropped)
         self.add_controller(drop_target)
 
@@ -1926,6 +1930,47 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
     # External Files (Open-With, Drag & Drop), M3U Import & Replay Stats
     # ------------------------------------------------------------------
 
+    def _build_drop_overlay(self) -> Gtk.Widget:
+        backdrop = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            halign=Gtk.Align.FILL,
+            valign=Gtk.Align.FILL,
+            hexpand=True,
+            vexpand=True,
+            can_target=False,
+            visible=False,
+        )
+        backdrop.add_css_class("rondino-drop-overlay")
+
+        card = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+            vexpand=True,
+            can_target=False,
+        )
+        card.add_css_class("rondino-drop-card")
+
+        ico = Gtk.Image.new_from_icon_name("folder-music-symbolic")
+        ico.set_pixel_size(48)
+        ico.add_css_class("accent")
+
+        self._drop_overlay_title = Gtk.Label(label="Solte para adicionar à biblioteca")
+        self._drop_overlay_title.add_css_class("title-2")
+
+        self._drop_overlay_sub = Gtk.Label(
+            label="Músicas e letras (.lrc) serão organizadas em Rondino/Músicas/Artista/Álbum"
+        )
+        self._drop_overlay_sub.add_css_class("dim-label")
+
+        card.append(ico)
+        card.append(self._drop_overlay_title)
+        card.append(self._drop_overlay_sub)
+        backdrop.append(card)
+        return backdrop
+
     @staticmethod
     def _on_files_drop_accept(_target: Gtk.DropTarget, drop: Gdk.Drop) -> bool:
         formats = drop.get_formats()
@@ -1933,7 +1978,25 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             Gio.File.__gtype__
         )
 
+    def _on_files_drop_enter(
+        self, _target: Gtk.DropTarget, _x: float, _y: float
+    ) -> Gdk.DragAction:
+        if self._prefs.copy_on_drop:
+            self._drop_overlay_title.set_label("Solte para adicionar à biblioteca")
+            self._drop_overlay_sub.set_label(
+                "Músicas e letras (.lrc) serão organizadas em Rondino/Músicas/Artista/Álbum"
+            )
+        else:
+            self._drop_overlay_title.set_label("Solte para reproduzir")
+            self._drop_overlay_sub.set_label("As faixas serão tocadas imediatamente")
+        self._drop_overlay.set_visible(True)
+        return Gdk.DragAction.COPY
+
+    def _on_files_drop_leave(self, _target: Gtk.DropTarget) -> None:
+        self._drop_overlay.set_visible(False)
+
     def _on_files_dropped(self, _target: Gtk.DropTarget, value: object, _x: float, _y: float) -> bool:
+        self._drop_overlay.set_visible(False)
         paths: list[Path] = []
         if isinstance(value, Gdk.FileList):
             for f in value.get_files():
@@ -1944,11 +2007,49 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                 paths.append(Path(value.get_path()))
         if not paths:
             return False
-        self.open_external_paths(paths)
+
+        if self._prefs.copy_on_drop:
+            self._handle_dropped_paths_import(paths)
+        else:
+            self.open_external_paths(paths)
         return True
 
+    def _handle_dropped_paths_import(self, paths: list[Path]) -> None:
+        """Import dropped playlists (.m3u/.m3u8) and copy dropped audio (+ .lrc) into the library."""
+        m3u_files = [p for p in paths if p.is_file() and p.suffix.lower() in (".m3u", ".m3u8")]
+        other_paths = [
+            p for p in paths
+            if p not in m3u_files and not (p.is_file() and p.suffix.lower() == ".lrc")
+        ]
+
+        for m3u_path in m3u_files:
+            pl, matched, missing = self._library.import_m3u_playlist(m3u_path)
+            if pl is not None:
+                extra = f" ({missing} não encontradas)" if missing else ""
+                self.show_toast(f'Playlist "{pl.name}" importada ({matched} faixas{extra})')
+                self._sidebar.select_item("playlist", pl.playlist_id)
+            else:
+                self.show_toast(f'Nenhuma faixa válida encontrada em "{m3u_path.name}"')
+
+        if not other_paths:
+            return
+
+        def _on_imported(_copied: list[Path], imported_count: int, already_count: int) -> None:
+            if imported_count == 1:
+                self.show_toast("1 música adicionada à biblioteca")
+            elif imported_count > 1:
+                self.show_toast(f"{imported_count} músicas adicionadas à biblioteca")
+            elif already_count == 1:
+                self.show_toast("Esta música já está na sua biblioteca")
+            elif already_count > 1:
+                self.show_toast("Essas músicas já estão na sua biblioteca")
+            elif not m3u_files:
+                self.show_toast("Nenhum arquivo de áudio compatível encontrado")
+
+        self._library.import_external_audio_paths_async(other_paths, on_done=_on_imported)
+
     def open_external_paths(self, paths: list[Path]) -> None:
-        """Open audio files, folders, or M3U/M3U8 playlists dropped or opened from the desktop."""
+        """Open audio files, folders, or M3U/M3U8 playlists opened from the desktop (play immediately)."""
         m3u_files = [p for p in paths if p.is_file() and p.suffix.lower() in (".m3u", ".m3u8")]
         other_paths = [p for p in paths if p not in m3u_files]
 
@@ -1957,7 +2058,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             if pl is not None:
                 extra = f" ({missing} não encontradas)" if missing else ""
                 self.show_toast(f'Playlist "{pl.name}" importada ({matched} faixas{extra})')
-                self._sidebar.select_item(f"playlist:{pl.playlist_id}")
+                self._sidebar.select_item("playlist", pl.playlist_id)
             else:
                 self.show_toast(f'Nenhuma faixa válida encontrada em "{m3u_path.name}"')
 

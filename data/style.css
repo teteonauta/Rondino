@@ -1519,3 +1519,20 @@ button.queue-history-toggle {
     padding: 4px 8px;
     border-radius: 8px;
 }
+
+/* ==========================================================================
+ * Drag-and-Drop Library Import Overlay
+ * ========================================================================== */
+
+.rondino-drop-overlay {
+    background-color: alpha(@window_bg_color, 0.78);
+    padding: 28px;
+}
+
+.rondino-drop-card {
+    background-color: alpha(@card_bg_color, 0.94);
+    border: 2px dashed alpha(@accent_bg_color, 0.72);
+    border-radius: 22px;
+    padding: 36px 48px;
+    box-shadow: 0 12px 36px alpha(black, 0.24);
+}

@@ -440,6 +440,23 @@ class PreferencesDialog(Adw.Dialog):
         tags_group.add(self._write_tags_row)
         self._register_searchable(self._write_tags_row, tags_group, "library", "tags metadados gravar arquivo mp3 flac")
 
+        self._copy_on_drop_row = Adw.SwitchRow(
+            title="Importar músicas ao arrastar para a janela",
+            subtitle="Copia faixas e letras (.lrc) para Rondino/Músicas/Artista/Álbum na pasta de músicas",
+            active=self._prefs.copy_on_drop,
+        )
+        self._copy_on_drop_row.connect(
+            "notify::active",
+            lambda r, _p: setattr(self._prefs, "copy_on_drop", bool(r.get_active())),
+        )
+        tags_group.add(self._copy_on_drop_row)
+        self._register_searchable(
+            self._copy_on_drop_row,
+            tags_group,
+            "library",
+            "arrastar importar copiar pasta rondino musicas lrc biblioteca",
+        )
+
         if self._on_open_maintenance is not None:
             maint_row = Adw.ActionRow(
                 title="Manutenção da Biblioteca",

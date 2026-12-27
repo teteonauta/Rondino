@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import hashlib
 import json
 import logging
 import os
@@ -1832,6 +1833,206 @@ class LibraryManager(GObject.Object):
             if discovered is not None:
                 results.append(discovered)
         return results
+
+    @staticmethod
+    def _sanitize_folder_component(name: str, fallback: str) -> str:
+        """Sanitize an artist or album name for safe cross-filesystem directory creation."""
+        cleaned = name.strip()
+        for ch in ('/', '\\', '\x00', ':', '*', '?', '"', '<', '>', '|'):
+            cleaned = cleaned.replace(ch, " ")
+        cleaned = " ".join(cleaned.split()).strip(" .")
+        if not cleaned or cleaned in (".", ".."):
+            return fallback
+        return cleaned[:120].rstrip(" .") or fallback
+
+    @staticmethod
+    def _find_sidecar_lrc(audio_path: Path) -> Path | None:
+        """Locate a matching .lrc synced-lyrics sidecar alongside `audio_path` (case-insensitive)."""
+        direct = audio_path.with_suffix(".lrc")
+        if direct.is_file():
+            return direct
+        stem_cf = audio_path.stem.casefold()
+        try:
+            for sibling in audio_path.parent.iterdir():
+                if (
+                    sibling.is_file()
+                    and sibling.suffix.lower() == ".lrc"
+                    and sibling.stem.casefold() == stem_cf
+                ):
+                    return sibling
+        except OSError:
+            pass
+        return None
+
+    @staticmethod
+    def _files_identical(path_a: Path, path_b: Path) -> bool:
+        """Fast check whether two local files have identical size and SHA-256 content."""
+        try:
+            if path_a.stat().st_size != path_b.stat().st_size:
+                return False
+            ha, hb = hashlib.sha256(), hashlib.sha256()
+            for p, h in ((path_a, ha), (path_b, hb)):
+                with p.open("rb") as fh:
+                    while chunk := fh.read(65536):
+                        h.update(chunk)
+            return ha.digest() == hb.digest()
+        except OSError:
+            return False
+
+    def import_external_audio_paths(
+        self,
+        paths: list[Path],
+        dest_base_dir: Path | None = None,
+    ) -> tuple[list[Path], int, int]:
+        """Copy external audio files (and matching .lrc lyrics) into `<music>/Rondino/Músicas/<Artista>/<Álbum>/`.
+
+        Returns `(copied_paths, imported_count, already_present_count)`.
+        """
+        import shutil
+        from rondino.scanner import AUDIO_EXTENSIONS, discover_audio_file, get_music_directory
+
+        base_dir = (
+            dest_base_dir.expanduser()
+            if dest_base_dir is not None
+            else (self._music_dirs[0] if self._music_dirs else get_music_directory())
+        )
+        try:
+            base_resolved = base_dir.resolve()
+        except OSError:
+            base_resolved = base_dir
+
+        watched_roots: list[Path] = []
+        for mdir in self._music_dirs:
+            try:
+                watched_roots.append(mdir.resolve())
+            except OSError:
+                watched_roots.append(mdir)
+        if base_resolved not in watched_roots:
+            watched_roots.append(base_resolved)
+
+        expanded: list[Path] = []
+        seen_src: set[Path] = set()
+        for raw in paths:
+            try:
+                p = raw.resolve()
+            except OSError:
+                continue
+            if p.is_dir():
+                for child in sorted(p.rglob("*")):
+                    if child.is_file() and child.suffix.lower() in AUDIO_EXTENSIONS:
+                        if child not in seen_src:
+                            seen_src.add(child)
+                            expanded.append(child)
+            elif p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS:
+                if p not in seen_src:
+                    seen_src.add(p)
+                    expanded.append(p)
+
+        copied_paths: list[Path] = []
+        already_present = 0
+
+        for src in expanded:
+            # Skip copying if file is already inside any watched music folder or indexed by URI
+            inside_library = any(
+                src == root or root in src.parents for root in watched_roots
+            )
+            if inside_library or self.get_track_by_uri(src.as_uri()) is not None:
+                already_present += 1
+                continue
+
+            meta_track = discover_audio_file(src)
+            raw_artist = ""
+            raw_album = ""
+            if meta_track is not None:
+                raw_artist = (meta_track.album_artist or meta_track.artist or "").strip()
+                raw_album = (meta_track.album or "").strip()
+
+            safe_artist = self._sanitize_folder_component(raw_artist, "Artista Desconhecido")
+            safe_album = self._sanitize_folder_component(raw_album, "Álbum Desconhecido")
+
+            target_dir = base_dir / "Rondino" / "Músicas" / safe_artist / safe_album
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                logger.warning("Não foi possível criar pasta %s: %s", target_dir, exc)
+                continue
+
+            dest_file = target_dir / src.name
+            if dest_file.exists():
+                if self._files_identical(src, dest_file):
+                    # Copy sidecar .lrc if the source has one and destination doesn't yet
+                    src_lrc = self._find_sidecar_lrc(src)
+                    dest_lrc = dest_file.with_suffix(".lrc")
+                    if src_lrc is not None and not dest_lrc.exists():
+                        try:
+                            shutil.copy2(src_lrc, dest_lrc)
+                        except OSError:
+                            pass
+                    already_present += 1
+                    continue
+                counter = 2
+                while True:
+                    cand = target_dir / f"{src.stem} ({counter}){src.suffix}"
+                    if not cand.exists():
+                        dest_file = cand
+                        break
+                    if self._files_identical(src, cand):
+                        already_present += 1
+                        dest_file = None  # type: ignore[assignment]
+                        break
+                    counter += 1
+                if dest_file is None:
+                    continue
+
+            try:
+                shutil.copy2(src, dest_file)
+            except OSError as exc:
+                logger.warning("Falha ao copiar %s para %s: %s", src, dest_file, exc)
+                continue
+
+            # Copy matching .lrc synced lyrics sidecar alongside the audio file
+            src_lrc = self._find_sidecar_lrc(src)
+            if src_lrc is not None:
+                dest_lrc = dest_file.with_suffix(".lrc")
+                try:
+                    shutil.copy2(src_lrc, dest_lrc)
+                except OSError as exc:
+                    logger.warning("Falha ao copiar letra %s: %s", src_lrc, exc)
+
+            copied_paths.append(dest_file)
+
+        return copied_paths, len(copied_paths), already_present
+
+    def import_external_audio_paths_async(
+        self,
+        paths: list[Path],
+        on_done=None,
+    ) -> None:
+        """Import dropped audio files (+ .lrc) in a background thread and refresh the library."""
+
+        def _worker() -> None:
+            copied, imported_count, already_count = self.import_external_audio_paths(paths)
+
+            def _after_copy() -> bool:
+                if imported_count > 0:
+                    self.rescan_async(
+                        on_done=(
+                            (lambda _total: on_done(copied, imported_count, already_count))
+                            if on_done is not None
+                            else None
+                        )
+                    )
+                elif on_done is not None:
+                    on_done(copied, imported_count, already_count)
+                return False
+
+            GLib.idle_add(_after_copy)
+
+        threading.Thread(
+            target=_worker,
+            name="rondino-drop-importer",
+            daemon=True,
+        ).start()
 
     def import_m3u_playlist(self, src_path: Path) -> tuple[Playlist | None, int, int]:
         """Import an M3U/M3U8 file as a new manual playlist.

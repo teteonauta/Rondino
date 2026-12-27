@@ -85,6 +85,7 @@ class PreferencesStore:
             "music_folders": [str(get_music_directory())],
             "show_track_covers": True,
             "write_tags_to_files": True,
+            "copy_on_drop": True,
             "startup_view": "recent",
             "background_playback": False,
             "restore_session_on_startup": True,
@@ -181,6 +182,7 @@ class PreferencesStore:
                 if isinstance(raw.get("background_playback"), bool):
                     self._data["background_playback"] = raw["background_playback"]
                 for bkey in (
+                    "copy_on_drop",
                     "restore_session_on_startup",
                     "auto_scan_on_startup",
                     "desktop_notifications",
@@ -587,6 +589,17 @@ class PreferencesStore:
         flag = bool(value)
         if self._data.get("show_content_rating_badges") != flag:
             self._data["show_content_rating_badges"] = flag
+            self._save()
+
+    @property
+    def copy_on_drop(self) -> bool:
+        return bool(self._data.get("copy_on_drop", True))
+
+    @copy_on_drop.setter
+    def copy_on_drop(self, value: bool) -> None:
+        flag = bool(value)
+        if self._data.get("copy_on_drop") != flag:
+            self._data["copy_on_drop"] = flag
             self._save()
 
     @property
