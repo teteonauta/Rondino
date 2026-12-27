@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/teteonauta/Rondino/releases">
-    <img src="https://img.shields.io/badge/release-v1.0.0--beta.2-blue?style=flat-square" alt="Release v1.0.0-beta.2" />
+    <img src="https://img.shields.io/badge/release-v1.0.0-blue?style=flat-square" alt="Release v1.0.0" />
   </a>
   <a href="https://github.com/teteonauta/Rondino/wiki">
     <img src="https://img.shields.io/badge/docs-Wiki-2d7d46?style=flat-square" alt="Documentação na Wiki" />
@@ -95,18 +95,18 @@ Os pacotes prontos estão disponíveis em [Releases](https://github.com/teteonau
 
 ### Flatpak
 ```bash
-flatpak install rondino-1.0.0-beta.2-x86_64.flatpak
+flatpak install rondino-1.0.0-x86_64.flatpak
 flatpak run io.github.teteonauta.Rondino
 ```
 
 ### Fedora (RPM)
 ```bash
-sudo dnf install ./rondino-1.0.0~beta2-1.noarch.rpm
+sudo dnf install ./rondino-1.0.0-1.noarch.rpm
 ```
 
 ### Ubuntu / Debian (DEB)
 ```bash
-sudo apt install ./rondino_1.0.0~beta2-1_all.deb
+sudo apt install ./rondino_1.0.0-1_all.deb
 ```
 
 ### Executando a partir do código-fonte
