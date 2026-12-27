@@ -392,7 +392,6 @@ class RondinoWindow(Adw.ApplicationWindow):
         actions_section.append("Nova Playlist", "win.new-playlist")
         actions_section.append("Nova Playlist Inteligente", "win.new-smart-playlist")
         actions_section.append("Nova Pasta de Playlists…", "win.new-folder")
-        actions_section.append("Importar Playlist (.m3u)…", "win.import-m3u")
         self._primary_menu.append_section(None, actions_section)
 
         app_section = Gio.Menu()
@@ -689,6 +688,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             on_open_playlist=self._open_playlist,
             on_create_playlist=self._on_create_playlist_requested,
             on_create_smart_playlist=self._on_create_smart_playlist_requested,
+            on_import_playlist=self._open_import_m3u_dialog,
             on_edit_playlist=self.open_edit_playlist_dialog,
             on_delete_playlist=self.confirm_delete_playlist,
             zoom_level=self._view_zooms["all-playlists"],
@@ -1973,7 +1973,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
                 self.show_toast("Nenhum arquivo de áudio compatível encontrado")
 
     def _open_import_m3u_dialog(self) -> None:
-        dlg = Gtk.FileDialog(title="Importar Playlist (.m3u / .m3u8)")
+        dlg = Gtk.FileDialog(title="Importar Playlist")
         filt = Gtk.FileFilter()
         filt.set_name("Playlists M3U")
         filt.add_pattern("*.m3u")

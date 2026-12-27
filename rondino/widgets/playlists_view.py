@@ -33,6 +33,7 @@ class PlaylistsOverview(Gtk.Box):
         on_edit_playlist,
         on_delete_playlist,
         on_create_smart_playlist=None,
+        on_import_playlist=None,
         zoom_level: str = "medium",
         show_track_covers: bool = True,
     ) -> None:
@@ -109,6 +110,18 @@ class PlaylistsOverview(Gtk.Box):
             line_spacing=6,
             valign=Gtk.Align.CENTER,
         )
+
+        if on_import_playlist is not None:
+            import_btn = Gtk.Button(
+                icon_name="document-open-symbolic",
+                tooltip_text="Importar Playlist",
+                valign=Gtk.Align.CENTER,
+                halign=Gtk.Align.CENTER,
+            )
+            import_btn.add_css_class("circular")
+            import_btn.add_css_class("banner-circle-btn")
+            import_btn.connect("clicked", lambda _b: on_import_playlist())
+            btn_row.append(import_btn)
 
         if on_create_smart_playlist is not None:
             smart_btn = Gtk.Button(
