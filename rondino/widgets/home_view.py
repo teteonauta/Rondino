@@ -926,10 +926,18 @@ class HomeView(Adw.Bin):
         "delete-playlist": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
     }
 
-    def __init__(self, library: LibraryManager, player: PlayerController) -> None:
+    def __init__(
+        self,
+        library: LibraryManager,
+        player: PlayerController,
+        zoom_level: str = "medium",
+        show_track_covers: bool = True,
+    ) -> None:
         super().__init__(vexpand=True, hexpand=True)
         self._library = library
         self._player = player
+        self._mix_zoom_level = zoom_level
+        self._show_track_covers = show_track_covers
         self._cover_manager = get_playlist_cover_manager()
         self._query = ""
         self._dirty = True
@@ -1099,6 +1107,14 @@ class HomeView(Adw.Bin):
     def in_detail(self) -> bool:
         return (self._stack.get_visible_child_name() or "content") == "mix-detail"
 
+    def set_mix_zoom_level(self, level: str) -> None:
+        self._mix_zoom_level = level
+        self._mix_table.set_zoom_level(level)
+
+    def set_show_track_covers(self, show: bool) -> None:
+        self._show_track_covers = show
+        self._mix_table.set_show_covers(show)
+
     def show_overview(self) -> None:
         was_detail = self.in_detail
         self._active_mix = None
@@ -1119,8 +1135,8 @@ class HomeView(Adw.Bin):
 
         cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
         cover_frame.add_css_class("detail-cover-frame")
-        cover_frame.set_size_request(156, 156)
-        self._mix_cover = Gtk.Image(pixel_size=156)
+        cover_frame.set_size_request(172, 172)
+        self._mix_cover = Gtk.Image(pixel_size=172)
         cover_frame.append(self._mix_cover)
         banner.append(cover_frame)
 
@@ -1184,8 +1200,8 @@ class HomeView(Adw.Bin):
             library=self._library,
             show_album_column=True,
             show_track_number=False,
-            show_covers=True,
-            zoom_level="medium",
+            show_covers=self._show_track_covers,
+            zoom_level=self._mix_zoom_level,
             sort_mode=None,
         )
         self._mix_table.connect("navigate-album", lambda _t, aid: self.emit("navigate-album", aid))
@@ -1212,7 +1228,7 @@ class HomeView(Adw.Bin):
         vpl = mix.to_virtual_playlist()
         self._cover_manager.load_texture_async(
             vpl,
-            size=312,
+            size=344,
             on_ready=lambda tex: self._mix_cover.set_from_paintable(tex),
         )
         self._stack.set_visible_child_name("mix-detail")

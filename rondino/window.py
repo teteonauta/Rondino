@@ -633,6 +633,8 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._home_view = HomeView(
             library=self._library,
             player=self._player,
+            zoom_level=self._view_zooms["playlist"],
+            show_track_covers=self._prefs.show_track_covers,
         )
         self._recent_view = AlbumsView(
             albums=recent_albums,
@@ -840,6 +842,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             self._playlist_detail_view.table,
         ):
             table.set_show_covers(show)
+        self._home_view.set_show_track_covers(show)
 
     def _on_music_folders_changed(self, folders: list[str], on_done=None) -> None:
         self._library.set_music_dirs_async([Path(p) for p in folders], on_done=on_done)
@@ -1189,15 +1192,23 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
     # Per-View Independent 3-level Zoom Control (in Sidebar Hamburger Menu)
     # ------------------------------------------------------------------
 
+    def _is_zoom_supported(self) -> bool:
+        name = self._content_stack.get_visible_child_name() or "albums"
+        if name == "home":
+            return self._home_view.in_detail
+        return True
+
     def _active_zoom_key(self) -> str:
         name = self._content_stack.get_visible_child_name() or "albums"
         current = self._content_stack.get_visible_child()
         if isinstance(current, AlbumsView) and current.visible_page_name == "detail":
             return "album-detail"
+        if isinstance(current, HomeView) and current.in_detail:
+            return "playlist"
         return name if name in self._view_zooms else "albums"
 
     def set_zoom_level(self, level: str, view_key: str | None = None) -> None:
-        if view_key is None and (self._content_stack.get_visible_child_name() or "") == "home":
+        if view_key is None and not self._is_zoom_supported():
             return
         key = view_key or self._active_zoom_key()
         if level not in ZOOM_LEVELS or self._view_zooms.get(key) == level:
@@ -1224,11 +1235,12 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             self._all_playlists_view.set_zoom_level(level)
         elif key == "playlist":
             self._playlist_detail_view.set_zoom_level(level)
+            self._home_view.set_mix_zoom_level(level)
 
         self._sync_zoom_controls()
 
     def step_zoom(self, delta: int) -> None:
-        if (self._content_stack.get_visible_child_name() or "") == "home":
+        if not self._is_zoom_supported():
             return
         key = self._active_zoom_key()
         current_level = self._view_zooms.get(key, "medium")
@@ -1237,8 +1249,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
         self.set_zoom_level(ZOOM_LEVELS[new_idx], view_key=key)
 
     def _sync_zoom_controls(self) -> None:
-        name = self._content_stack.get_visible_child_name() or "albums"
-        if name == "home":
+        if not self._is_zoom_supported():
             self._zoom_out_btn.set_sensitive(False)
             self._zoom_in_btn.set_sensitive(False)
             return
@@ -1400,6 +1411,7 @@ toolbarview.rondino-content-surface.album-detail-tinted .album-bottom-scrim {{
             return
         self._content_title.set_title(mix_title if (in_detail and mix_title) else "Início")
         self._sync_back_button()
+        self._sync_zoom_controls()
 
     def _sync_back_button(self) -> None:
         current = self._content_stack.get_visible_child()
