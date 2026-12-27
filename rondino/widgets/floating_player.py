@@ -288,9 +288,9 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._bar.append(end_slot)
 
         # Self-contained breakpoints based on the bar's own allocated width:
-        #   <= 760sp: compact scrubber (prevents any width overflow in 600–740px windows)
+        #   <= 780sp: compact scrubber + hide audio-quality badge (prevents SizeGroup overflow on Hi-Res tracks)
         #   <= 560sp: ultra-compact (for narrow / tiling windows; hides timestamps & shuffle/repeat)
-        for max_w, tier in ((760, 1), (560, 2)):
+        for max_w, tier in ((780, 1), (560, 2)):
             bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {max_w}sp"))
             bp.add_setter(self, "compact-tier", tier)
             self.add_breakpoint(bp)
@@ -333,6 +333,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._bar_overlay.remove_css_class("compact-bar")
             self._bar.set_spacing(8)
             self._scale.set_size_request(210, -1)
+            self._quality_badge_slot.set_visible(True)
             self._elapsed_lbl.set_visible(True)
             self._remaining_lbl.set_visible(True)
             self._shuffle_btn.set_visible(True)
@@ -341,6 +342,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._bar_overlay.add_css_class("compact-bar")
             self._bar.set_spacing(6)
             self._scale.set_size_request(112, -1)
+            self._quality_badge_slot.set_visible(False)
             self._elapsed_lbl.set_visible(True)
             self._remaining_lbl.set_visible(True)
             self._shuffle_btn.set_visible(True)
@@ -348,7 +350,8 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         else:
             self._bar_overlay.add_css_class("compact-bar")
             self._bar.set_spacing(6)
-            self._scale.set_size_request(96, -1)
+            self._scale.set_size_request(88, -1)
+            self._quality_badge_slot.set_visible(False)
             self._elapsed_lbl.set_visible(False)
             self._remaining_lbl.set_visible(False)
             self._shuffle_btn.set_visible(False)
@@ -524,8 +527,10 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._subtitle_lbl.add_css_class("caption")
         self._subtitle_lbl.add_css_class("dim-label")
         self._quality_badge = AudioQualityBadge(compact=True)
+        self._quality_badge_slot = Gtk.Box(valign=Gtk.Align.CENTER)
+        self._quality_badge_slot.append(self._quality_badge)
         sub_row.append(self._subtitle_lbl)
-        sub_row.append(self._quality_badge)
+        sub_row.append(self._quality_badge_slot)
 
         text_col.append(title_row)
         text_col.append(sub_row)
