@@ -2165,18 +2165,6 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         dlg.open(self, None, _done)
 
-    def _open_replay_dialog(self) -> None:
-        from rondino.widgets.replay_dialog import ReplayStatsDialog
-
-        dlg = ReplayStatsDialog(
-            parent=self,
-            library=self._library,
-            player=self._player,
-            on_navigate_album=self.navigate_to_album,
-            on_navigate_artist=self.navigate_to_artist,
-        )
-        dlg.present(self)
-
     # ------------------------------------------------------------------
     # Windowed 'Tocando Agora' View & Optional OS Fullscreen
     # ------------------------------------------------------------------

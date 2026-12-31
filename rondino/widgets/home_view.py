@@ -1112,7 +1112,7 @@ class _RankedAlbumCard(Gtk.Box):
             self.add_controller(rclick)
 
 
-class HomeView(Adw.Bin):
+class HomeView(Adw.BreakpointBin):
     """Unified 'Início' page: greeting, KPI bento cards, editorial picks, mixes, rankings & genres."""
 
     __gsignals__ = {
@@ -1137,7 +1137,7 @@ class HomeView(Adw.Bin):
         zoom_level: str = "medium",
         show_track_covers: bool = True,
     ) -> None:
-        super().__init__(vexpand=True, hexpand=True)
+        super().__init__(width_request=260, height_request=180, vexpand=True, hexpand=True)
         self._library = library
         self._player = player
         self._mix_zoom_level = zoom_level
@@ -1148,6 +1148,9 @@ class HomeView(Adw.Bin):
         self._refresh_idle_id = 0
         self._prewarm_timer_id = 0
         self._restore_scroll_idle_id = 0
+        self._kpi_two_col = False
+        self._kpi_grid: Gtk.Grid | None = None
+        self._kpi_cards: list[_KpiCard] = []
         self._active_mix: PersonalizedMix | None = None
         self._shelves: list[tuple[_HomeShelf, Gtk.Separator | None]] = []
         self._playlist_cards: dict[str, list[_FeaturedPosterCard]] = defaultdict(list)
@@ -1295,6 +1298,10 @@ class HomeView(Adw.Bin):
 
         self._stack.set_visible_child_name("content")
 
+        bp_kpi = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 680sp"))
+        bp_kpi.add_setter(self, "kpi-two-col", True)
+        self.add_breakpoint(bp_kpi)
+
         self.connect("map", self._on_mapped)
         self.connect("unmap", lambda *_a: self.pause_animations())
         library.connect("library-reloaded", lambda *_a: self._schedule_refresh())
@@ -1310,6 +1317,27 @@ class HomeView(Adw.Bin):
     # ------------------------------------------------------------------
     # Navigation State (Overview ↔ Personalized Mix Detail)
     # ------------------------------------------------------------------
+
+    @GObject.Property(type=bool, default=False)
+    def kpi_two_col(self) -> bool:
+        return self._kpi_two_col
+
+    @kpi_two_col.setter
+    def kpi_two_col(self, value: bool) -> None:
+        if self._kpi_two_col == value:
+            return
+        self._kpi_two_col = value
+        self._relayout_kpi_grid()
+
+    def _relayout_kpi_grid(self) -> None:
+        if self._kpi_grid is None or not self._kpi_cards:
+            return
+        for card in self._kpi_cards:
+            if card.get_parent() is self._kpi_grid:
+                self._kpi_grid.remove(card)
+        cols = 2 if self._kpi_two_col else 4
+        for idx, card in enumerate(self._kpi_cards):
+            self._kpi_grid.attach(card, idx % cols, idx // cols, 1, 1)
 
     @property
     def in_detail(self) -> bool:
@@ -1610,6 +1638,8 @@ class HomeView(Adw.Bin):
             shelf.cleanup()
         self._shelves.clear()
         self._playlist_cards.clear()
+        self._kpi_grid = None
+        self._kpi_cards.clear()
         child = self._sections_box.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -1674,33 +1704,21 @@ class HomeView(Adw.Bin):
         top_genre_name = max(genre_counts, key=genre_counts.get) if genre_counts else "—"
         top_genre_val = genre_counts.get(top_genre_name, 0)
 
-        # --- KPI Bento Cards (always balanced: 4 equal cards across one clean row) ---
-        kpi_grid = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            homogeneous=True,
-            spacing=12,
-            hexpand=True,
-        )
-        kpi_grid.add_css_class("retro-kpi-grid")
-
-        kpi_grid.append(
+        # --- KPI Bento Cards (4×1 row on desktop, crisp 2×2 on narrow windows — never 3+1) ---
+        pct_lossless = int(round((lossless_count / len(tracks)) * 100)) if tracks else 0
+        kpi_cards = [
             _KpiCard(
                 "document-open-recent-symbolic",
                 "Tempo Ouvido",
                 _format_total_time(total_listened_secs) if total_plays > 0 else "0 min",
                 f"{total_plays} {'reprodução' if total_plays == 1 else 'reproduções'} registradas",
-            )
-        )
-        kpi_grid.append(
+            ),
             _KpiCard(
                 "folder-music-symbolic",
                 "Seu Acervo",
                 f"{len(tracks)} faixas",
                 f"{len(albums)} álbuns • {artist_count} artistas • {_format_total_time(total_lib_secs)}",
-            )
-        )
-        pct_lossless = int(round((lossless_count / len(tracks)) * 100)) if tracks else 0
-        kpi_grid.append(
+            ),
             _KpiCard(
                 "audio-headphones-symbolic",
                 "Qualidade",
@@ -1710,9 +1728,7 @@ class HomeView(Adw.Bin):
                     if lossless_count
                     else "Áudio local pronto para reprodução"
                 ),
-            )
-        )
-        kpi_grid.append(
+            ),
             _KpiCard(
                 "rondino-genre-symbolic",
                 "Gênero em Alta",
@@ -1727,8 +1743,19 @@ class HomeView(Adw.Bin):
                     if top_genre_name != "—"
                     else None
                 ),
-            )
+            ),
+        ]
+        kpi_grid = Gtk.Grid(
+            column_homogeneous=True,
+            row_homogeneous=True,
+            column_spacing=12,
+            row_spacing=10,
+            hexpand=True,
         )
+        kpi_grid.add_css_class("retro-kpi-grid")
+        self._kpi_grid = kpi_grid
+        self._kpi_cards = kpi_cards
+        self._relayout_kpi_grid()
         self._sections_box.append(kpi_grid)
 
         # --- Section 1: Principais Escolhas (Split Editorial Hero rectangular cards) ---
