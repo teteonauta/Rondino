@@ -16,13 +16,16 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from rondino.artwork import get_playlist_cover_texture, load_square_image_texture
 from rondino.library import LibraryManager
-from rondino.lrclib import fetch_lyrics_online
+from rondino.lrclib import LyricsCandidate
 from rondino.models import Track, format_duration
 from rondino.online_metadata import TrackMetadataCandidate
 from rondino.scanner import cache_cover_file, format_lrc_rich, parse_lrc_rich
 from rondino.smart_playlists import parse_duration_value
 from rondino.widgets.context_menu import popup_context_menu
-from rondino.widgets.online_metadata_dialog import OnlineCandidatePickerDialog
+from rondino.widgets.online_metadata_dialog import (
+    OnlineCandidatePickerDialog,
+    OnlineLyricsPickerDialog,
+)
 
 
 def format_lyrics_for_editor(track: Track) -> str:
@@ -494,51 +497,29 @@ class TrackInfoDialog(Adw.Dialog):
         self._update_save_sensitivity()
 
     def _on_fetch_lyrics_online(self, _btn: Gtk.Button) -> None:
-        self._fetch_lyrics_btn.set_sensitive(False)
-        self._lyrics_status_lbl.set_label("Buscando letra nas fontes online…")
-        self._lyrics_status_lbl.set_visible(True)
-
-        use_bl = bool(getattr(self._prefs, "service_betterlyrics", True))
-        use_unison = bool(getattr(self._prefs, "service_unison", True))
-        use_lrcmux = bool(getattr(self._prefs, "service_lrcmux", True))
-        use_lrclib = bool(getattr(self._prefs, "service_lrclib", True))
-
-        query_track = Track(
-            track_id=self._track.track_id,
-            title=self._title_row.get_text().strip() or self._track.title,
-            artist=self._artist_row.get_text().strip() or self._track.artist,
-            album=self._album_row.get_text().strip() or self._track.album,
-            album_id=self._track.album_id,
+        if self._prefs is None:
+            return
+        picker = OnlineLyricsPickerDialog(
+            parent=self._parent,
+            prefs=self._prefs,
+            initial_title=self._title_row.get_text().strip() or self._track.title,
+            initial_artist=self._artist_row.get_text().strip() or self._track.artist,
+            initial_album=self._album_row.get_text().strip() or self._track.album,
             duration=self._track.duration,
+            on_apply=self._on_online_lyrics_picked,
         )
+        picker.present(self)
 
-        def _worker() -> None:
-            synced, plain, status = fetch_lyrics_online(
-                query_track,
-                use_betterlyrics=use_bl,
-                use_unison=use_unison,
-                use_lrcmux=use_lrcmux,
-                use_lrclib=use_lrclib,
-            )
-            GLib.idle_add(self._on_lyrics_fetched, synced, plain, status)
-
-        threading.Thread(
-            target=_worker,
-            name="rondino-lrclib-fetch",
-            daemon=True,
-        ).start()
-
-    def _on_lyrics_fetched(self, synced: str, plain: str, status: str) -> bool:
+    def _on_online_lyrics_picked(self, cand: LyricsCandidate) -> None:
         if self._closed:
-            return False
-        self._fetch_lyrics_btn.set_sensitive(True)
-        self._lyrics_status_lbl.set_label(status)
-        self._lyrics_status_lbl.set_visible(True)
-        if synced:
-            self._lyrics_buffer.set_text(synced)
-        elif plain:
-            self._lyrics_buffer.set_text(plain)
-        return False
+            return
+        raw = cand.raw_text
+        if raw:
+            self._lyrics_buffer.set_text(raw)
+            self._lyrics_status_lbl.set_label(
+                f"Letra carregada via {cand.source} ({cand.sync_label.lower()})."
+            )
+            self._lyrics_status_lbl.set_visible(True)
 
     def _build_options_page(self) -> Gtk.Widget:
         """Build iTunes-style per-track playback options tab."""

@@ -879,8 +879,8 @@ class _MixCard(Gtk.Box):
         )
 
 
-class _RankedArtistCard(Gtk.Box):
-    """Podium-style circular artist card with rank pill, photo, and play count."""
+class _RankedArtistCard(Gtk.Overlay):
+    """Podium-style circular artist card with corner rank pill, visually centered photo, and play count."""
 
     def __init__(
         self,
@@ -894,10 +894,9 @@ class _RankedArtistCard(Gtk.Box):
         on_play,
     ) -> None:
         super().__init__(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=8,
             halign=Gtk.Align.START,
             valign=Gtk.Align.START,
+            overflow=Gtk.Overflow.HIDDEN,
         )
         self.set_size_request(156, -1)
         self.search_text = artist_name.casefold()
@@ -906,27 +905,16 @@ class _RankedArtistCard(Gtk.Box):
         if rank == 1:
             self.add_css_class("is-top-rank")
 
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, hexpand=True)
-        rank_lbl = Gtk.Label(label=f"#{rank}", halign=Gtk.Align.START)
-        rank_lbl.add_css_class("retro-rank-pill")
-        if rank == 1:
-            rank_lbl.add_css_class("gold")
-        top_row.append(rank_lbl)
-
-        spacer = Gtk.Box(hexpand=True)
-        top_row.append(spacer)
-
-        play_btn = Gtk.Button(
-            icon_name="media-playback-start-symbolic",
-            tooltip_text=f"Reproduzir {artist_name}",
+        content = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            halign=Gtk.Align.FILL,
             valign=Gtk.Align.CENTER,
+            margin_top=18,
+            margin_bottom=14,
+            margin_start=12,
+            margin_end=12,
         )
-        play_btn.add_css_class("flat")
-        play_btn.add_css_class("circular")
-        play_btn.add_css_class("retro-artist-play-btn")
-        play_btn.connect("clicked", lambda _b: on_play(artist_name))
-        top_row.append(play_btn)
-        self.append(top_row)
 
         avatar_frame = Gtk.Box(
             overflow=Gtk.Overflow.HIDDEN,
@@ -934,17 +922,17 @@ class _RankedArtistCard(Gtk.Box):
             valign=Gtk.Align.CENTER,
         )
         avatar_frame.add_css_class("artist-avatar")
-        avatar_frame.set_size_request(92, 92)
-        img = Gtk.Image(pixel_size=92)
+        avatar_frame.set_size_request(94, 94)
+        img = Gtk.Image(pixel_size=94)
         avatar_frame.append(img)
-        self.append(avatar_frame)
+        content.append(avatar_frame)
 
         profile = library.get_artist_profile(artist_name)
         photo_path = profile["photo_path"]
         if photo_path:
             hit = load_square_image_async(
                 photo_path,
-                size=184,
+                size=188,
                 on_ready=lambda tex: img.set_from_paintable(tex) if tex is not None else None,
             )
             img.set_from_paintable(hit if hit is not None else get_placeholder_texture())
@@ -952,7 +940,7 @@ class _RankedArtistCard(Gtk.Box):
             img.set_from_paintable(
                 load_item_cover_async(
                     fallback_album,
-                    size=184,
+                    size=188,
                     on_ready=lambda tex: img.set_from_paintable(tex),
                 )
             )
@@ -984,7 +972,37 @@ class _RankedArtistCard(Gtk.Box):
         info.append(name_lbl)
         info.append(sub_lbl)
         clamp.set_child(info)
-        self.append(clamp)
+        content.append(clamp)
+
+        self.set_child(content)
+
+        # Corner rank badge (top-left) & hover play button (top-right) so avatar stays visually centered!
+        rank_lbl = Gtk.Label(
+            label=f"#{rank}",
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+            margin_top=10,
+            margin_start=10,
+            can_target=False,
+        )
+        rank_lbl.add_css_class("retro-rank-pill")
+        if rank == 1:
+            rank_lbl.add_css_class("gold")
+        self.add_overlay(rank_lbl)
+
+        play_btn = Gtk.Button(
+            icon_name="media-playback-start-symbolic",
+            tooltip_text=f"Reproduzir {artist_name}",
+            halign=Gtk.Align.END,
+            valign=Gtk.Align.START,
+            margin_top=8,
+            margin_end=8,
+        )
+        play_btn.add_css_class("flat")
+        play_btn.add_css_class("circular")
+        play_btn.add_css_class("retro-artist-play-btn")
+        play_btn.connect("clicked", lambda _b: on_play(artist_name))
+        self.add_overlay(play_btn)
 
         click = Gtk.GestureClick.new()
         click.connect("released", lambda _g, _n, _x, _y: on_open(artist_name))

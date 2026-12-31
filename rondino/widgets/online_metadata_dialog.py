@@ -16,7 +16,11 @@ from gi.repository import Adw, GLib, Gtk, Pango
 
 from rondino.artwork import load_square_image_texture
 from rondino.library import LibraryManager
-from rondino.lrclib import fetch_lyrics_online_detailed
+from rondino.lrclib import (
+    LyricsCandidate,
+    fetch_lyrics_online_detailed,
+    search_lyrics_online_candidates,
+)
 from rondino.models import Album, Track
 from rondino.online_metadata import (
     ArtistInfoCandidate,
@@ -1008,3 +1012,350 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         self.close()
         if self._on_toast is not None and applied > 0:
             self._on_toast(msg)
+
+
+# ======================================================================
+# 3. Per-Track Online Lyrics Source Picker (with live multi-line preview)
+# ======================================================================
+
+
+class OnlineLyricsPickerDialog(Adw.Dialog):
+    """Query all enabled lyrics sources and let the user preview and pick which one to apply."""
+
+    def __init__(
+        self,
+        parent: Gtk.Window,
+        prefs: PreferencesStore,
+        *,
+        initial_title: str,
+        initial_artist: str,
+        initial_album: str = "",
+        duration: int = 0,
+        on_apply,
+    ) -> None:
+        super().__init__(
+            title="Buscar Letra Online",
+            content_width=580,
+            content_height=640,
+        )
+        self._parent = parent
+        self._prefs = prefs
+        self._initial_album = initial_album
+        self._duration = duration
+        self._on_apply = on_apply
+        self._search_token = 0
+        self._candidates: list[LyricsCandidate] = []
+        self._selected_index = -1
+        self._closed = False
+
+        self.connect("closed", lambda *_a: setattr(self, "_closed", True))
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
+
+        cancel_btn = Gtk.Button(label="Cancelar")
+        cancel_btn.connect("clicked", lambda _b: self.close())
+        header.pack_start(cancel_btn)
+
+        header.set_title_widget(Adw.WindowTitle(title="Buscar Letra Online"))
+
+        self._apply_btn = Gtk.Button(label="Aplicar", sensitive=False)
+        self._apply_btn.add_css_class("suggested-action")
+        self._apply_btn.connect("clicked", self._on_apply_clicked)
+        header.pack_end(self._apply_btn)
+        toolbar.add_top_bar(header)
+
+        root = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            margin_top=12,
+            margin_bottom=16,
+            margin_start=16,
+            margin_end=16,
+            vexpand=True,
+        )
+
+        # Editable Title + Artist fields so user can refine remastered/feat queries easily
+        query_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._title_entry = Gtk.Entry(
+            text=initial_title.strip(),
+            placeholder_text="Título da música",
+            hexpand=True,
+        )
+        self._title_entry.connect("activate", lambda _e: self._start_search())
+        self._artist_entry = Gtk.Entry(
+            text=initial_artist.strip(),
+            placeholder_text="Artista",
+            hexpand=True,
+        )
+        self._artist_entry.connect("activate", lambda _e: self._start_search())
+        self._search_btn = Gtk.Button(label="Buscar")
+        self._search_btn.connect("clicked", lambda _b: self._start_search())
+
+        query_row.append(self._title_entry)
+        query_row.append(self._artist_entry)
+        query_row.append(self._search_btn)
+        root.append(query_row)
+
+        self._stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=140,
+            hhomogeneous=False,
+            vhomogeneous=False,
+            vexpand=True,
+            hexpand=True,
+        )
+
+        loading_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            vexpand=True,
+        )
+        spinner = Adw.Spinner()
+        spinner.set_size_request(32, 32)
+        loading_lbl = Gtk.Label(label="Consultando fontes de letras ativas…")
+        loading_lbl.add_css_class("dim-label")
+        loading_box.append(spinner)
+        loading_box.append(loading_lbl)
+        self._stack.add_named(loading_box, "loading")
+
+        self._empty_status = Adw.StatusPage(
+            icon_name="rondino-lyrics-symbolic",
+            title="Nenhuma letra encontrada",
+            description="Tente ajustar o título ou artista acima, ou verifique as fontes ativas em Configurações → Serviços.",
+            vexpand=True,
+        )
+        self._stack.add_named(self._empty_status, "empty")
+
+        results_pane = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            vexpand=True,
+            hexpand=True,
+        )
+
+        self._summary_lbl = Gtk.Label(xalign=0.0)
+        self._summary_lbl.add_css_class("caption")
+        self._summary_lbl.add_css_class("dim-label")
+        results_pane.append(self._summary_lbl)
+
+        self._listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self._listbox.add_css_class("boxed-list")
+        self._listbox.connect("row-selected", self._on_row_selected)
+
+        list_scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            min_content_height=165,
+            max_content_height=225,
+            propagate_natural_height=True,
+            hexpand=True,
+        )
+        list_scroll.set_child(self._listbox)
+        results_pane.append(list_scroll)
+
+        # Live multi-line lyrics preview card
+        preview_hdr = Gtk.Label(label="Prévia da letra selecionada", xalign=0.0)
+        preview_hdr.add_css_class("caption")
+        preview_hdr.add_css_class("dim-label")
+        results_pane.append(preview_hdr)
+
+        self._preview_buffer = Gtk.TextBuffer()
+        preview_tv = Gtk.TextView(
+            buffer=self._preview_buffer,
+            editable=False,
+            cursor_visible=False,
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            left_margin=14,
+            right_margin=14,
+            top_margin=12,
+            bottom_margin=12,
+        )
+        preview_tv.add_css_class("lyrics-preview-text")
+        preview_scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            vexpand=True,
+            hexpand=True,
+        )
+        preview_scroll.add_css_class("card")
+        preview_scroll.add_css_class("lyrics-preview-card")
+        preview_scroll.set_child(preview_tv)
+        results_pane.append(preview_scroll)
+
+        self._stack.add_named(results_pane, "results")
+        root.append(self._stack)
+
+        toolbar.set_content(root)
+        self.set_child(toolbar)
+        self._start_search()
+
+    def _start_search(self) -> None:
+        title = self._title_entry.get_text().strip()
+        artist = self._artist_entry.get_text().strip()
+        if not title:
+            return
+
+        if not self._prefs.has_any_lyrics_service:
+            self._empty_status.set_title("Nenhuma fonte de letras ativa")
+            self._empty_status.set_description(
+                "Ative BetterLyrics, Unison, LRCMUX ou LRCLIB em Configurações → Serviços."
+            )
+            self._stack.set_visible_child_name("empty")
+            self._apply_btn.set_sensitive(False)
+            return
+
+        self._search_token += 1
+        token = self._search_token
+        self._candidates = []
+        self._selected_index = -1
+        self._apply_btn.set_sensitive(False)
+        self._search_btn.set_sensitive(False)
+        self._stack.set_visible_child_name("loading")
+
+        use_bl = self._prefs.service_betterlyrics
+        use_unison = self._prefs.service_unison
+        use_lrcmux = self._prefs.service_lrcmux
+        use_lrclib = self._prefs.service_lrclib
+        query_trk = Track(
+            track_id="lyrics-query",
+            title=title,
+            artist=artist,
+            album=self._initial_album,
+            album_id="",
+            duration=self._duration,
+        )
+
+        def _worker() -> None:
+            results = search_lyrics_online_candidates(
+                query_trk,
+                use_betterlyrics=use_bl,
+                use_unison=use_unison,
+                use_lrcmux=use_lrcmux,
+                use_lrclib=use_lrclib,
+            )
+            GLib.idle_add(self._on_results_ready, token, results)
+
+        threading.Thread(
+            target=_worker,
+            name="rondino-lyrics-picker",
+            daemon=True,
+        ).start()
+
+    def _on_results_ready(self, token: int, results: list[LyricsCandidate]) -> bool:
+        if self._closed or token != self._search_token:
+            return False
+        self._search_btn.set_sensitive(True)
+        self._candidates = results
+
+        child = self._listbox.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._listbox.remove(child)
+            child = nxt
+
+        if not results:
+            self._empty_status.set_title("Nenhuma letra encontrada")
+            self._empty_status.set_description(
+                "Tente remover extras como “(Remastered)” ou “(feat. …)” e buscar novamente."
+            )
+            self._stack.set_visible_child_name("empty")
+            return False
+
+        n = len(results)
+        self._summary_lbl.set_label(
+            "1 opção encontrada — escolha a fonte desejada abaixo:"
+            if n == 1
+            else f"{n} opções encontradas — escolha a fonte desejada abaixo:"
+        )
+
+        for idx, cand in enumerate(results):
+            row = Gtk.ListBoxRow()
+            row._cand_index = idx  # type: ignore[attr-defined]
+
+            box = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=10,
+                margin_top=9,
+                margin_bottom=9,
+                margin_start=12,
+                margin_end=12,
+            )
+
+            text_col = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                spacing=2,
+                hexpand=True,
+                valign=Gtk.Align.CENTER,
+            )
+            title_lbl = Gtk.Label(
+                label=cand.title,
+                xalign=0.0,
+                ellipsize=Pango.EllipsizeMode.END,
+                lines=1,
+                width_chars=1,
+            )
+            title_lbl.add_css_class("heading")
+            sub_parts = [p for p in (cand.artist, cand.album) if p]
+            sub_parts.append(f"{cand.line_count} linhas")
+            sub_lbl = Gtk.Label(
+                label=" • ".join(sub_parts),
+                xalign=0.0,
+                ellipsize=Pango.EllipsizeMode.END,
+                lines=1,
+                width_chars=1,
+            )
+            sub_lbl.add_css_class("caption")
+            sub_lbl.add_css_class("dim-label")
+            text_col.append(title_lbl)
+            text_col.append(sub_lbl)
+            box.append(text_col)
+
+            badges = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=6,
+                valign=Gtk.Align.CENTER,
+            )
+            type_lbl = Gtk.Label(label=cand.sync_label)
+            type_lbl.add_css_class("lyrics-type-pill")
+            if cand.is_word_synced:
+                type_lbl.add_css_class("is-word-synced")
+            badges.append(type_lbl)
+
+            src_lbl = Gtk.Label(label=cand.source)
+            src_lbl.add_css_class("online-source-pill")
+            badges.append(src_lbl)
+            box.append(badges)
+
+            row.set_child(box)
+            self._listbox.append(row)
+
+        first = self._listbox.get_row_at_index(0)
+        if first is not None:
+            self._listbox.select_row(first)
+        self._stack.set_visible_child_name("results")
+        return False
+
+    def _on_row_selected(
+        self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None
+    ) -> None:
+        if row is None:
+            self._selected_index = -1
+            self._apply_btn.set_sensitive(False)
+            self._preview_buffer.set_text("")
+            return
+        idx = getattr(row, "_cand_index", -1)
+        if 0 <= idx < len(self._candidates):
+            self._selected_index = idx
+            self._apply_btn.set_sensitive(True)
+            cand = self._candidates[idx]
+            self._preview_buffer.set_text(cand.preview_text)
+
+    def _on_apply_clicked(self, _btn: Gtk.Button) -> None:
+        if not (0 <= self._selected_index < len(self._candidates)):
+            return
+        cand = self._candidates[self._selected_index]
+        self.close()
+        self._on_apply(cand)

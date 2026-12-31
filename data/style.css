@@ -345,9 +345,9 @@ navigation-split-view.rondino-inner-split > .sidebar-pane:backdrop {
     padding: 0;
     border-radius: 999px;
     margin: 8px;
-    background-color: alpha(@card_bg_color, 0.94);
-    color: @window_fg_color;
-    border: 1px solid alpha(@window_fg_color, 0.10);
+    background-color: alpha(#141418, 0.66);
+    color: #ffffff;
+    border: 1px solid alpha(#ffffff, 0.18);
     opacity: 0.0;
     transition: opacity 120ms ease, background-color 120ms ease;
 }
@@ -356,12 +356,13 @@ navigation-split-view.rondino-inner-split > .sidebar-pane:backdrop {
 .album-play-overlay-btn:hover,
 .album-play-overlay-btn:focus {
     opacity: 1.0;
-    box-shadow: 0 2px 6px alpha(black, 0.24);
+    box-shadow: 0 2px 8px alpha(black, 0.28);
 }
 
 .album-play-overlay-btn:hover {
     background-color: @accent_bg_color;
     color: @accent_fg_color;
+    border-color: transparent;
 }
 
 .album-card-title {
@@ -890,9 +891,9 @@ button.home-shelf-title-btn {
     min-height: 32px;
     padding: 0;
     border-radius: 999px;
-    background-color: alpha(@card_bg_color, 0.92);
-    color: @window_fg_color;
-    border: 1px solid alpha(@window_fg_color, 0.12);
+    background-color: alpha(#141418, 0.66);
+    color: #ffffff;
+    border: 1px solid alpha(#ffffff, 0.18);
     opacity: 0.0;
     transition: opacity 120ms ease, background-color 120ms ease;
 }
@@ -901,12 +902,13 @@ button.home-shelf-title-btn {
 .home-card-overlay-btn:hover,
 .home-card-overlay-btn:focus-visible {
     opacity: 1.0;
-    box-shadow: 0 2px 6px alpha(black, 0.24);
+    box-shadow: 0 2px 8px alpha(black, 0.28);
 }
 
 .home-card-overlay-btn:hover {
-    background-color: @window_fg_color;
-    color: @window_bg_color;
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    border-color: transparent;
 }
 
 /* Apple Music–style 4-row multi-column compact track grid */
@@ -1020,7 +1022,7 @@ button.home-compact-more-btn:focus {
 }
 
 .retro-artist-card {
-    padding: 12px 12px 14px 12px;
+    padding: 0;
     border-radius: 16px;
     transition: background-color 140ms ease;
 }
@@ -1324,8 +1326,8 @@ toolbarview.stage-toolbar headerbar {
 
 .stage-cover-frame {
     border-radius: 14px;
-    border: 1px solid alpha(@window_fg_color, 0.12);
-    background-color: @card_bg_color;
+    border: 1px solid alpha(@window_fg_color, 0.10);
+    background-color: alpha(@window_fg_color, 0.08);
 }
 
 .stage-title {
@@ -1547,12 +1549,12 @@ scale.stage-progress-scale slider {
     font-size: 1.38em;
 }
 
-/* Native Libadwaita Card for Queue ('A Seguir') inside 'Tocando Agora' */
+/* Native Libadwaita frosted glass Card for Queue ('A Seguir') inside 'Tocando Agora' */
 toolbarview.stage-queue-card {
     border-radius: 16px;
-    background-color: alpha(@card_bg_color, 0.72);
-    border: 1px solid alpha(@window_fg_color, 0.10);
-    box-shadow: 0 8px 28px alpha(black, 0.16);
+    background-color: alpha(@window_bg_color, 0.42);
+    border: 1px solid alpha(@window_fg_color, 0.12);
+    box-shadow: 0 10px 30px alpha(black, 0.14);
 }
 
 toolbarview.stage-queue-card headerbar {
@@ -1562,9 +1564,37 @@ toolbarview.stage-queue-card headerbar {
     min-height: 44px;
 }
 
+toolbarview.stage-queue-card scrolledwindow,
+toolbarview.stage-queue-card viewport,
+toolbarview.stage-queue-card list,
+toolbarview.stage-queue-card listview,
 toolbarview.stage-queue-card list.navigation-sidebar,
 toolbarview.stage-queue-card listview.navigation-sidebar {
     background-color: transparent;
+}
+
+.lyrics-type-pill {
+    font-size: 0.72em;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.10);
+    color: @window_fg_color;
+}
+
+.lyrics-type-pill.is-word-synced {
+    background-color: alpha(@accent_bg_color, 0.18);
+    color: @accent_color;
+}
+
+.lyrics-preview-card {
+    border-radius: 12px;
+}
+
+.lyrics-preview-text {
+    background-color: transparent;
+    font-size: 0.94em;
+    line-height: 1.45;
 }
 
 /* ==========================================================================
