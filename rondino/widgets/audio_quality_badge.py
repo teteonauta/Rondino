@@ -9,6 +9,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
+from rondino.i18n import _
 from rondino.models import Album, Track
 
 
@@ -73,17 +74,25 @@ class AudioQualityBadge(Gtk.Box):
 
         if tier == "hi-res":
             self._has_tier = True
-            self._label.set_label("Hi-Res" if self._compact else "Hi-Res Lossless")
+            self._label.set_label(_("Hi-Res") if self._compact else _("Hi-Res Lossless"))
             self.add_css_class("hi-res")
             self.remove_css_class("lossless")
-            self.set_tooltip_text(f"Áudio Hi-Res Lossless • {detail}" if detail else "Áudio Hi-Res Lossless")
+            self.set_tooltip_text(
+                _("Hi-Res Lossless audio • {detail}").format(detail=detail)
+                if detail
+                else _("Hi-Res Lossless audio")
+            )
             self._sync_visibility()
         elif tier == "lossless":
             self._has_tier = True
-            self._label.set_label("Lossless")
+            self._label.set_label(_("Lossless"))
             self.add_css_class("lossless")
             self.remove_css_class("hi-res")
-            self.set_tooltip_text(f"Áudio Lossless • {detail}" if detail else "Áudio Lossless")
+            self.set_tooltip_text(
+                _("Lossless audio • {detail}").format(detail=detail)
+                if detail
+                else _("Lossless audio")
+            )
             self._sync_visibility()
         else:
             self._has_tier = False

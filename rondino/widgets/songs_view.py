@@ -14,6 +14,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Playlist, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
@@ -154,9 +155,9 @@ class SongsTable(Adw.BreakpointBin):
         # Columns: [Cover/Number + Title], Artist, [Album], Duration
         # Secondary columns gracefully shrink/hide on narrow widths to maximize Title space.
         self._title_col = self._add_title_column()
-        self._artist_col = self._add_text_column("Artista", "artist", width=150)
+        self._artist_col = self._add_text_column(_("Artist"), "artist", width=150)
         self._album_col: Gtk.ColumnViewColumn | None = (
-            self._add_text_column("Álbum", "album", width=165)
+            self._add_text_column(_("Album"), "album", width=165)
             if show_album_column
             else None
         )
@@ -173,8 +174,8 @@ class SongsTable(Adw.BreakpointBin):
 
         self._empty_status = Adw.StatusPage(
             icon_name="edit-find-symbolic",
-            title="Nenhuma música encontrada",
-            description="Tente buscar por outro título, artista ou álbum.",
+            title=_("No tracks found"),
+            description=_("Try searching for another title, artist, or album."),
             vexpand=True,
         )
 
@@ -465,7 +466,7 @@ class SongsTable(Adw.BreakpointBin):
         factory.connect("bind", self._bind_title_cell)
         factory.connect("unbind", self._unbind_title_cell)
 
-        col = Gtk.ColumnViewColumn(title="Título", factory=factory)
+        col = Gtk.ColumnViewColumn(title=_("Title"), factory=factory)
         col.set_expand(True)
         col.set_resizable(True)
         col.set_sorter(Gtk.CustomSorter.new(lambda a, b, _: _cmp_str(a.title, b.title), None))
@@ -762,7 +763,7 @@ class SongsTable(Adw.BreakpointBin):
         factory.connect("bind", self._bind_duration_cell)
         factory.connect("unbind", self._unbind_duration_cell)
 
-        col = Gtk.ColumnViewColumn(title="Duração", factory=factory)
+        col = Gtk.ColumnViewColumn(title=_("Duration"), factory=factory)
         col.set_fixed_width(76)
         col.set_resizable(False)
         col.set_sorter(
@@ -863,20 +864,21 @@ class SongsTable(Adw.BreakpointBin):
         visible = self._filter_model.get_n_items()
         if total == 0:
             self._empty_status.set_icon_name("folder-music-symbolic")
-            self._empty_status.set_title("Nenhuma música na biblioteca")
+            self._empty_status.set_title(_("No tracks in library"))
             if not self._library.music_dirs:
-                desc = "Nenhuma pasta de música selecionada. Adicione pastas em Configurações."
+                desc = _("No music folders selected. Add folders in Preferences.")
             else:
-                desc = (
-                    f"Adicione arquivos de áudio em {self._library.music_dir} "
-                    "ou gerencie suas pastas em Configurações."
-                )
+                desc = _(
+                    "Add audio files to {folder} or manage folders in Preferences."
+                ).format(folder=self._library.music_dir)
             self._empty_status.set_description(GLib.markup_escape_text(desc))
             self._stack.set_visible_child_name("empty")
         elif visible == 0:
             self._empty_status.set_icon_name("edit-find-symbolic")
-            self._empty_status.set_title("Nenhuma música encontrada")
-            self._empty_status.set_description("Tente buscar por outro título, artista ou álbum.")
+            self._empty_status.set_title(_("No tracks found"))
+            self._empty_status.set_description(
+                _("Try searching for another title, artist, or album.")
+            )
             self._stack.set_visible_child_name("empty")
         else:
             self._stack.set_visible_child_name("table")
@@ -932,7 +934,7 @@ class SongsView(Gtk.Box):
 
         title_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         title_label = Gtk.Label(
-            label="Músicas",
+            label=_("Songs"),
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             width_chars=1,
@@ -959,7 +961,7 @@ class SongsView(Gtk.Box):
         self._shuffle_btn = Gtk.Button()
         self._shuffle_btn.add_css_class("pill")
         self._shuffle_btn.set_child(
-            Adw.ButtonContent(icon_name="media-playlist-shuffle-symbolic", label="Aleatório")
+            Adw.ButtonContent(icon_name="media-playlist-shuffle-symbolic", label=_("Shuffle"))
         )
         self._shuffle_btn.connect("clicked", self._on_shuffle_all)
         actions_box.append(self._shuffle_btn)
@@ -968,7 +970,7 @@ class SongsView(Gtk.Box):
         self._play_all_btn.add_css_class("pill")
         self._play_all_btn.add_css_class("suggested-action")
         self._play_all_btn.set_child(
-            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label="Reproduzir")
+            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label=_("Play"))
         )
         self._play_all_btn.connect("clicked", self._on_play_all)
         actions_box.append(self._play_all_btn)
@@ -1015,16 +1017,23 @@ class SongsView(Gtk.Box):
         sel_count = self._table.get_selected_count()
         if sel_count > 1:
             self._meta_label.set_label(
-                f"{sel_count} músicas selecionadas • Delete para remover • Esc para limpar"
+                n_(
+                    "{count} track selected • Delete to remove • Esc to clear",
+                    "{count} tracks selected • Delete to remove • Esc to clear",
+                    sel_count,
+                ).format(count=sel_count)
             )
         else:
             total_secs = sum(t.duration for t in tracks)
-            word = "faixa" if count == 1 else "faixas"
-            self._meta_label.set_label(
-                f"{count} {word} • {format_duration(total_secs)} no total"
-                if count > 0
-                else "0 faixas"
-            )
+            if count > 0:
+                trk_txt = n_("{count} track", "{count} tracks", count).format(count=count)
+                self._meta_label.set_label(
+                    _("{tracks} • {duration} total").format(
+                        tracks=trk_txt, duration=format_duration(total_secs)
+                    )
+                )
+            else:
+                self._meta_label.set_label(_("0 tracks"))
         self._play_all_btn.set_sensitive(count > 0)
         self._shuffle_btn.set_sensitive(count > 0)
 

@@ -15,6 +15,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, GLib, Gtk, Pango
 
 from rondino.artwork import load_square_image_texture
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.lrclib import (
     LyricsCandidate,
@@ -54,12 +55,12 @@ class OnlineCandidatePickerDialog(Adw.Dialog):
         on_apply,
     ) -> None:
         titles = {
-            "track": "Buscar Dados da Faixa",
-            "album": "Buscar Dados do Álbum",
-            "artist": "Buscar Foto e Biografia",
+            "track": _("Search Track Metadata"),
+            "album": _("Search Album Metadata"),
+            "artist": _("Search Photo & Biography"),
         }
         super().__init__(
-            title=titles.get(mode, "Buscar Online"),
+            title=titles.get(mode, _("Search Online")),
             content_width=560,
             content_height=620,
         )
@@ -78,13 +79,13 @@ class OnlineCandidatePickerDialog(Adw.Dialog):
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
 
-        cancel_btn = Gtk.Button(label="Cancelar")
+        cancel_btn = Gtk.Button(label=_("Cancel"))
         cancel_btn.connect("clicked", lambda _b: self.close())
         header.pack_start(cancel_btn)
 
-        header.set_title_widget(Adw.WindowTitle(title=titles.get(mode, "Buscar Online")))
+        header.set_title_widget(Adw.WindowTitle(title=titles.get(mode, _("Search Online"))))
 
-        self._apply_btn = Gtk.Button(label="Aplicar", sensitive=False)
+        self._apply_btn = Gtk.Button(label=_("Apply"), sensitive=False)
         self._apply_btn.add_css_class("suggested-action")
         self._apply_btn.connect("clicked", self._on_apply_clicked)
         header.pack_end(self._apply_btn)
@@ -116,13 +117,13 @@ class OnlineCandidatePickerDialog(Adw.Dialog):
         )
         self._query_entry = Gtk.SearchEntry(
             text=default_q,
-            placeholder_text="Pesquisar nome…",
+            placeholder_text=_("Search…"),
             hexpand=True,
         )
         self._query_entry.connect("activate", lambda _e: self._start_search())
         search_row.append(self._query_entry)
 
-        self._search_btn = Gtk.Button(label="Buscar")
+        self._search_btn = Gtk.Button(label=_("Search"))
         self._search_btn.connect("clicked", lambda _b: self._start_search())
         search_row.append(self._search_btn)
         root.append(search_row)
@@ -150,7 +151,7 @@ class OnlineCandidatePickerDialog(Adw.Dialog):
         )
         spinner = Adw.Spinner()
         spinner.set_size_request(32, 32)
-        loading_lbl = Gtk.Label(label="Consultando fontes online…")
+        loading_lbl = Gtk.Label(label=_("Searching online sources…"))
         loading_lbl.add_css_class("dim-label")
         loading_box.append(spinner)
         loading_box.append(loading_lbl)
@@ -158,8 +159,10 @@ class OnlineCandidatePickerDialog(Adw.Dialog):
 
         self._empty_status = Adw.StatusPage(
             icon_name="edit-find-symbolic",
-            title="Nenhum resultado encontrado",
-            description="Tente ajustar o termo de busca ou verifique as fontes ativas em Configurações → Serviços.",
+            title=_("No Results Found"),
+            description=_(
+                "Try refining your search or check enabled sources in Preferences → Services."
+            ),
             vexpand=True,
         )
         self._empty_status.add_css_class("compact")
@@ -185,28 +188,28 @@ class OnlineCandidatePickerDialog(Adw.Dialog):
         # Per-field checkboxes so the user picks exactly what to apply
         self._field_checks: dict[str, Gtk.CheckButton] = {}
         fields_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        flbl = Gtk.Label(label="O que aplicar do resultado selecionado:", xalign=0.0)
+        flbl = Gtk.Label(label=_("Apply from selected result:"), xalign=0.0)
         flbl.add_css_class("caption")
         flbl.add_css_class("dim-label")
         fields_box.append(flbl)
 
         wrap = Adw.WrapBox(child_spacing=12, line_spacing=6)
         if mode == "artist":
-            specs = (("photo", "Foto oficial", True), ("bio", "Biografia em português", True))
+            specs = (("photo", _("Official photo"), True), ("bio", _("Biography"), True))
         elif mode == "album":
             specs = (
-                ("cover", "Capa do álbum", True),
-                ("genre_year", "Gênero e Ano", True),
-                ("names", "Álbum e Artista", False),
-                ("rating", "Classificação (E/C)", True),
+                ("cover", _("Album cover"), True),
+                ("genre_year", _("Genre & Year"), True),
+                ("names", _("Album & Artist"), False),
+                ("rating", _("Content rating (E/C)"), True),
             )
         else:
             specs = (
-                ("cover", "Capa do álbum", True),
-                ("genre_year", "Gênero e Ano", True),
-                ("names", "Título, Artista e Álbum", False),
-                ("track_num", "Nº da Faixa/Disco", True),
-                ("rating", "Classificação (E/C)", True),
+                ("cover", _("Album cover"), True),
+                ("genre_year", _("Genre & Year"), True),
+                ("names", _("Title, Artist & Album"), False),
+                ("track_num", _("Track & Disc #"), True),
+                ("rating", _("Content rating (E/C)"), True),
             )
 
         for key, label, default_on in specs:
@@ -350,10 +353,10 @@ class OnlineCandidatePickerDialog(Adw.Dialog):
                 title_text = cand.name
                 sub_parts: list[str] = []
                 if cand.photo_url:
-                    sub_parts.append("Foto oficial")
+                    sub_parts.append(_("Official photo"))
                 if cand.bio:
-                    sub_parts.append("Biografia em português")
-                sub_text = " • ".join(sub_parts) or "Sem mídia adicional"
+                    sub_parts.append(_("Biography"))
+                sub_text = " • ".join(sub_parts) or _("No extra media")
                 extra_text = cand.bio[:130].strip() + ("…" if len(cand.bio) > 130 else "") if cand.bio else ""
             elif isinstance(cand, TrackMetadataCandidate):
                 title_text = (
@@ -367,11 +370,11 @@ class OnlineCandidatePickerDialog(Adw.Dialog):
                 if cand.genre:
                     det_parts.append(cand.genre)
                 if cand.content_rating == "explicit":
-                    det_parts.append("Explícito (E)")
+                    det_parts.append(_("Explicit (E)"))
                 elif cand.content_rating == "clean":
-                    det_parts.append("Limpo (C)")
+                    det_parts.append(_("Clean (C)"))
                 if cand.cover_url:
-                    det_parts.append("Capa HD")
+                    det_parts.append(_("HD Cover"))
                 extra_text = " • ".join(det_parts)
             else:
                 title_text, sub_text, extra_text = "", "", ""
@@ -495,12 +498,12 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         on_toast=None,
     ) -> None:
         titles = {
-            "artists": "Buscar Fotos e Biografias",
-            "albums": "Buscar Capas e Metadados",
-            "lyrics": "Buscar Letras Faltando",
+            "artists": _("Fetch Artist Photos & Bios"),
+            "albums": _("Fetch Covers & Metadata"),
+            "lyrics": _("Fetch Missing Lyrics"),
         }
         super().__init__(
-            title=titles.get(mode, "Buscar Metadados Online"),
+            title=titles.get(mode, _("Fetch Online Metadata")),
             content_width=620,
             content_height=650,
         )
@@ -522,13 +525,13 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
 
-        close_btn = Gtk.Button(label="Fechar")
+        close_btn = Gtk.Button(label=_("Close"))
         close_btn.connect("clicked", lambda _b: self.close())
         header.pack_start(close_btn)
 
-        header.set_title_widget(Adw.WindowTitle(title=titles.get(mode, "Buscar Online")))
+        header.set_title_widget(Adw.WindowTitle(title=titles.get(mode, _("Search Online"))))
 
-        self._apply_btn = Gtk.Button(label="Aplicar", sensitive=False)
+        self._apply_btn = Gtk.Button(label=_("Apply"), sensitive=False)
         self._apply_btn.add_css_class("suggested-action")
         self._apply_btn.connect("clicked", self._on_apply_selected)
         header.pack_end(self._apply_btn)
@@ -548,7 +551,7 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         self._progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         prog_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._status_lbl = Gtk.Label(
-            label="Preparando busca…",
+            label=_("Preparing search…"),
             xalign=0.0,
             hexpand=True,
             ellipsize=Pango.EllipsizeMode.END,
@@ -557,7 +560,7 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         self._status_lbl.add_css_class("dim-label")
         prog_top.append(self._status_lbl)
 
-        self._stop_btn = Gtk.Button(label="Parar")
+        self._stop_btn = Gtk.Button(label=_("Stop"))
         self._stop_btn.add_css_class("flat")
         self._stop_btn.connect("clicked", self._on_stop_clicked)
         prog_top.append(self._stop_btn)
@@ -571,7 +574,7 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         sel_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, visible=False)
         self._sel_bar = sel_bar
         sel_hint = Gtk.Label(
-            label="Revise a prévia abaixo e marque apenas o que deseja aplicar:",
+            label=_("Review matches below and choose what to apply:"),
             xalign=0.0,
             hexpand=True,
         )
@@ -579,12 +582,12 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         sel_hint.add_css_class("dim-label")
         sel_bar.append(sel_hint)
 
-        all_btn = Gtk.Button(label="Todos")
+        all_btn = Gtk.Button(label=_("All"))
         all_btn.add_css_class("flat")
         all_btn.connect("clicked", lambda _b: self._set_all_checked(True))
         sel_bar.append(all_btn)
 
-        none_btn = Gtk.Button(label="Nenhum")
+        none_btn = Gtk.Button(label=_("None"))
         none_btn.add_css_class("flat")
         none_btn.connect("clicked", lambda _b: self._set_all_checked(False))
         sel_bar.append(none_btn)
@@ -606,8 +609,8 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
 
         self._empty_page = Adw.StatusPage(
             icon_name="emblem-ok-symbolic",
-            title="Tudo já está completo!",
-            description="Nenhum item pendente encontrado para atualizar com as fontes ativas.",
+            title=_("Everything Is Up to Date"),
+            description=_("No missing items found for the enabled sources."),
             vexpand=True,
         )
         self._empty_page.add_css_class("compact")
@@ -623,7 +626,9 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
     def _on_stop_clicked(self, _btn: Gtk.Button) -> None:
         self._cancel_event.set()
         self._stop_btn.set_sensitive(False)
-        self._status_lbl.set_label("Busca interrompida — você pode aplicar os itens encontrados.")
+        self._status_lbl.set_label(
+            _("Search stopped — you can still apply items found so far.")
+        )
 
     def _set_all_checked(self, state: bool) -> None:
         for item in self._items:
@@ -634,7 +639,9 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
     def _sync_apply_btn(self) -> None:
         count = sum(1 for it in self._items if it.check is not None and it.check.get_active())
         self._apply_btn.set_sensitive(count > 0)
-        self._apply_btn.set_label(f"Aplicar ({count})" if count > 0 else "Aplicar")
+        self._apply_btn.set_label(
+            _("Apply ({count})").format(count=count) if count > 0 else _("Apply")
+        )
 
     def _append_preview_item(self, item: _BatchPreviewItem) -> bool:
         if self._closed or (self._cancel_event.is_set() and not self._items):
@@ -722,19 +729,28 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         if found == 0:
             self._progress_box.set_visible(False)
             if total_scanned == 0:
-                self._empty_page.set_title("Tudo já está completo!")
+                self._empty_page.set_title(_("Everything Is Up to Date"))
                 self._empty_page.set_description(
-                    "Nenhum item da sua biblioteca estava sem esses dados."
+                    _("Your library already has all of these details.")
                 )
             else:
-                self._empty_page.set_title("Nenhuma correspondência encontrada")
+                self._empty_page.set_title(_("No Matches Found"))
                 self._empty_page.set_description(
-                    f"{total_scanned} itens verificados com as fontes ativas, sem novas sugestões."
+                    n_(
+                        "{count} item checked, no new suggestions.",
+                        "{count} items checked, no new suggestions.",
+                        total_scanned,
+                    ).format(count=total_scanned)
                 )
             self._stack.set_visible_child_name("empty")
         else:
-            word = "sugestão encontrada" if found == 1 else "sugestões encontradas"
-            self._status_lbl.set_label(f"Concluído — {found} {word}. Revise e clique em Aplicar.")
+            self._status_lbl.set_label(
+                n_(
+                    "Done — {count} match found. Review and click Apply.",
+                    "Done — {count} matches found. Review and click Apply.",
+                    found,
+                ).format(count=found)
+            )
         self._sync_apply_btn()
         return False
 
@@ -758,7 +774,13 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
         track_targets: list[Track] = []
 
         if mode == "artists":
-            placeholder_names = {"vários artistas", "varios artistas", "artista desconhecido", "unknown artist"}
+            placeholder_names = {
+                "various artists",
+                "vários artistas",
+                "varios artistas",
+                "unknown artist",
+                "artista desconhecido",
+            }
             seen: set[str] = set()
             candidate_artists: list[str] = []
             for alb in self._library.albums:
@@ -801,7 +823,9 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                     GLib.idle_add(
                         self._update_progress,
                         (idx - 1) / max(1, total),
-                        f"Buscando artista {idx} de {total}: {art}…",
+                        _("Searching artist {index} of {total}: {name}…").format(
+                            index=idx, total=total, name=art
+                        ),
                     )
                     hits = search_artist_info(
                         art,
@@ -821,9 +845,11 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                         continue
                     parts: list[str] = []
                     if photo_local:
-                        parts.append("Foto oficial HD")
+                        parts.append(_("HD Photo"))
                     if bio_val:
-                        parts.append(f"Biografia: {bio_val[:80].strip()}…")
+                        parts.append(
+                            _("Bio: {snippet}…").format(snippet=bio_val[:80].strip())
+                        )
                     GLib.idle_add(
                         self._append_preview_item,
                         _BatchPreviewItem(
@@ -845,7 +871,9 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                     GLib.idle_add(
                         self._update_progress,
                         (idx - 1) / max(1, total),
-                        f"Buscando álbum {idx} de {total}: {alb.title}…",
+                        _("Searching album {index} of {total}: {title}…").format(
+                            index=idx, total=total, title=alb.title
+                        ),
                     )
                     hits = search_album_metadata(
                         alb.title,
@@ -866,17 +894,19 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                     parts = []
                     if cov_local:
                         changes["cover_path"] = cov_local
-                        parts.append("Capa HD")
+                        parts.append(_("HD Cover"))
                     if need_year and best.year > 0:
                         changes["year"] = best.year
-                        parts.append(f"Ano: {best.year}")
+                        parts.append(_("Year: {year}").format(year=best.year))
                     if need_genre and best.genre:
                         changes["genre"] = best.genre
-                        parts.append(f"Gênero: {best.genre}")
+                        parts.append(_("Genre: {genre}").format(genre=best.genre))
                     if best.content_rating and alb.content_rating is None:
                         changes["content_rating"] = best.content_rating
                         parts.append(
-                            "Explícito (E)" if best.content_rating == "explicit" else "Limpo (C)"
+                            _("Explicit (E)")
+                            if best.content_rating == "explicit"
+                            else _("Clean (C)")
                         )
                     if not changes:
                         continue
@@ -901,7 +931,9 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                     GLib.idle_add(
                         self._update_progress,
                         (idx - 1) / max(1, total),
-                        f"Buscando letra {idx} de {total}: {trk.title}…",
+                        _("Searching lyrics {index} of {total}: {title}…").format(
+                            index=idx, total=total, title=trk.title
+                        ),
                     )
                     had_line_sync = bool(trk.synced_lyrics)
                     synced, plain, source_name, is_word, _status = fetch_lyrics_online_detailed(
@@ -918,11 +950,11 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                     if not raw_text:
                         continue
                     if is_word:
-                        kind_label = "Palavra por palavra"
+                        kind_label = _("Word-synced")
                     elif synced:
-                        kind_label = "Letra sincronizada"
+                        kind_label = _("Synced lyrics")
                     else:
-                        kind_label = "Letra em texto"
+                        kind_label = _("Plain lyrics")
                     parsed_s, _parsed_w, parsed_p = parse_lrc_rich(raw_text)
                     first_line = (
                         parsed_s[0][1]
@@ -935,7 +967,7 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                             key=trk.track_id,
                             title=f"{trk.title} — {trk.artist}",
                             summary=f"{kind_label} • {first_line[:70]}",
-                            source=source_name or "Online",
+                            source=source_name or _("Online"),
                             image_path="",
                             payload=(trk, raw_text),
                         ),
@@ -970,8 +1002,8 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                     description=bio_val or prof["description"],
                 )
                 applied += 1
-            msg = (
-                "1 artista atualizado" if applied == 1 else f"{applied} artistas atualizados"
+            msg = n_("{count} artist updated", "{count} artists updated", applied).format(
+                count=applied
             )
 
         elif self._mode == "albums":
@@ -984,8 +1016,8 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                         **changes,
                     )
                     applied += 1
-            msg = (
-                "1 álbum atualizado" if applied == 1 else f"{applied} álbuns atualizados"
+            msg = n_("{count} album updated", "{count} albums updated", applied).format(
+                count=applied
             )
 
         else:
@@ -1005,9 +1037,11 @@ class BatchOnlineMetadataDialog(Adw.Dialog):
                 lyrics_updates,
                 write_to_file=write_tags,
             )
-            msg = (
-                "1 letra salva" if applied == 1 else f"{applied} letras salvas"
-            )
+            msg = n_(
+                "Lyrics saved for {count} track",
+                "Lyrics saved for {count} tracks",
+                applied,
+            ).format(count=applied)
 
         self.close()
         if self._on_toast is not None and applied > 0:
@@ -1034,7 +1068,7 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
         on_apply,
     ) -> None:
         super().__init__(
-            title="Buscar Letra Online",
+            title=_("Search Lyrics Online"),
             content_width=580,
             content_height=640,
         )
@@ -1053,13 +1087,13 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
 
-        cancel_btn = Gtk.Button(label="Cancelar")
+        cancel_btn = Gtk.Button(label=_("Cancel"))
         cancel_btn.connect("clicked", lambda _b: self.close())
         header.pack_start(cancel_btn)
 
-        header.set_title_widget(Adw.WindowTitle(title="Buscar Letra Online"))
+        header.set_title_widget(Adw.WindowTitle(title=_("Search Lyrics Online")))
 
-        self._apply_btn = Gtk.Button(label="Aplicar", sensitive=False)
+        self._apply_btn = Gtk.Button(label=_("Apply"), sensitive=False)
         self._apply_btn.add_css_class("suggested-action")
         self._apply_btn.connect("clicked", self._on_apply_clicked)
         header.pack_end(self._apply_btn)
@@ -1079,17 +1113,17 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
         query_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._title_entry = Gtk.Entry(
             text=initial_title.strip(),
-            placeholder_text="Título da música",
+            placeholder_text=_("Track title"),
             hexpand=True,
         )
         self._title_entry.connect("activate", lambda _e: self._start_search())
         self._artist_entry = Gtk.Entry(
             text=initial_artist.strip(),
-            placeholder_text="Artista",
+            placeholder_text=_("Artist"),
             hexpand=True,
         )
         self._artist_entry.connect("activate", lambda _e: self._start_search())
-        self._search_btn = Gtk.Button(label="Buscar")
+        self._search_btn = Gtk.Button(label=_("Search"))
         self._search_btn.connect("clicked", lambda _b: self._start_search())
 
         query_row.append(self._title_entry)
@@ -1115,7 +1149,7 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
         )
         spinner = Adw.Spinner()
         spinner.set_size_request(32, 32)
-        loading_lbl = Gtk.Label(label="Consultando fontes de letras ativas…")
+        loading_lbl = Gtk.Label(label=_("Searching enabled lyrics sources…"))
         loading_lbl.add_css_class("dim-label")
         loading_box.append(spinner)
         loading_box.append(loading_lbl)
@@ -1123,8 +1157,10 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
 
         self._empty_status = Adw.StatusPage(
             icon_name="rondino-lyrics-symbolic",
-            title="Nenhuma letra encontrada",
-            description="Tente ajustar o título ou artista acima, ou verifique as fontes ativas em Configurações → Serviços.",
+            title=_("No Lyrics Found"),
+            description=_(
+                "Adjust the title or artist above, or check enabled sources in Preferences → Services."
+            ),
             vexpand=True,
         )
         self._stack.add_named(self._empty_status, "empty")
@@ -1157,7 +1193,7 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
         results_pane.append(list_scroll)
 
         # Live multi-line lyrics preview card
-        preview_hdr = Gtk.Label(label="Prévia da letra selecionada", xalign=0.0)
+        preview_hdr = Gtk.Label(label=_("Lyrics Preview"), xalign=0.0)
         preview_hdr.add_css_class("caption")
         preview_hdr.add_css_class("dim-label")
         results_pane.append(preview_hdr)
@@ -1199,9 +1235,9 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
             return
 
         if not self._prefs.has_any_lyrics_service:
-            self._empty_status.set_title("Nenhuma fonte de letras ativa")
+            self._empty_status.set_title(_("No Lyrics Sources Enabled"))
             self._empty_status.set_description(
-                "Ative BetterLyrics, Unison, LRCMUX ou LRCLIB em Configurações → Serviços."
+                _("Enable BetterLyrics, Unison, LRCMUX, or LRCLIB in Preferences → Services.")
             )
             self._stack.set_visible_child_name("empty")
             self._apply_btn.set_sensitive(False)
@@ -1257,18 +1293,20 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
             child = nxt
 
         if not results:
-            self._empty_status.set_title("Nenhuma letra encontrada")
+            self._empty_status.set_title(_("No Lyrics Found"))
             self._empty_status.set_description(
-                "Tente remover extras como “(Remastered)” ou “(feat. …)” e buscar novamente."
+                _("Try removing tags like “(Remastered)” or “(feat. …)” and search again.")
             )
             self._stack.set_visible_child_name("empty")
             return False
 
         n = len(results)
         self._summary_lbl.set_label(
-            "1 opção encontrada — escolha a fonte desejada abaixo:"
-            if n == 1
-            else f"{n} opções encontradas — escolha a fonte desejada abaixo:"
+            n_(
+                "{count} option found — select a source below:",
+                "{count} options found — select a source below:",
+                n,
+            ).format(count=n)
         )
 
         for idx, cand in enumerate(results):
@@ -1299,7 +1337,11 @@ class OnlineLyricsPickerDialog(Adw.Dialog):
             )
             title_lbl.add_css_class("heading")
             sub_parts = [p for p in (cand.artist, cand.album) if p]
-            sub_parts.append(f"{cand.line_count} linhas")
+            sub_parts.append(
+                n_("{count} line", "{count} lines", cand.line_count).format(
+                    count=cand.line_count
+                )
+            )
             sub_lbl = Gtk.Label(
                 label=" • ".join(sub_parts),
                 xalign=0.0,

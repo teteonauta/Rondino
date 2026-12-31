@@ -18,6 +18,7 @@ from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
 from rondino.cover_generator import RGB, normalize_surface_palette, tune_surface_color
+from rondino.i18n import _
 from rondino.library import LibraryManager
 from rondino.models import Track, format_duration, format_remaining
 from rondino.player import PlayerController
@@ -462,7 +463,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         )
 
         self._cover_btn = Gtk.Button(
-            tooltip_text="Abrir Tocando Agora",
+            tooltip_text=_("Open Now Playing"),
             sensitive=False,
             valign=Gtk.Align.CENTER,
         )
@@ -527,7 +528,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             hexpand=True,
         )
         self._subtitle_lbl = Gtk.Label(
-            label="Nenhuma música tocando",
+            label=_("Not playing"),
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             lines=1,
@@ -548,7 +549,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
         self._fav_btn = Gtk.Button(
             icon_name="non-starred-symbolic",
-            tooltip_text="Adicionar aos Favoritos",
+            tooltip_text=_("Add to Favorites"),
             sensitive=False,
             valign=Gtk.Align.CENTER,
         )
@@ -578,7 +579,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
         self._shuffle_btn = Gtk.ToggleButton(
             icon_name="media-playlist-shuffle-symbolic",
-            tooltip_text="Ordem Aleatória",
+            tooltip_text=_("Shuffle"),
             valign=Gtk.Align.CENTER,
         )
         self._shuffle_btn.add_css_class("flat")
@@ -587,7 +588,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
         self._prev_btn = Gtk.Button(
             icon_name="media-skip-backward-symbolic",
-            tooltip_text="Anterior (Ctrl+←)",
+            tooltip_text=_("Previous (Ctrl+←)"),
             valign=Gtk.Align.CENTER,
         )
         self._prev_btn.add_css_class("flat")
@@ -596,7 +597,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
         self._play_btn = Gtk.Button(
             icon_name="media-playback-start-symbolic",
-            tooltip_text="Reproduzir / Pausar (Espaço)",
+            tooltip_text=_("Play / Pause (Space)"),
             valign=Gtk.Align.CENTER,
         )
         self._play_btn.add_css_class("floating-play-btn")
@@ -604,7 +605,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
         self._next_btn = Gtk.Button(
             icon_name="media-skip-forward-symbolic",
-            tooltip_text="Próxima (Ctrl+→)",
+            tooltip_text=_("Next (Ctrl+→)"),
             valign=Gtk.Align.CENTER,
         )
         self._next_btn.add_css_class("flat")
@@ -613,7 +614,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
         self._repeat_btn = Gtk.Button(
             icon_name="media-playlist-repeat-symbolic",
-            tooltip_text="Repetir: Desligado",
+            tooltip_text=_("Repeat: Off"),
             valign=Gtk.Align.CENTER,
         )
         self._repeat_btn.add_css_class("flat")
@@ -711,7 +712,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._volume_popover = self._build_compact_volume_popover()
         self._volume_btn = Gtk.MenuButton(
             icon_name=_volume_icon_name(self._player.volume),
-            tooltip_text="Volume",
+            tooltip_text=_("Volume"),
             popover=self._volume_popover,
             valign=Gtk.Align.CENTER,
         )
@@ -721,7 +722,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         # Lyrics toggle starts disabled until a track WITH lyrics is playing
         self._lyrics_toggle = Gtk.ToggleButton(
             icon_name="rondino-lyrics-symbolic",
-            tooltip_text="Nenhuma música tocando",
+            tooltip_text=_("Not playing"),
             sensitive=False,
             valign=Gtk.Align.CENTER,
         )
@@ -730,7 +731,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
         self._queue_toggle = Gtk.ToggleButton(
             icon_name="view-list-symbolic",
-            tooltip_text="A Seguir (Ctrl+U)",
+            tooltip_text=_("Up Next (Ctrl+U)"),
             valign=Gtk.Align.CENTER,
         )
         self._queue_toggle.add_css_class("flat")
@@ -757,7 +758,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
 
         self._mute_btn = Gtk.Button(
             icon_name=_volume_icon_name(self._player.volume),
-            tooltip_text="Silenciar / Ativar som",
+            tooltip_text=_("Mute / Unmute"),
             valign=Gtk.Align.CENTER,
         )
         self._mute_btn.add_css_class("flat")
@@ -831,15 +832,15 @@ class FloatingPlayerBar(Adw.BreakpointBin):
     def _on_repeat_changed(self, _player: PlayerController, mode: str) -> None:
         if mode == "one":
             self._repeat_btn.set_icon_name("media-playlist-repeat-song-symbolic")
-            self._repeat_btn.set_tooltip_text("Repetir: Faixa Atual")
+            self._repeat_btn.set_tooltip_text(_("Repeat: One"))
             self._repeat_btn.add_css_class("accent-active")
         elif mode == "all":
             self._repeat_btn.set_icon_name("media-playlist-repeat-symbolic")
-            self._repeat_btn.set_tooltip_text("Repetir: Tudo")
+            self._repeat_btn.set_tooltip_text(_("Repeat: All"))
             self._repeat_btn.add_css_class("accent-active")
         else:
             self._repeat_btn.set_icon_name("media-playlist-repeat-symbolic")
-            self._repeat_btn.set_tooltip_text("Repetir: Desligado")
+            self._repeat_btn.set_tooltip_text(_("Repeat: Off"))
             self._repeat_btn.remove_css_class("accent-active")
 
     def _on_state_changed(self, _player: PlayerController, is_playing: bool) -> None:
@@ -871,7 +872,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._title_lbl.set_label("Rondino")
             self._rating_badge.set_rating(None)
             self._quality_badge.set_item(None)
-            self._subtitle_lbl.set_label("Nenhuma música tocando")
+            self._subtitle_lbl.set_label(_("Not playing"))
             self._scale.set_sensitive(False)
             self._last_elapsed_text = "0:00"
             self._last_remaining_text = "-0:00"
@@ -879,7 +880,7 @@ class FloatingPlayerBar(Adw.BreakpointBin):
             self._remaining_lbl.set_label("-0:00")
             self._lyrics_toggle.set_active(False)
             self._lyrics_toggle.set_sensitive(False)
-            self._lyrics_toggle.set_tooltip_text("Nenhuma música tocando")
+            self._lyrics_toggle.set_tooltip_text(_("Not playing"))
             self._sync_fav(None)
             self._anchor_pos = 0.0
             self._anchor_duration = 0.0
@@ -908,12 +909,12 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         # Enable lyrics button ONLY if the track has synced or plain lyrics
         if track.has_lyrics:
             self._lyrics_toggle.set_sensitive(True)
-            self._lyrics_toggle.set_tooltip_text("Letras (Ctrl+L)")
+            self._lyrics_toggle.set_tooltip_text(_("Lyrics (Ctrl+L)"))
         else:
             if self._lyrics_toggle.get_active():
                 self._lyrics_toggle.set_active(False)
             self._lyrics_toggle.set_sensitive(False)
-            self._lyrics_toggle.set_tooltip_text("Letra indisponível para esta faixa")
+            self._lyrics_toggle.set_tooltip_text(_("No lyrics for this track"))
 
         self._updating_scale = True
         self._adjustment.set_upper(float(max(1, track.duration)))
@@ -955,12 +956,12 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._subtitle_lbl.set_label(updated.subtitle)
         if updated.has_lyrics:
             self._lyrics_toggle.set_sensitive(True)
-            self._lyrics_toggle.set_tooltip_text("Letras (Ctrl+L)")
+            self._lyrics_toggle.set_tooltip_text(_("Lyrics (Ctrl+L)"))
         else:
             if self._lyrics_toggle.get_active():
                 self._lyrics_toggle.set_active(False)
             self._lyrics_toggle.set_sensitive(False)
-            self._lyrics_toggle.set_tooltip_text("Letra indisponível para esta faixa")
+            self._lyrics_toggle.set_tooltip_text(_("No lyrics for this track"))
 
     def _sync_fav(self, track: Track | None) -> None:
         if track is None:
@@ -971,11 +972,11 @@ class FloatingPlayerBar(Adw.BreakpointBin):
         self._fav_btn.set_sensitive(True)
         if track.is_favorite:
             self._fav_btn.set_icon_name("starred-symbolic")
-            self._fav_btn.set_tooltip_text("Remover dos Favoritos")
+            self._fav_btn.set_tooltip_text(_("Remove from Favorites"))
             self._fav_btn.add_css_class("is-favorite")
         else:
             self._fav_btn.set_icon_name("non-starred-symbolic")
-            self._fav_btn.set_tooltip_text("Adicionar aos Favoritos")
+            self._fav_btn.set_tooltip_text(_("Add to Favorites"))
             self._fav_btn.remove_css_class("is-favorite")
 
     def _apply_progress_ui(self, position: float, duration: float) -> None:

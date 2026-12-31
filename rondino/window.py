@@ -26,6 +26,7 @@ from rondino.cover_generator import (
     rgb_to_u8,
     tune_surface_color,
 )
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Playlist
 from rondino.mpris import MprisService
@@ -52,14 +53,14 @@ from rondino.widgets.smart_playlist_dialog import SmartPlaylistDialog
 from rondino.widgets.songs_view import SongsTable, SongsView
 
 VIEW_TITLES: dict[str, str] = {
-    "home": "Início",
-    "recent": "Adicionadas Recentemente",
-    "artists": "Artistas",
-    "albums": "Álbuns",
-    "songs": "Músicas",
-    "genres": "Gêneros",
-    "composers": "Compositores",
-    "all-playlists": "Todas as Playlists",
+    "home": _("Home"),
+    "recent": _("Recently Added"),
+    "artists": _("Artists"),
+    "albums": _("Albums"),
+    "songs": _("Songs"),
+    "genres": _("Genres"),
+    "composers": _("Composers"),
+    "all-playlists": _("All Playlists"),
 }
 
 _SURFACE_TINT_TRANSITION_SECONDS = 0.44
@@ -310,7 +311,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._player.connect("state-changed", self._on_player_state_changed)
         self._player.connect(
             "sleep-timer-triggered",
-            lambda _p: self.show_toast("Reprodução pausada pelo temporizador"),
+            lambda _p: self.show_toast(_("Playback paused by sleep timer")),
         )
         self._library.connect("track-updated", self._on_library_track_updated_for_tint)
         self._mpris = MprisService(window=self, player=self._player, library=self._library)
@@ -491,7 +492,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         # Top-left: Search toggle button
         self._search_toggle = Gtk.ToggleButton(
             icon_name="edit-find-symbolic",
-            tooltip_text="Buscar na biblioteca (Ctrl+F)",
+            tooltip_text=_("Search library (Ctrl+F)"),
         )
         sidebar_header.pack_start(self._search_toggle)
 
@@ -501,7 +502,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         # Top-right: Hamburger menu button containing Nautilus-style zoom stepper
         self._menu_btn = Gtk.MenuButton(
             icon_name="open-menu-symbolic",
-            tooltip_text="Menu Principal",
+            tooltip_text=_("Main Menu"),
             popover=self._build_primary_menu_popover(),
         )
         sidebar_header.pack_end(self._menu_btn)
@@ -511,7 +512,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         # Place Gtk.SearchBar in the sidebar content container (NOT a second top_bar)
         # so sidebar_header stays pixel-aligned at y=0 with the content HeaderBar!
         self._search_entry = Gtk.SearchEntry(
-            placeholder_text="Buscar músicas, álbuns...",
+            placeholder_text=_("Search songs, albums…"),
             hexpand=True,
         )
         self._search_entry.connect("search-changed", self._on_search_changed)
@@ -568,19 +569,19 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._primary_menu.append_section(None, zoom_section)
 
         # Dynamic section populated based on active view (Albums / Artists)
-        self._primary_menu.append_section("Ordenar por", self._sort_menu_section)
+        self._primary_menu.append_section(_("Sort by"), self._sort_menu_section)
 
         actions_section = Gio.Menu()
-        actions_section.append("Nova Playlist", "win.new-playlist")
-        actions_section.append("Nova Playlist Inteligente", "win.new-smart-playlist")
-        actions_section.append("Nova Pasta de Playlists…", "win.new-folder")
+        actions_section.append(_("New Playlist"), "win.new-playlist")
+        actions_section.append(_("New Smart Playlist"), "win.new-smart-playlist")
+        actions_section.append(_("New Playlist Folder…"), "win.new-folder")
         self._primary_menu.append_section(None, actions_section)
 
         app_section = Gio.Menu()
-        app_section.append("Configurações", "win.preferences")
-        app_section.append("Atalhos de Teclado", "app.shortcuts")
-        app_section.append("Sobre o Rondino", "app.about")
-        app_section.append("Sair", "app.quit")
+        app_section.append(_("Preferences"), "win.preferences")
+        app_section.append(_("Keyboard Shortcuts"), "app.shortcuts")
+        app_section.append(_("About Rondino"), "app.about")
+        app_section.append(_("Quit"), "app.quit")
         self._primary_menu.append_section(None, app_section)
 
         np_action = Gio.SimpleAction.new("now-playing", None)
@@ -629,7 +630,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         )
 
         zoom_title = Gtk.Label(
-            label="Tamanho do ícone",
+            label=_("Icon Size"),
             xalign=0.0,
             hexpand=True,
             valign=Gtk.Align.CENTER,
@@ -645,7 +646,7 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         self._zoom_out_btn = Gtk.Button(
             icon_name="zoom-out-symbolic",
-            tooltip_text="Diminuir ícones (Ctrl+-)",
+            tooltip_text=_("Zoom out (Ctrl+-)"),
         )
         self._zoom_out_btn.add_css_class("circular")
         self._zoom_out_btn.add_css_class("flat")
@@ -653,7 +654,7 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         self._zoom_in_btn = Gtk.Button(
             icon_name="zoom-in-symbolic",
-            tooltip_text="Aumentar ícones (Ctrl++)",
+            tooltip_text=_("Zoom in (Ctrl++)"),
         )
         self._zoom_in_btn.add_css_class("circular")
         self._zoom_in_btn.add_css_class("flat")
@@ -680,14 +681,14 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         self._sidebar_toggle_btn = Gtk.ToggleButton(
             icon_name="sidebar-show-symbolic",
-            tooltip_text="Mostrar / Ocultar Barra Lateral",
+            tooltip_text=_("Toggle Sidebar"),
             visible=False,
         )
         content_header.pack_start(self._sidebar_toggle_btn)
 
         self._back_btn = Gtk.Button(
             icon_name="go-previous-symbolic",
-            tooltip_text="Voltar",
+            tooltip_text=_("Back"),
             visible=False,
         )
         self._back_btn.connect("clicked", self._on_header_back_clicked)
@@ -695,17 +696,17 @@ class RondinoWindow(Adw.ApplicationWindow):
 
         self._now_playing_btn = Gtk.Button(
             icon_name="audio-headphones-symbolic",
-            tooltip_text="Abrir Tocando Agora",
+            tooltip_text=_("Open Now Playing"),
         )
         self._now_playing_btn.connect("clicked", lambda _b: self.open_now_playing(fullscreen=False))
         content_header.pack_start(self._now_playing_btn)
 
-        self._content_title = Adw.WindowTitle(title="Álbuns")
+        self._content_title = Adw.WindowTitle(title=_("Albums"))
         content_header.set_title_widget(self._content_title)
 
         self._rescan_btn = Gtk.Button(
             icon_name="view-refresh-symbolic",
-            tooltip_text="Atualizar Biblioteca (F5)",
+            tooltip_text=_("Refresh Library (F5)"),
         )
         self._rescan_btn.connect("clicked", lambda _b: self._on_rescan_library())
         content_header.pack_end(self._rescan_btn)
@@ -725,7 +726,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._floating_player.connect(
             "favorite-toggled",
             lambda _b, fav: self.show_toast(
-                "Adicionada aos Favoritos" if fav else "Removida dos Favoritos"
+                _("Added to Favorites") if fav else _("Removed from Favorites")
             ),
         )
 
@@ -766,21 +767,21 @@ class RondinoWindow(Adw.ApplicationWindow):
         )
 
         self._drawer_clear_btn = Gtk.Button(
-            label="Limpar",
+            label=_("Clear"),
             visible=False,
             sensitive=False,
-            tooltip_text="Limpar próximas faixas da fila",
+            tooltip_text=_("Clear upcoming tracks"),
         )
         self._drawer_clear_btn.add_css_class("flat")
         self._drawer_clear_btn.connect("clicked", lambda _b: self._player.clear_upcoming())
         drawer_header.pack_start(self._drawer_clear_btn)
 
-        self._drawer_title = Adw.WindowTitle(title="Letras")
+        self._drawer_title = Adw.WindowTitle(title=_("Lyrics"))
         drawer_header.set_title_widget(self._drawer_title)
 
         close_btn = Gtk.Button(
             icon_name="window-close-symbolic",
-            tooltip_text="Fechar painel (Esc)",
+            tooltip_text=_("Close panel (Esc)"),
         )
         close_btn.add_css_class("flat")
         close_btn.connect("clicked", lambda _b: self._right_drawer.set_show_sidebar(False))
@@ -835,8 +836,8 @@ class RondinoWindow(Adw.ApplicationWindow):
             albums=recent_albums,
             library=self._library,
             player=self._player,
-            title="Adicionadas Recentemente",
-            subtitle="Últimos álbuns adicionados à sua biblioteca",
+            title=_("Recently Added"),
+            subtitle=_("Latest albums added to your library"),
             zoom_level=self._view_zooms["recent"],
             detail_zoom_level=self._view_zooms["album-detail"],
             show_track_covers=self._prefs.show_track_covers,
@@ -852,7 +853,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             albums=sorted(self._library.albums, key=lambda a: a.title.casefold()),
             library=self._library,
             player=self._player,
-            title="Álbuns",
+            title=_("Albums"),
             zoom_level=self._view_zooms["albums"],
             detail_zoom_level=self._view_zooms["album-detail"],
             show_track_covers=self._prefs.show_track_covers,
@@ -1052,8 +1053,10 @@ class RondinoWindow(Adw.ApplicationWindow):
         def _done(count: int) -> None:
             if hasattr(self, "_rescan_btn"):
                 self._rescan_btn.set_sensitive(True)
-            word = "faixa" if count == 1 else "faixas"
-            self.show_toast(f"Biblioteca atualizada — {count} {word}")
+            word = n_("track", "tracks", count)
+            self.show_toast(
+                _("Library refreshed — {count} {word}").format(count=count, word=word)
+            )
 
         self._library.rescan_async(on_done=_done)
 
@@ -1095,7 +1098,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         if btn.get_active():
             self._floating_player.queue_toggle.set_active(False)
             self._drawer_stack.set_visible_child_name("lyrics")
-            self._drawer_title.set_title("Letras")
+            self._drawer_title.set_title(_("Lyrics"))
             self._drawer_clear_btn.set_visible(False)
             self._sync_drawer_tint_class()
             self._right_drawer.set_show_sidebar(True)
@@ -1110,7 +1113,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         if btn.get_active():
             self._floating_player.lyrics_toggle.set_active(False)
             self._drawer_stack.set_visible_child_name("queue")
-            self._drawer_title.set_title("A Seguir")
+            self._drawer_title.set_title(_("Up Next"))
             self._drawer_clear_btn.set_visible(True)
             self._sync_drawer_clear_btn()
             self._sync_drawer_tint_class()
@@ -1333,43 +1336,43 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._zoom_in_btn.set_sensitive(idx < len(ZOOM_LEVELS) - 1)
 
     def _update_contextual_sort_menu(self, view_id: str) -> None:
-        """Populate the hamburger menu's 'Ordenar por' section according to the active view."""
+        """Populate the hamburger menu's 'Sort by' section according to the active view."""
         self._sort_menu_section.remove_all()
         if view_id == "albums":
-            self._sort_menu_section.append("Nome do Álbum", "win.albums-sort::title")
-            self._sort_menu_section.append("Nome do Artista", "win.albums-sort::artist")
-            self._sort_menu_section.append("Gênero", "win.albums-sort::genre")
-            self._sort_menu_section.append("Ano", "win.albums-sort::year")
+            self._sort_menu_section.append(_("Album Title"), "win.albums-sort::title")
+            self._sort_menu_section.append(_("Artist Name"), "win.albums-sort::artist")
+            self._sort_menu_section.append(_("Genre"), "win.albums-sort::genre")
+            self._sort_menu_section.append(_("Year"), "win.albums-sort::year")
         elif view_id == "artists":
-            self._sort_menu_section.append("Nome (A–Z)", "win.artists-sort::name-asc")
-            self._sort_menu_section.append("Nome (Z–A)", "win.artists-sort::name-desc")
-            self._sort_menu_section.append("Mais Álbuns", "win.artists-sort::albums-desc")
-            self._sort_menu_section.append("Mais Faixas", "win.artists-sort::tracks-desc")
+            self._sort_menu_section.append(_("Name (A–Z)"), "win.artists-sort::name-asc")
+            self._sort_menu_section.append(_("Name (Z–A)"), "win.artists-sort::name-desc")
+            self._sort_menu_section.append(_("Most Albums"), "win.artists-sort::albums-desc")
+            self._sort_menu_section.append(_("Most Tracks"), "win.artists-sort::tracks-desc")
         elif view_id == "songs":
-            self._sort_menu_section.append("Título (A–Z)", "win.songs-sort::title-asc")
-            self._sort_menu_section.append("Título (Z–A)", "win.songs-sort::title-desc")
-            self._sort_menu_section.append("Artista", "win.songs-sort::artist")
-            self._sort_menu_section.append("Álbum", "win.songs-sort::album")
-            self._sort_menu_section.append("Duração", "win.songs-sort::duration")
-            self._sort_menu_section.append("Adicionadas Recentemente", "win.songs-sort::recent")
+            self._sort_menu_section.append(_("Title (A–Z)"), "win.songs-sort::title-asc")
+            self._sort_menu_section.append(_("Title (Z–A)"), "win.songs-sort::title-desc")
+            self._sort_menu_section.append(_("Artist"), "win.songs-sort::artist")
+            self._sort_menu_section.append(_("Album"), "win.songs-sort::album")
+            self._sort_menu_section.append(_("Duration"), "win.songs-sort::duration")
+            self._sort_menu_section.append(_("Recently Added"), "win.songs-sort::recent")
         elif view_id == "playlist":
-            self._sort_menu_section.append("Ordem da Playlist", "win.playlist-sort::playlist-order")
-            self._sort_menu_section.append("Título (A–Z)", "win.playlist-sort::title-asc")
-            self._sort_menu_section.append("Título (Z–A)", "win.playlist-sort::title-desc")
-            self._sort_menu_section.append("Artista", "win.playlist-sort::artist")
-            self._sort_menu_section.append("Álbum", "win.playlist-sort::album")
-            self._sort_menu_section.append("Duração", "win.playlist-sort::duration")
-            self._sort_menu_section.append("Adicionadas Recentemente", "win.playlist-sort::recent")
+            self._sort_menu_section.append(_("Playlist Order"), "win.playlist-sort::playlist-order")
+            self._sort_menu_section.append(_("Title (A–Z)"), "win.playlist-sort::title-asc")
+            self._sort_menu_section.append(_("Title (Z–A)"), "win.playlist-sort::title-desc")
+            self._sort_menu_section.append(_("Artist"), "win.playlist-sort::artist")
+            self._sort_menu_section.append(_("Album"), "win.playlist-sort::album")
+            self._sort_menu_section.append(_("Duration"), "win.playlist-sort::duration")
+            self._sort_menu_section.append(_("Recently Added"), "win.playlist-sort::recent")
         elif view_id == "genres":
-            self._sort_menu_section.append("Nome (A–Z)", "win.genres-sort::name-asc")
-            self._sort_menu_section.append("Nome (Z–A)", "win.genres-sort::name-desc")
-            self._sort_menu_section.append("Mais Álbuns", "win.genres-sort::albums-desc")
-            self._sort_menu_section.append("Mais Faixas", "win.genres-sort::tracks-desc")
+            self._sort_menu_section.append(_("Name (A–Z)"), "win.genres-sort::name-asc")
+            self._sort_menu_section.append(_("Name (Z–A)"), "win.genres-sort::name-desc")
+            self._sort_menu_section.append(_("Most Albums"), "win.genres-sort::albums-desc")
+            self._sort_menu_section.append(_("Most Tracks"), "win.genres-sort::tracks-desc")
         elif view_id == "composers":
-            self._sort_menu_section.append("Nome (A–Z)", "win.composers-sort::name-asc")
-            self._sort_menu_section.append("Nome (Z–A)", "win.composers-sort::name-desc")
-            self._sort_menu_section.append("Mais Álbuns", "win.composers-sort::albums-desc")
-            self._sort_menu_section.append("Mais Faixas", "win.composers-sort::tracks-desc")
+            self._sort_menu_section.append(_("Name (A–Z)"), "win.composers-sort::name-asc")
+            self._sort_menu_section.append(_("Name (Z–A)"), "win.composers-sort::name-desc")
+            self._sort_menu_section.append(_("Most Albums"), "win.composers-sort::albums-desc")
+            self._sort_menu_section.append(_("Most Tracks"), "win.composers-sort::tracks-desc")
 
     def _on_albums_sort_activated(
         self, action: Gio.SimpleAction, parameter: GLib.Variant
@@ -1482,7 +1485,7 @@ class RondinoWindow(Adw.ApplicationWindow):
     ) -> None:
         if (self._content_stack.get_visible_child_name() or "") != "home":
             return
-        self._content_title.set_title(mix_title if (in_detail and mix_title) else "Início")
+        self._content_title.set_title(mix_title if (in_detail and mix_title) else _("Home"))
         self._sync_back_button()
         self._sync_zoom_controls()
 
@@ -1497,12 +1500,12 @@ class RondinoWindow(Adw.ApplicationWindow):
             prev_view, prev_payload, _prev_alb = self._back_stack[-1]
             if prev_view == "playlist":
                 pl = self._library.get_playlist(prev_payload)
-                dest_label = pl.name if pl is not None else "Playlist"
+                dest_label = pl.name if pl is not None else _("Playlist")
             else:
-                dest_label = VIEW_TITLES.get(prev_view, "Voltar")
-            self._back_btn.set_tooltip_text(f"Voltar para {dest_label}")
+                dest_label = VIEW_TITLES.get(prev_view, _("Back"))
+            self._back_btn.set_tooltip_text(_("Back to {dest}").format(dest=dest_label))
         else:
-            self._back_btn.set_tooltip_text("Voltar")
+            self._back_btn.set_tooltip_text(_("Back"))
 
     def _capture_current_route(self) -> tuple[str, str, str]:
         view_id = self._content_stack.get_visible_child_name() or "albums"
@@ -1682,14 +1685,20 @@ class RondinoWindow(Adw.ApplicationWindow):
                 self._library.add_tracks_to_playlist(tracks_to_add, created)
                 if len(tracks_to_add) == 1:
                     self.show_toast(
-                        f'"{tracks_to_add[0].title}" adicionada à nova playlist "{created.name}"'
+                        _('Added "{track}" to "{playlist}"').format(
+                            track=tracks_to_add[0].title,
+                            playlist=created.name,
+                        )
                     )
                 else:
                     self.show_toast(
-                        f'{len(tracks_to_add)} faixas adicionadas à nova playlist "{created.name}"'
+                        _('Added {count} tracks to "{playlist}"').format(
+                            count=len(tracks_to_add),
+                            playlist=created.name,
+                        )
                     )
             else:
-                self.show_toast(f'Playlist "{created.name}" criada')
+                self.show_toast(_('Playlist "{name}" created').format(name=created.name))
 
         dialog = PlaylistEditorDialog(
             parent=self,
@@ -1709,8 +1718,12 @@ class RondinoWindow(Adw.ApplicationWindow):
                 cover_path=cover_path,
             )
             count = len(created.tracks)
-            word = "faixa" if count == 1 else "faixas"
-            self.show_toast(f'Playlist inteligente "{created.name}" criada ({count} {word})')
+            word = n_("track", "tracks", count)
+            self.show_toast(
+                _('Smart playlist "{name}" created ({count} {word})').format(
+                    name=created.name, count=count, word=word
+                )
+            )
 
         dialog = SmartPlaylistDialog(
             parent=self,
@@ -1735,7 +1748,7 @@ class RondinoWindow(Adw.ApplicationWindow):
                 )
                 if self._content_stack.get_visible_child_name() == "playlist":
                     self._content_title.set_title(playlist.name)
-                self.show_toast(f'Playlist inteligente "{playlist.name}" atualizada')
+                self.show_toast(_('Smart playlist "{name}" updated').format(name=playlist.name))
 
             dialog = SmartPlaylistDialog(
                 parent=self,
@@ -1757,7 +1770,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             )
             if self._content_stack.get_visible_child_name() == "playlist":
                 self._content_title.set_title(playlist.name)
-            self.show_toast(f'Playlist "{playlist.name}" atualizada')
+            self.show_toast(_('Playlist "{name}" updated').format(name=playlist.name))
 
         dialog = PlaylistEditorDialog(
             parent=self,
@@ -1771,11 +1784,11 @@ class RondinoWindow(Adw.ApplicationWindow):
         if playlist.is_favorites:
             return
         alert = Adw.AlertDialog(
-            heading=f'Excluir "{playlist.name}"?',
-            body="A playlist será removida, mas suas músicas continuarão na biblioteca.",
+            heading=_('Delete "{name}"?').format(name=playlist.name),
+            body=_("The playlist will be removed, but its songs stay in your library."),
         )
-        alert.add_response("cancel", "Cancelar")
-        alert.add_response("delete", "Excluir")
+        alert.add_response("cancel", _("Cancel"))
+        alert.add_response("delete", _("Delete"))
         alert.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
         alert.set_default_response("cancel")
         alert.set_close_response("cancel")
@@ -1784,7 +1797,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             if response == "delete":
                 name = playlist.name
                 if self._library.delete_playlist(playlist):
-                    self.show_toast(f'Playlist "{name}" excluída')
+                    self.show_toast(_('Playlist "{name}" deleted').format(name=name))
 
         alert.connect("response", on_response)
         alert.present(self)
@@ -1813,14 +1826,14 @@ class RondinoWindow(Adw.ApplicationWindow):
 
     def _open_create_folder_dialog(self, initial_playlist_id: str = "") -> None:
         alert = Adw.AlertDialog(
-            heading="Nova Pasta de Playlists",
-            body="Agrupe suas playlists por tema na barra lateral.",
+            heading=_("New Playlist Folder"),
+            body=_("Group related playlists together in the sidebar."),
         )
-        entry = Gtk.Entry(placeholder_text="Ex.: Treino, Trabalho, Relaxar…")
+        entry = Gtk.Entry(placeholder_text=_("e.g. Workout, Focus, Chill…"))
         entry.set_activates_default(True)
         alert.set_extra_child(entry)
-        alert.add_response("cancel", "Cancelar")
-        alert.add_response("create", "Criar")
+        alert.add_response("cancel", _("Cancel"))
+        alert.add_response("create", _("Create"))
         alert.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
         alert.set_default_response("create")
         alert.set_close_response("cancel")
@@ -1834,7 +1847,7 @@ class RondinoWindow(Adw.ApplicationWindow):
                         pl = self._library.get_playlist(initial_playlist_id)
                         if pl is not None:
                             self._library.move_playlist_to_folder(pl, folder.folder_id)
-                    self.show_toast(f'Pasta "{folder.name}" criada')
+                    self.show_toast(_('Folder "{name}" created').format(name=folder.name))
 
         alert.connect("response", _on_resp)
         alert.present(self)
@@ -1845,14 +1858,14 @@ class RondinoWindow(Adw.ApplicationWindow):
         if folder is None:
             return
         alert = Adw.AlertDialog(
-            heading="Renomear Pasta",
-            body=f'Digite o novo nome para "{folder.name}".',
+            heading=_("Rename Folder"),
+            body=_('Enter a new name for "{name}".').format(name=folder.name),
         )
         entry = Gtk.Entry(text=folder.name)
         entry.set_activates_default(True)
         alert.set_extra_child(entry)
-        alert.add_response("cancel", "Cancelar")
-        alert.add_response("save", "Salvar")
+        alert.add_response("cancel", _("Cancel"))
+        alert.add_response("save", _("Save"))
         alert.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
         alert.set_default_response("save")
         alert.set_close_response("cancel")
@@ -1862,7 +1875,7 @@ class RondinoWindow(Adw.ApplicationWindow):
                 new_name = entry.get_text().strip()
                 if new_name:
                     self._library.rename_folder(folder, new_name)
-                    self.show_toast(f'Pasta renomeada para "{new_name}"')
+                    self.show_toast(_('Folder renamed to "{name}"').format(name=new_name))
 
         alert.connect("response", _on_resp)
         alert.present(self)
@@ -1873,11 +1886,11 @@ class RondinoWindow(Adw.ApplicationWindow):
         if folder is None:
             return
         alert = Adw.AlertDialog(
-            heading=f'Excluir pasta "{folder.name}"?',
-            body="As playlists dentro desta pasta serão mantidas fora dela, sem perder nenhuma música.",
+            heading=_('Delete folder "{name}"?').format(name=folder.name),
+            body=_("Playlists inside will move back to the sidebar. No songs will be deleted."),
         )
-        alert.add_response("cancel", "Cancelar")
-        alert.add_response("delete", "Excluir Pasta")
+        alert.add_response("cancel", _("Cancel"))
+        alert.add_response("delete", _("Delete Folder"))
         alert.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
         alert.set_default_response("cancel")
         alert.set_close_response("cancel")
@@ -1886,7 +1899,7 @@ class RondinoWindow(Adw.ApplicationWindow):
             if resp == "delete":
                 name = folder.name
                 if self._library.delete_folder(folder):
-                    self.show_toast(f'Pasta "{name}" excluída')
+                    self.show_toast(_('Folder "{name}" deleted').format(name=name))
 
         alert.connect("response", _on_resp)
         alert.present(self)
@@ -2026,11 +2039,11 @@ class RondinoWindow(Adw.ApplicationWindow):
         ico.set_pixel_size(48)
         ico.add_css_class("accent")
 
-        self._drop_overlay_title = Gtk.Label(label="Solte para adicionar à biblioteca")
+        self._drop_overlay_title = Gtk.Label(label=_("Drop to add to library"))
         self._drop_overlay_title.add_css_class("title-2")
 
         self._drop_overlay_sub = Gtk.Label(
-            label="Músicas e letras (.lrc) serão organizadas em Rondino/Músicas/Artista/Álbum"
+            label=_("Songs and lyrics (.lrc) will be organized into Rondino/Music/Artist/Album")
         )
         self._drop_overlay_sub.add_css_class("dim-label")
 
@@ -2051,13 +2064,13 @@ class RondinoWindow(Adw.ApplicationWindow):
         self, _target: Gtk.DropTarget, _x: float, _y: float
     ) -> Gdk.DragAction:
         if self._prefs.copy_on_drop:
-            self._drop_overlay_title.set_label("Solte para adicionar à biblioteca")
+            self._drop_overlay_title.set_label(_("Drop to add to library"))
             self._drop_overlay_sub.set_label(
-                "Músicas e letras (.lrc) serão organizadas em Rondino/Músicas/Artista/Álbum"
+                _("Songs and lyrics (.lrc) will be organized into Rondino/Music/Artist/Album")
             )
         else:
-            self._drop_overlay_title.set_label("Solte para reproduzir")
-            self._drop_overlay_sub.set_label("As faixas serão tocadas imediatamente")
+            self._drop_overlay_title.set_label(_("Drop to play"))
+            self._drop_overlay_sub.set_label(_("Tracks will start playing immediately"))
         self._drop_overlay.set_visible(True)
         return Gdk.DragAction.COPY
 
@@ -2083,6 +2096,22 @@ class RondinoWindow(Adw.ApplicationWindow):
             self.open_external_paths(paths)
         return True
 
+    def _show_m3u_import_toast(self, playlist_name: str, matched: int, missing: int) -> None:
+        word = n_("track", "tracks", matched)
+        if missing:
+            miss_txt = n_("1 not found", "{count} not found", missing).format(count=missing)
+            self.show_toast(
+                _('Imported "{name}" ({count} {word}, {missing})').format(
+                    name=playlist_name, count=matched, word=word, missing=miss_txt
+                )
+            )
+        else:
+            self.show_toast(
+                _('Imported "{name}" ({count} {word})').format(
+                    name=playlist_name, count=matched, word=word
+                )
+            )
+
     def _handle_dropped_paths_import(self, paths: list[Path]) -> None:
         """Import dropped playlists (.m3u/.m3u8) and copy dropped audio (+ .lrc) into the library."""
         m3u_files = [p for p in paths if p.is_file() and p.suffix.lower() in (".m3u", ".m3u8")]
@@ -2094,26 +2123,29 @@ class RondinoWindow(Adw.ApplicationWindow):
         for m3u_path in m3u_files:
             pl, matched, missing = self._library.import_m3u_playlist(m3u_path)
             if pl is not None:
-                extra = f" ({missing} não encontradas)" if missing else ""
-                self.show_toast(f'Playlist "{pl.name}" importada ({matched} faixas{extra})')
+                self._show_m3u_import_toast(pl.name, matched, missing)
                 self._sidebar.select_item("playlist", pl.playlist_id)
             else:
-                self.show_toast(f'Nenhuma faixa válida encontrada em "{m3u_path.name}"')
+                self.show_toast(
+                    _('No valid tracks found in "{name}"').format(name=m3u_path.name)
+                )
 
         if not other_paths:
             return
 
         def _on_imported(_copied: list[Path], imported_count: int, already_count: int) -> None:
             if imported_count == 1:
-                self.show_toast("1 música adicionada à biblioteca")
+                self.show_toast(_("Added 1 song to library"))
             elif imported_count > 1:
-                self.show_toast(f"{imported_count} músicas adicionadas à biblioteca")
+                self.show_toast(
+                    _("Added {count} songs to library").format(count=imported_count)
+                )
             elif already_count == 1:
-                self.show_toast("Esta música já está na sua biblioteca")
+                self.show_toast(_("This song is already in your library"))
             elif already_count > 1:
-                self.show_toast("Essas músicas já estão na sua biblioteca")
+                self.show_toast(_("These songs are already in your library"))
             elif not m3u_files:
-                self.show_toast("Nenhum arquivo de áudio compatível encontrado")
+                self.show_toast(_("No compatible audio files found"))
 
         self._library.import_external_audio_paths_async(other_paths, on_done=_on_imported)
 
@@ -2125,27 +2157,28 @@ class RondinoWindow(Adw.ApplicationWindow):
         for m3u_path in m3u_files:
             pl, matched, missing = self._library.import_m3u_playlist(m3u_path)
             if pl is not None:
-                extra = f" ({missing} não encontradas)" if missing else ""
-                self.show_toast(f'Playlist "{pl.name}" importada ({matched} faixas{extra})')
+                self._show_m3u_import_toast(pl.name, matched, missing)
                 self._sidebar.select_item("playlist", pl.playlist_id)
             else:
-                self.show_toast(f'Nenhuma faixa válida encontrada em "{m3u_path.name}"')
+                self.show_toast(
+                    _('No valid tracks found in "{name}"').format(name=m3u_path.name)
+                )
 
         if other_paths:
             tracks = self._library.load_external_audio_paths(other_paths)
             if tracks:
                 self._player.set_queue(tracks, start_index=0, autoplay=True)
                 if len(tracks) == 1:
-                    self.show_toast(f'Reproduzindo "{tracks[0].title}"')
+                    self.show_toast(_('Playing "{title}"').format(title=tracks[0].title))
                 else:
-                    self.show_toast(f"Reproduzindo {len(tracks)} faixas")
+                    self.show_toast(_("Playing {count} tracks").format(count=len(tracks)))
             elif not m3u_files:
-                self.show_toast("Nenhum arquivo de áudio compatível encontrado")
+                self.show_toast(_("No compatible audio files found"))
 
     def _open_import_m3u_dialog(self) -> None:
-        dlg = Gtk.FileDialog(title="Importar Playlist")
+        dlg = Gtk.FileDialog(title=_("Import Playlist"))
         filt = Gtk.FileFilter()
-        filt.set_name("Playlists M3U")
+        filt.set_name(_("M3U Playlists"))
         filt.add_pattern("*.m3u")
         filt.add_pattern("*.m3u8")
         store = Gio.ListStore.new(Gtk.FileFilter)
@@ -2277,12 +2310,14 @@ class RondinoWindow(Adw.ApplicationWindow):
         track = self._player.current_track
         if track is not None:
             status_msg = (
-                f"Tocando {track.title} — {track.artist}"
+                _("Playing {title} — {artist}").format(title=track.title, artist=track.artist)
                 if self._player.is_playing
-                else f"Pausado: {track.title} — {track.artist}"
+                else _("Paused: {title} — {artist}").format(
+                    title=track.title, artist=track.artist
+                )
             )
         else:
-            status_msg = "Em segundo plano"
+            status_msg = _("Running in background")
 
         def _on_bus_ready(_src, res) -> None:
             try:

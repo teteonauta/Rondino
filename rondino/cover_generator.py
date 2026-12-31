@@ -63,6 +63,7 @@ from rondino.color_utils import (
     rgb_to_u8,
     tune_surface_color,
 )
+from rondino.i18n import _
 from rondino.models import Playlist
 
 logger = logging.getLogger(__name__)
@@ -74,10 +75,10 @@ _RENDER_VERSION = "v5"
 
 # 4 Apple Music-inspired visual composition presets
 COVER_STYLE_PRESETS: tuple[tuple[str, str], ...] = (
-    ("style-aurora", "Ondas Suaves"),
-    ("style-radial", "Esferas Difusas"),
-    ("style-prism", "Blocos Geométricos"),
-    ("style-horizon", "Degradê Editorial"),
+    ("style-aurora", _("Soft Waves")),
+    ("style-radial", _("Diffused Orbs")),
+    ("style-prism", _("Geometric Blocks")),
+    ("style-horizon", _("Editorial Gradient")),
 )
 COVER_STYLE_IDS: tuple[str, ...] = tuple(sid for sid, _ in COVER_STYLE_PRESETS)
 
@@ -120,7 +121,7 @@ _GENRE_FALLBACK_COLORS: tuple[RGB, ...] = (
 def _genre_color_and_style(genre_name: str, accent_rgb: RGB) -> tuple[RGB, str, bool]:
     """Choose a distinct vibrant base color and visual preset for a music genre."""
     norm = genre_name.strip().casefold()
-    if not norm or norm == "sem gênero":
+    if not norm or norm in ("sem gênero", "no genre", "unknown genre", _("No Genre").casefold()):
         return accent_rgb, "style-horizon", True
 
     digest = hashlib.sha256(norm.encode("utf-8")).digest()
@@ -540,7 +541,7 @@ def _render_cover_surface(
     # 4. Crisp PangoCairo typography aligned cleanly in the lower-left (max 3 lines).
     # Keeps full large font size until text would overflow 3 lines; only then shrinks
     # progressively so the full title fits within 3 lines (line 1 Bold, lines 2+ Normal).
-    display_title = title.strip() or "Playlist"
+    display_title = title.strip() or _("Playlist")
     total_bytes = len(display_title.encode("utf-8"))
     layout = PangoCairo.create_layout(ctx)
     layout.set_width((size - 2 * margin) * Pango.SCALE)
@@ -726,7 +727,7 @@ class PlaylistCoverManager(GObject.Object):
         override_cover_path: str | None = None,
     ) -> CoverSpec:
         """Capture an immutable CoverSpec on the GTK main thread."""
-        title = (override_title if override_title is not None else playlist.name).strip() or "Playlist"
+        title = (override_title if override_title is not None else playlist.name).strip() or _("Playlist")
         style_id = resolve_style_id(playlist, override_style=override_style)
         custom_path = (
             override_cover_path if override_cover_path is not None else playlist.cover_path
@@ -981,7 +982,7 @@ class PlaylistCoverManager(GObject.Object):
         font_family = get_system_font_family()
         with self._gen_lock:
             surface = _render_cover_surface(
-                title=title.strip() or "Nova Playlist",
+                title=title.strip() or _("New Playlist"),
                 palette=palette,
                 style_id=style_id if style_id in COVER_STYLE_IDS else COVER_STYLE_IDS[0],
                 font_family=font_family,
@@ -1013,7 +1014,7 @@ class PlaylistCoverManager(GObject.Object):
         on_ready: Callable[[Gdk.Texture], None],
     ) -> None:
         """Load or generate a styled cover for a music genre off the UI thread."""
-        title = genre_name.strip() or "Sem Gênero"
+        title = genre_name.strip() or _("No Genre")
         accent_rgb = get_system_accent_rgb()
         font_family = get_system_font_family()
         base_rgb, style_id, _uses_accent = _genre_color_and_style(title, accent_rgb)

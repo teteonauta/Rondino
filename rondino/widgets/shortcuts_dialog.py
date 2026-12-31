@@ -8,6 +8,8 @@ gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gtk
 
+from rondino.i18n import _
+
 
 def present_shortcuts_dialog(parent: Gtk.Window | None) -> None:
     """Present the native Libadwaita Keyboard Shortcuts dialog."""
@@ -15,40 +17,40 @@ def present_shortcuts_dialog(parent: Gtk.Window | None) -> None:
 
     sections: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
-            "Reprodução",
+            _("Playback"),
             (
-                ("Reproduzir / Pausar", "space"),
-                ("Próxima faixa", "<Primary>Right"),
-                ("Faixa anterior", "<Primary>Left"),
-                ("Entrar / sair da Tela Cheia", "F11"),
+                (_("Play / Pause"), "space"),
+                (_("Next track"), "<Primary>Right"),
+                (_("Previous track"), "<Primary>Left"),
+                (_("Toggle fullscreen"), "F11"),
             ),
         ),
         (
-            "Navegação e Painéis",
+            _("Navigation and Panels"),
             (
-                ("Buscar na biblioteca", "<Primary>f"),
-                ("Abrir / fechar Letras", "<Primary>l"),
-                ("Abrir / fechar fila A Seguir", "<Primary>u"),
-                ("Voltar / fechar tela atual", "Escape"),
-                ("Aumentar tamanho das capas", "<Primary>plus"),
-                ("Diminuir tamanho das capas", "<Primary>minus"),
-                ("Tamanho padrão das capas", "<Primary>0"),
+                (_("Search library"), "<Primary>f"),
+                (_("Toggle Lyrics"), "<Primary>l"),
+                (_("Toggle Up Next queue"), "<Primary>u"),
+                (_("Go back / close view"), "Escape"),
+                (_("Zoom in covers"), "<Primary>plus"),
+                (_("Zoom out covers"), "<Primary>minus"),
+                (_("Reset cover size"), "<Primary>0"),
             ),
         ),
         (
-            "Biblioteca e Playlists",
+            _("Library and Playlists"),
             (
-                ("Nova playlist", "<Primary>n"),
-                ("Atualizar biblioteca", "F5 <Primary>r"),
+                (_("New playlist"), "<Primary>n"),
+                (_("Refresh library"), "F5 <Primary>r"),
             ),
         ),
         (
-            "Aplicativo",
+            _("Application"),
             (
-                ("Configurações", "<Primary>comma"),
-                ("Atalhos de teclado", "<Primary>question"),
-                ("Fechar janela", "<Primary>w"),
-                ("Sair do Rondino", "<Primary>q"),
+                (_("Preferences"), "<Primary>comma"),
+                (_("Keyboard Shortcuts"), "<Primary>question"),
+                (_("Close window"), "<Primary>w"),
+                (_("Quit Rondino"), "<Primary>q"),
             ),
         ),
     )

@@ -11,15 +11,16 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from rondino.artwork import load_square_image_texture
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Track
 from rondino.online_metadata import TrackMetadataCandidate
 from rondino.widgets.online_metadata_dialog import OnlineCandidatePickerDialog
 
 _RATING_OPTIONS: tuple[tuple[str | None, str], ...] = (
-    (None, "Sem classificação"),
-    ("explicit", "Explícito (E)"),
-    ("clean", "Limpo (C)"),
+    (None, _("Unrated")),
+    ("explicit", _("Explicit (E)")),
+    ("clean", _("Clean (C)")),
 )
 
 
@@ -50,7 +51,7 @@ class BatchTrackEditDialog(Adw.Dialog):
         on_toast=None,
     ) -> None:
         super().__init__(
-            title="Editar em Lote",
+            title=_("Batch Edit"),
             content_width=520,
             content_height=610,
         )
@@ -64,11 +65,11 @@ class BatchTrackEditDialog(Adw.Dialog):
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
 
-        cancel_btn = Gtk.Button(label="Cancelar")
+        cancel_btn = Gtk.Button(label=_("Cancel"))
         cancel_btn.connect("clicked", lambda _b: self.close())
         header.pack_start(cancel_btn)
 
-        save_btn = Gtk.Button(label="Aplicar")
+        save_btn = Gtk.Button(label=_("Apply"))
         save_btn.add_css_class("suggested-action")
         save_btn.connect("clicked", self._on_save)
         header.pack_end(save_btn)
@@ -84,35 +85,35 @@ class BatchTrackEditDialog(Adw.Dialog):
         )
 
         n = len(self._tracks)
-        word = "faixa selecionada" if n == 1 else "faixas selecionadas"
-        subtitle_text = (
-            f"{title_hint} • {n} {word}" if title_hint else f"{n} {word}"
-        )
+        sel_text = n_("{count} track selected", "{count} tracks selected", n).format(count=n)
+        subtitle_text = f"{title_hint} • {sel_text}" if title_hint else sel_text
 
         # Cover selector row
         cover_group = Adw.PreferencesGroup(
-            title="Informações Compartilhadas",
+            title=_("Shared Metadata"),
             description=GLib.markup_escape_text(
-                f"{subtitle_text}. Somente os campos marcados serão alterados."
+                _("{summary}. Only checked fields will be updated.").format(
+                    summary=subtitle_text
+                )
             ),
         )
 
         if self._prefs is not None and self._prefs.has_any_metadata_service:
             online_btn = Gtk.Button(
                 valign=Gtk.Align.CENTER,
-                tooltip_text="Buscar capa e metadados do álbum online",
+                tooltip_text=_("Search album cover and metadata online"),
             )
             online_btn.add_css_class("flat")
             online_btn.set_child(
-                Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar online")
+                Adw.ButtonContent(icon_name="edit-find-symbolic", label=_("Search Online"))
             )
             online_btn.connect("clicked", self._on_search_album_online)
             cover_group.set_header_suffix(online_btn)
 
         self._cover_check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
         self._cover_row = Adw.ActionRow(
-            title="Capa do álbum",
-            subtitle="Aplicar uma nova imagem de capa a todas as faixas",
+            title=_("Album Cover"),
+            subtitle=_("Apply a new cover image to all selected tracks"),
         )
         self._cover_row.add_prefix(self._cover_check)
 
@@ -126,7 +127,7 @@ class BatchTrackEditDialog(Adw.Dialog):
             self._cover_preview.set_from_icon_name("folder-music-symbolic")
         self._cover_row.add_suffix(self._cover_preview)
 
-        pick_cover_btn = Gtk.Button(label="Escolher…", valign=Gtk.Align.CENTER)
+        pick_cover_btn = Gtk.Button(label=_("Choose…"), valign=Gtk.Align.CENTER)
         pick_cover_btn.connect("clicked", self._on_pick_cover)
         self._cover_row.add_suffix(pick_cover_btn)
         cover_group.add(self._cover_row)
@@ -139,11 +140,11 @@ class BatchTrackEditDialog(Adw.Dialog):
         self._entries: dict[str, Adw.EntryRow] = {}
 
         field_specs: tuple[tuple[str, str, str], ...] = (
-            ("album", "Álbum", _common_str([t.album for t in self._tracks])),
-            ("artist", "Artista", _common_str([t.artist for t in self._tracks])),
-            ("album_artist", "Artista do Álbum", _common_str([t.album_artist for t in self._tracks])),
-            ("composer", "Compositor", _common_str([t.composer for t in self._tracks])),
-            ("genre", "Gênero", _common_str([t.genre for t in self._tracks])),
+            ("album", _("Album"), _common_str([t.album for t in self._tracks])),
+            ("artist", _("Artist"), _common_str([t.artist for t in self._tracks])),
+            ("album_artist", _("Album Artist"), _common_str([t.album_artist for t in self._tracks])),
+            ("composer", _("Composer"), _common_str([t.composer for t in self._tracks])),
+            ("genre", _("Genre"), _common_str([t.genre for t in self._tracks])),
         )
 
         for key, label, initial in field_specs:
@@ -159,7 +160,7 @@ class BatchTrackEditDialog(Adw.Dialog):
         common_year = _common_int([t.year for t in self._tracks])
         self._year_check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
         self._year_row = Adw.SpinRow.new_with_range(0, 2100, 1)
-        self._year_row.set_title("Ano")
+        self._year_row.set_title(_("Year"))
         self._year_row.set_value(float(common_year if common_year is not None else 0))
         self._year_row.add_prefix(self._year_check)
         self._year_row.connect("notify::value", lambda *_a: self._year_check.set_active(True))
@@ -173,7 +174,7 @@ class BatchTrackEditDialog(Adw.Dialog):
         )
         self._rating_check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
         self._rating_row = Adw.ComboRow(
-            title="Classificação",
+            title=_("Content Rating"),
             model=Gtk.StringList.new([lbl for _val, lbl in _RATING_OPTIONS]),
         )
         self._rating_row.set_selected(init_rating_idx)
@@ -194,9 +195,9 @@ class BatchTrackEditDialog(Adw.Dialog):
         self.set_child(toolbar)
 
     def _on_pick_cover(self, _btn: Gtk.Button) -> None:
-        dlg = Gtk.FileDialog(title="Escolher Capa do Álbum")
+        dlg = Gtk.FileDialog(title=_("Choose Album Cover"))
         filt = Gtk.FileFilter()
-        filt.set_name("Imagens")
+        filt.set_name(_("Images"))
         for pat in ("*.png", "*.jpg", "*.jpeg", "*.webp"):
             filt.add_pattern(pat)
         store = Gio.ListStore.new(Gtk.FileFilter)
@@ -297,5 +298,8 @@ class BatchTrackEditDialog(Adw.Dialog):
         )
         self.close()
         if self._on_toast is not None and updated > 0:
-            word = "faixa atualizada" if updated == 1 else "faixas atualizadas"
-            self._on_toast(f"{updated} {word}")
+            self._on_toast(
+                n_("{count} track updated", "{count} tracks updated", updated).format(
+                    count=updated
+                )
+            )

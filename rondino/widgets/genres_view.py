@@ -17,6 +17,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
 from rondino.cover_generator import get_playlist_cover_manager
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Album, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
@@ -29,7 +30,7 @@ _GENRE_ALBUM_COVERS: dict[str, int] = {
     "large": 96,
 }
 
-UNKNOWN_GENRE_LABEL = "Sem Gênero"
+UNKNOWN_GENRE_LABEL = _("No Genre")
 
 
 class GenresView(Adw.BreakpointBin):
@@ -86,7 +87,7 @@ class GenresView(Adw.BreakpointBin):
 
         left_header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         left_header.add_css_class("content-view-header")
-        lbl = Gtk.Label(label="Gêneros", xalign=0.0)
+        lbl = Gtk.Label(label=_("Genres"), xalign=0.0)
         lbl.add_css_class("title-2")
         self._genres_meta = Gtk.Label(xalign=0.0)
         self._genres_meta.add_css_class("caption")
@@ -129,7 +130,7 @@ class GenresView(Adw.BreakpointBin):
         compact_back_btn = Gtk.Button(halign=Gtk.Align.START)
         compact_back_btn.add_css_class("flat")
         compact_back_btn.set_child(
-            Adw.ButtonContent(icon_name="go-previous-symbolic", label="Gêneros")
+            Adw.ButtonContent(icon_name="go-previous-symbolic", label=_("Genres"))
         )
         compact_back_btn.connect("clicked", lambda _b: self._nav_split.set_show_content(False))
         self._compact_back_row.append(compact_back_btn)
@@ -183,7 +184,7 @@ class GenresView(Adw.BreakpointBin):
         )
         self._shuffle_btn = Gtk.Button(
             icon_name="media-playlist-shuffle-symbolic",
-            tooltip_text="Aleatório",
+            tooltip_text=_("Shuffle"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -196,7 +197,7 @@ class GenresView(Adw.BreakpointBin):
         self._play_btn.add_css_class("pill")
         self._play_btn.add_css_class("suggested-action")
         self._play_btn.set_child(
-            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label="Reproduzir")
+            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label=_("Play"))
         )
         self._play_btn.connect("clicked", self._on_play_genre)
         actions_box.append(self._play_btn)
@@ -233,8 +234,8 @@ class GenresView(Adw.BreakpointBin):
             show_content=False,
             min_sidebar_width=295,
             max_sidebar_width=295,
-            sidebar=Adw.NavigationPage.new(left_col, "Gêneros"),
-            content=Adw.NavigationPage.new(right_col, "Detalhes"),
+            sidebar=Adw.NavigationPage.new(left_col, _("Genres")),
+            content=Adw.NavigationPage.new(right_col, _("Details")),
             vexpand=True,
             hexpand=True,
         )
@@ -294,9 +295,10 @@ class GenresView(Adw.BreakpointBin):
 
         albums_by_id = {a.album_id: a for a in self._library.albums}
         by_genre_album: dict[str, dict[str, list[Track]]] = defaultdict(lambda: defaultdict(list))
+        unknown_label = _("No Genre")
 
         for track in self._library.tracks:
-            gname = track.genre.strip() or UNKNOWN_GENRE_LABEL
+            gname = track.genre.strip() or unknown_label
             by_genre_album[gname][track.album_id].append(track)
 
         self._genre_map.clear()
@@ -317,8 +319,8 @@ class GenresView(Adw.BreakpointBin):
                 self._genre_map[gname] = (alb_pairs, all_trks)
 
         def _name_key(n: str) -> tuple[int, tuple]:
-            # Always place "Sem Gênero" neatly at the end in A-Z order
-            return (1 if n == UNKNOWN_GENRE_LABEL else 0, natural_sort_key(n))
+            # Always place "No Genre" neatly at the end in A-Z order
+            return (1 if n == unknown_label else 0, natural_sort_key(n))
 
         names = list(self._genre_map.keys())
         if self._sort_mode == "name-desc":
@@ -330,8 +332,11 @@ class GenresView(Adw.BreakpointBin):
         else:
             sorted_names = sorted(names, key=_name_key)
 
-        g_word = "gênero" if len(sorted_names) == 1 else "gêneros"
-        self._genres_meta.set_label(f"{len(sorted_names)} {g_word}")
+        self._genres_meta.set_label(
+            n_("{count} genre", "{count} genres", len(sorted_names)).format(
+                count=len(sorted_names)
+            )
+        )
 
         target_row: Gtk.ListBoxRow | None = None
         for gname in sorted_names:
@@ -361,10 +366,14 @@ class GenresView(Adw.BreakpointBin):
                 single_line_mode=True,
                 width_chars=1,
             )
-            alb_word = "álbum" if len(alb_pairs) == 1 else "álbuns"
-            trk_word = "faixa" if len(gtracks) == 1 else "faixas"
+            alb_txt = n_("{count} album", "{count} albums", len(alb_pairs)).format(
+                count=len(alb_pairs)
+            )
+            trk_txt = n_("{count} track", "{count} tracks", len(gtracks)).format(
+                count=len(gtracks)
+            )
             sub_lbl = Gtk.Label(
-                label=f"{len(alb_pairs)} {alb_word} • {len(gtracks)} {trk_word}",
+                label=f"{alb_txt} • {trk_txt}",
                 xalign=0.0,
                 ellipsize=Pango.EllipsizeMode.END,
                 single_line_mode=True,
@@ -389,8 +398,8 @@ class GenresView(Adw.BreakpointBin):
             self._shuffle_btn.set_sensitive(True)
         else:
             self._selected_genre = ""
-            self._detail_name.set_label("Nenhum gênero")
-            self._detail_meta.set_label("Adicione músicas à biblioteca para ver seus gêneros.")
+            self._detail_name.set_label(_("No genres"))
+            self._detail_meta.set_label(_("Add music to your library to browse genres."))
             self._play_btn.set_sensitive(False)
             self._shuffle_btn.set_sensitive(False)
             self._clear_albums_container()
@@ -511,10 +520,10 @@ class GenresView(Adw.BreakpointBin):
         self._load_genre_cover(genre_name, self._detail_cover, size=272, is_detail=True)
         self._detail_name.set_label(genre_name)
         total_secs = sum(t.duration for t in trks)
-        alb_word = "álbum" if len(alb_pairs) == 1 else "álbuns"
-        trk_word = "faixa" if len(trks) == 1 else "faixas"
+        alb_txt = n_("{count} album", "{count} albums", len(alb_pairs)).format(count=len(alb_pairs))
+        trk_txt = n_("{count} track", "{count} tracks", len(trks)).format(count=len(trks))
         self._detail_meta.set_label(
-            f"{len(alb_pairs)} {alb_word} • {len(trks)} {trk_word} • {format_duration(total_secs)}"
+            f"{alb_txt} • {trk_txt} • {format_duration(total_secs)}"
         )
 
         self._clear_albums_container()
@@ -543,7 +552,7 @@ class GenresView(Adw.BreakpointBin):
                 valign=Gtk.Align.CENTER,
             )
 
-            cover_btn = Gtk.Button(tooltip_text=f"Abrir álbum {album.title}")
+            cover_btn = Gtk.Button(tooltip_text=_("Open album {title}").format(title=album.title))
             cover_btn.add_css_class("flat")
             cover_btn.add_css_class("detail-cover-btn")
             cover_btn.connect("clicked", lambda _b, aid=album.album_id: self.emit("navigate-album", aid))
@@ -588,8 +597,11 @@ class GenresView(Adw.BreakpointBin):
             parts = [album.artist]
             if album.year > 0:
                 parts.append(str(album.year))
-            tw = "faixa" if len(visible_tracks) == 1 else "faixas"
-            parts.append(f"{len(visible_tracks)} {tw}")
+            parts.append(
+                n_("{count} track", "{count} tracks", len(visible_tracks)).format(
+                    count=len(visible_tracks)
+                )
+            )
             alb_sub = Gtk.Label(
                 label=" • ".join(parts),
                 xalign=0.0,
@@ -604,11 +616,17 @@ class GenresView(Adw.BreakpointBin):
             alb_header.append(alb_meta_col)
 
             alb_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
-            play_btn = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text=f"Reproduzir {album.title}")
+            play_btn = Gtk.Button(
+                icon_name="media-playback-start-symbolic",
+                tooltip_text=_("Play {title}").format(title=album.title),
+            )
             play_btn.add_css_class("flat")
             play_btn.add_css_class("circular")
             play_btn.connect("clicked", lambda _b, ts=visible_tracks: self._play_tracks(ts))
-            shuf_btn = Gtk.Button(icon_name="media-playlist-shuffle-symbolic", tooltip_text=f"Aleatório: {album.title}")
+            shuf_btn = Gtk.Button(
+                icon_name="media-playlist-shuffle-symbolic",
+                tooltip_text=_("Shuffle {title}").format(title=album.title),
+            )
             shuf_btn.add_css_class("flat")
             shuf_btn.add_css_class("circular")
             shuf_btn.connect("clicked", lambda _b, ts=visible_tracks: self._player.play_shuffled(ts))

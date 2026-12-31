@@ -21,6 +21,7 @@ gi.require_version("GstPbutils", "1.0")
 from gi.repository import GLib, Gst, GstPbutils
 
 from rondino.content_rating import extract_content_rating, normalize_content_rating
+from rondino.i18n import _
 from rondino.models import Album, Track, natural_sort_key
 
 logger = logging.getLogger(__name__)
@@ -575,11 +576,11 @@ def group_tracks_into_albums(tracks: list[Track]) -> list[Album]:
     grouped: dict[str, list[Track]] = defaultdict(list)
 
     for track in tracks:
-        album_title = (track.album or "Álbum Desconhecido").strip()
+        album_title = (track.album or _("Unknown Album")).strip()
         if track.is_compilation:
             key_str = f"comp||{album_title.casefold()}"
         else:
-            group_artist = (track.album_artist or track.artist or "Artista Desconhecido").strip()
+            group_artist = (track.album_artist or track.artist or _("Unknown Artist")).strip()
             key_str = f"{album_title.casefold()}||{group_artist.casefold()}"
         album_id = f"alb-{hashlib.sha256(key_str.encode('utf-8')).hexdigest()[:12]}"
         track.album_id = album_id
@@ -601,14 +602,14 @@ def group_tracks_into_albums(tracks: list[Track]) -> list[Album]:
             if len(unique_album_artists) == 1:
                 album_artist = next(iter(unique_album_artists))
             else:
-                album_artist = "Vários Artistas"
+                album_artist = _("Various Artists")
         elif len(unique_artists) == 1:
             album_artist = next(iter(unique_artists))
         elif unique_album_artists:
             album_artist = next(iter(unique_album_artists))
         else:
             is_comp = True
-            album_artist = "Vários Artistas"
+            album_artist = _("Various Artists")
 
         album_cover = next((t.cover_path for t in album_tracks if t.cover_path), "")
         album_cover_id = (
@@ -661,7 +662,7 @@ def _fallback_title_artist(audio_path: Path) -> tuple[str, str]:
         left, right = stem.split(" - ", 1)
         if left.strip() and right.strip():
             return right.strip(), left.strip()
-    return stem or audio_path.name, "Artista Desconhecido"
+    return stem or audio_path.name, _("Unknown Artist")
 
 
 def _get_library_index_path() -> Path:
@@ -747,9 +748,9 @@ def _entry_to_track(entry: dict) -> Track:
     return Track(
         track_id=str(entry.get("track_id") or ""),
         title=str(entry.get("title") or ""),
-        artist=str(entry.get("artist") or "Artista Desconhecido"),
+        artist=str(entry.get("artist") or _("Unknown Artist")),
         album_artist=str(entry.get("album_artist") or ""),
-        album=str(entry.get("album") or "Álbum Desconhecido"),
+        album=str(entry.get("album") or _("Unknown Album")),
         album_id="",
         composer=str(entry.get("composer") or ""),
         duration=int(entry.get("duration") or 0),
@@ -968,7 +969,7 @@ def _discover_single_file(
     elif audio_path.parent != owning_root:
         album_title = audio_path.parent.name
     else:
-        album_title = "Álbum Desconhecido"
+        album_title = _("Unknown Album")
 
     ok_g, tag_genre = tags.get_string(Gst.TAG_GENRE)
     genre = tag_genre.strip() if (ok_g and tag_genre) else ""

@@ -13,6 +13,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Album, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
@@ -73,7 +74,7 @@ class _AlbumCard(Gtk.Box):
 
         play_btn = Gtk.Button(
             icon_name="media-playback-start-symbolic",
-            tooltip_text=f"Reproduzir {album.title}",
+            tooltip_text=_("Play {title}").format(title=album.title),
             halign=Gtk.Align.END,
             valign=Gtk.Align.END,
         )
@@ -193,7 +194,7 @@ class AlbumsView(Adw.Bin):
         albums: list[Album],
         library: LibraryManager,
         player: PlayerController,
-        title: str = "Álbuns",
+        title: str | None = None,
         subtitle: str = "",
         zoom_level: str = "medium",
         detail_zoom_level: str | None = None,
@@ -202,6 +203,7 @@ class AlbumsView(Adw.Bin):
         allow_sort: bool = True,
     ) -> None:
         super().__init__(vexpand=True, hexpand=True)
+        resolved_title = _("Albums") if title is None else title
         self._albums = list(albums)
         self._albums_by_id = {a.album_id: a for a in self._albums}
         self._library = library
@@ -277,7 +279,7 @@ class AlbumsView(Adw.Bin):
         )
         self.set_child(self._stack)
 
-        self._grid_page = self._build_grid_page(title, subtitle)
+        self._grid_page = self._build_grid_page(resolved_title, subtitle)
         self._detail_page = self._build_detail_page()
 
         self._stack.add_named(self._grid_page, "grid")
@@ -393,7 +395,7 @@ class AlbumsView(Adw.Bin):
 
         self._empty_status = Adw.StatusPage(
             icon_name="folder-music-symbolic",
-            title="Nenhum álbum encontrado",
+            title=_("No albums found"),
             description="",
             vexpand=True,
         )
@@ -461,38 +463,44 @@ class AlbumsView(Adw.Bin):
         if sel_albums:
             n_alb = len(sel_albums)
             n_trk = sum(len(a.tracks) for a in sel_albums)
-            alb_w = "álbum selecionado" if n_alb == 1 else "álbuns selecionados"
-            trk_w = "música" if n_trk == 1 else "músicas"
+            alb_txt = n_("{count} album selected", "{count} albums selected", n_alb).format(
+                count=n_alb
+            )
+            trk_txt = n_("{count} track", "{count} tracks", n_trk).format(count=n_trk)
             self._meta_lbl.set_label(
-                f"{n_alb} {alb_w} ({n_trk} {trk_w}) • Delete para remover • Esc para limpar"
+                _("{albums} ({tracks}) • Delete to remove • Esc to clear").format(
+                    albums=alb_txt, tracks=trk_txt
+                )
             )
             return
         if self._custom_subtitle:
             self._meta_lbl.set_label(self._custom_subtitle)
         else:
             count = len(self._albums)
-            word = "álbum" if count == 1 else "álbuns"
-            self._meta_lbl.set_label(f"{count} {word} na biblioteca")
+            self._meta_lbl.set_label(
+                n_("{count} album in library", "{count} albums in library", count).format(
+                    count=count
+                )
+            )
 
     def _sync_empty_state(self) -> None:
         if not self._albums:
             self._empty_status.set_icon_name("folder-music-symbolic")
-            self._empty_status.set_title("Biblioteca vazia")
+            self._empty_status.set_title(_("Empty library"))
             if not self._library.music_dirs:
-                desc = "Nenhuma pasta de música selecionada. Adicione pastas em Configurações."
+                desc = _("No music folders selected. Add folders in Preferences.")
             else:
-                desc = (
-                    f"Adicione arquivos de áudio em {self._library.music_dir} "
-                    "ou gerencie suas pastas em Configurações."
-                )
+                desc = _(
+                    "Add audio files to {folder} or manage folders in Preferences."
+                ).format(folder=self._library.music_dir)
             self._empty_status.set_description(GLib.markup_escape_text(desc))
             self._grid_stack.set_visible_child_name("empty")
             return
         any_match = any(self._matches_album(a) for a in self._albums)
         if not any_match:
             self._empty_status.set_icon_name("edit-find-symbolic")
-            self._empty_status.set_title("Nenhum álbum encontrado")
-            self._empty_status.set_description("Tente ajustar o termo na barra de busca.")
+            self._empty_status.set_title(_("No albums found"))
+            self._empty_status.set_description(_("Try adjusting your search query."))
             self._grid_stack.set_visible_child_name("empty")
         else:
             self._grid_stack.set_visible_child_name("results")
@@ -622,7 +630,7 @@ class AlbumsView(Adw.Bin):
         )
         shuffle_btn = Gtk.Button(
             icon_name="media-playlist-shuffle-symbolic",
-            tooltip_text="Aleatório",
+            tooltip_text=_("Shuffle"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -635,7 +643,7 @@ class AlbumsView(Adw.Bin):
         play_btn.add_css_class("pill")
         play_btn.add_css_class("suggested-action")
         play_btn.set_child(
-            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label="Reproduzir")
+            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label=_("Play"))
         )
         play_btn.connect("clicked", self._on_play_selected_album)
         actions_row.append(play_btn)
@@ -657,7 +665,7 @@ class AlbumsView(Adw.Bin):
 
         self._detail_add_btn = Gtk.MenuButton(
             icon_name="list-add-symbolic",
-            tooltip_text="Adicionar álbum",
+            tooltip_text=_("Add album"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -668,7 +676,7 @@ class AlbumsView(Adw.Bin):
 
         edit_alb_btn = Gtk.Button(
             icon_name="document-edit-symbolic",
-            tooltip_text="Editar álbum em lote",
+            tooltip_text=_("Batch edit album"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -679,7 +687,7 @@ class AlbumsView(Adw.Bin):
 
         remove_alb_btn = Gtk.Button(
             icon_name="user-trash-symbolic",
-            tooltip_text="Remover álbum da biblioteca",
+            tooltip_text=_("Remove album from library"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -983,10 +991,16 @@ class AlbumsView(Adw.Bin):
         if not tracks:
             return
 
+        tracks_txt = n_("{count} track", "{count} tracks", len(tracks)).format(count=len(tracks))
         if len(albums) == 1:
-            subject = f'o álbum "{albums[0].title}" ({len(tracks)} {"música" if len(tracks) == 1 else "músicas"})'
+            subject = _('album "{title}" ({tracks})').format(
+                title=albums[0].title, tracks=tracks_txt
+            )
         else:
-            subject = f"{len(albums)} álbuns ({len(tracks)} músicas)"
+            albums_txt = n_("{count} album", "{count} albums", len(albums)).format(
+                count=len(albums)
+            )
+            subject = f"{albums_txt} ({tracks_txt})"
 
         confirm_remove_tracks_dialog(
             parent=parent,
@@ -1016,23 +1030,25 @@ class AlbumsView(Adw.Bin):
         menu = Gio.Menu()
         play_sec = Gio.Menu()
         play_sec.append(
-            f"Reproduzir {n} álbuns" if multi else "Reproduzir Álbum",
+            n_("Play {count} Album", "Play {count} Albums", n).format(count=n)
+            if multi
+            else _("Play Album"),
             "album.play",
         )
-        play_sec.append("Reproduzir a Seguir", "album.play-next")
-        play_sec.append("Reproduzir por Último", "album.play-later")
+        play_sec.append(_("Play Next"), "album.play-next")
+        play_sec.append(_("Play Last"), "album.play-later")
         menu.append_section(None, play_sec)
 
         if all_tracks:
             lib_sec = Gio.Menu()
             all_fav = all(t.is_favorite for t in all_tracks)
             lib_sec.append(
-                "Remover dos Favoritos" if all_fav else "Adicionar aos Favoritos",
+                _("Remove from Favorites") if all_fav else _("Add to Favorites"),
                 "album.toggle-favorites",
             )
             pl_sub = Gio.Menu()
             new_sec = Gio.Menu()
-            new_sec.append("Nova Playlist…", "album.new-playlist")
+            new_sec.append(_("New Playlist…"), "album.new-playlist")
             pl_sub.append_section(None, new_sec)
             user_pls = self._library.get_user_playlists()
             if user_pls:
@@ -1044,15 +1060,17 @@ class AlbumsView(Adw.Bin):
                     )
                     ex_sec.append_item(item)
                 pl_sub.append_section(None, ex_sec)
-            lib_sec.append_submenu("Adicionar à Playlist", pl_sub)
+            lib_sec.append_submenu(_("Add to Playlist"), pl_sub)
             menu.append_section(None, lib_sec)
 
         nav_sec = Gio.Menu()
         if not multi:
-            nav_sec.append("Abrir Álbum", "album.open")
-            nav_sec.append("Ir para o Artista", "album.go-artist")
+            nav_sec.append(_("Open Album"), "album.open")
+            nav_sec.append(_("Go to Artist"), "album.go-artist")
         nav_sec.append(
-            f"Editar {n} álbuns em Lote…" if multi else "Editar Álbum em Lote…",
+            n_("Batch Edit {count} Album…", "Batch Edit {count} Albums…", n).format(count=n)
+            if multi
+            else _("Batch Edit Album…"),
             "album.edit-batch",
         )
         menu.append_section(None, nav_sec)
@@ -1060,9 +1078,13 @@ class AlbumsView(Adw.Bin):
         if any(t.uri for t in all_tracks):
             danger_sec = Gio.Menu()
             danger_sec.append(
-                f"Remover {n} álbuns da Biblioteca…"
+                n_(
+                    "Remove {count} Album from Library…",
+                    "Remove {count} Albums from Library…",
+                    n,
+                ).format(count=n)
                 if multi
-                else "Remover Álbum da Biblioteca…",
+                else _("Remove Album from Library…"),
                 "album.remove-library",
             )
             menu.append_section(None, danger_sec)
@@ -1090,9 +1112,18 @@ class AlbumsView(Adw.Bin):
             return
         self._player.play_next(tracks)
         if len(self._context_albums) == 1:
-            self.emit("toast-requested", f'"{self._context_albums[0].title}" tocará a seguir')
+            self.emit(
+                "toast-requested",
+                _('"{title}" will play next').format(title=self._context_albums[0].title),
+            )
         else:
-            self.emit("toast-requested", f"{len(self._context_albums)} álbuns tocarão a seguir")
+            count = len(self._context_albums)
+            self.emit(
+                "toast-requested",
+                n_("{count} album will play next", "{count} albums will play next", count).format(
+                    count=count
+                ),
+            )
 
     def _ctx_play_later(self, *_a: object) -> None:
         tracks = self._ctx_tracks()
@@ -1102,12 +1133,19 @@ class AlbumsView(Adw.Bin):
         if len(self._context_albums) == 1:
             self.emit(
                 "toast-requested",
-                f'"{self._context_albums[0].title}" adicionado ao final da fila',
+                _('Added "{title}" to the end of the queue').format(
+                    title=self._context_albums[0].title
+                ),
             )
         else:
+            count = len(self._context_albums)
             self.emit(
                 "toast-requested",
-                f"{len(self._context_albums)} álbuns adicionados ao final da fila",
+                n_(
+                    "Added {count} album to the end of the queue",
+                    "Added {count} albums to the end of the queue",
+                    count,
+                ).format(count=count),
             )
 
     def _ctx_toggle_favorites(self, *_a: object) -> None:
@@ -1119,9 +1157,17 @@ class AlbumsView(Adw.Bin):
         if changed > 0:
             self.emit(
                 "toast-requested",
-                f"{changed} músicas adicionadas aos Favoritos"
+                n_(
+                    "Added {count} track to Favorites",
+                    "Added {count} tracks to Favorites",
+                    changed,
+                ).format(count=changed)
                 if target
-                else f"{changed} músicas removidas dos Favoritos",
+                else n_(
+                    "Removed {count} track from Favorites",
+                    "Removed {count} tracks from Favorites",
+                    changed,
+                ).format(count=changed),
             )
 
     def _ctx_new_playlist(self, *_a: object) -> None:
@@ -1138,10 +1184,19 @@ class AlbumsView(Adw.Bin):
             return
         added = self._library.add_tracks_to_playlist(tracks, pl)
         if added > 0:
-            word = "música adicionada" if added == 1 else "músicas adicionadas"
-            self.emit("toast-requested", f'{added} {word} a "{pl.name}"')
+            self.emit(
+                "toast-requested",
+                n_(
+                    'Added {count} track to "{name}"',
+                    'Added {count} tracks to "{name}"',
+                    added,
+                ).format(count=added, name=pl.name),
+            )
         else:
-            self.emit("toast-requested", f'Todas já estão em "{pl.name}"')
+            self.emit(
+                "toast-requested",
+                _('All selected tracks are already in "{name}"').format(name=pl.name),
+            )
 
     def _ctx_open(self, *_a: object) -> None:
         if self._context_album is not None:
@@ -1160,10 +1215,11 @@ class AlbumsView(Adw.Bin):
         parent = self.get_root()
         if not isinstance(parent, Gtk.Window):
             return
+        count = len(self._context_albums)
         hint = (
             self._context_albums[0].title
-            if len(self._context_albums) == 1
-            else f"{len(self._context_albums)} álbuns selecionados"
+            if count == 1
+            else n_("{count} selected album", "{count} selected albums", count).format(count=count)
         )
         dlg = BatchTrackEditDialog(
             parent=parent,
@@ -1251,13 +1307,13 @@ class AlbumsView(Adw.Bin):
         # Favorites & Playlists (matching the track context menu with sliding submenu)
         all_fav = all(t.is_favorite for t in album.tracks)
         menu.append(
-            "Remover das Favoritas" if all_fav else "Adicionar às Favoritas",
+            _("Remove from Favorites") if all_fav else _("Add to Favorites"),
             "album-add.toggle-favorites",
         )
 
         pl_submenu = Gio.Menu()
         new_pl_sec = Gio.Menu()
-        new_pl_sec.append("Nova Playlist…", "album-add.new-playlist")
+        new_pl_sec.append(_("New Playlist…"), "album-add.new-playlist")
         pl_submenu.append_section(None, new_pl_sec)
 
         user_playlists = self._library.get_user_playlists()
@@ -1271,7 +1327,7 @@ class AlbumsView(Adw.Bin):
                 existing_sec.append_item(item)
             pl_submenu.append_section(None, existing_sec)
 
-        menu.append_submenu("Adicionar à Playlist", pl_submenu)
+        menu.append_submenu(_("Add to Playlist"), pl_submenu)
         menu_btn.set_menu_model(menu)
 
     def _on_add_album_toggle_favorites(self, *_a: object) -> None:
@@ -1282,9 +1338,9 @@ class AlbumsView(Adw.Bin):
         target = not all_fav
         self._library.set_tracks_favorite(album.tracks, target)
         msg = (
-            f'"{album.title}" adicionado às Favoritas'
+            _('Added "{title}" to Favorites').format(title=album.title)
             if target
-            else f'"{album.title}" removido das Favoritas'
+            else _('Removed "{title}" from Favorites').format(title=album.title)
         )
         self.emit("toast-requested", msg)
 
@@ -1302,9 +1358,15 @@ class AlbumsView(Adw.Bin):
             return
         added = self._library.add_tracks_to_playlist(album.tracks, pl)
         if added > 0:
-            self.emit("toast-requested", f'"{album.title}" adicionado a "{pl.name}"')
+            self.emit(
+                "toast-requested",
+                _('Added "{title}" to "{name}"').format(title=album.title, name=pl.name),
+            )
         else:
-            self.emit("toast-requested", f'"{album.title}" já está em "{pl.name}"')
+            self.emit(
+                "toast-requested",
+                _('"{title}" is already in "{name}"').format(title=album.title, name=pl.name),
+            )
 
     def _open_album_detail(self, album: Album) -> None:
         same_album = (
@@ -1319,15 +1381,22 @@ class AlbumsView(Adw.Bin):
         self._detail_artist.set_label(album.artist)
         parts: list[str] = []
         if album.is_compilation:
-            parts.append("Coletânea")
+            parts.append(_("Compilation"))
         if album.genre:
             parts.append(album.genre)
         if album.year > 0:
             parts.append(str(album.year))
         if album.has_multiple_discs:
-            parts.append(f"{len(album.disc_numbers)} discos")
-        track_word = "faixa" if len(album.tracks) == 1 else "faixas"
-        parts.append(f"{len(album.tracks)} {track_word}")
+            parts.append(
+                n_("{count} disc", "{count} discs", len(album.disc_numbers)).format(
+                    count=len(album.disc_numbers)
+                )
+            )
+        parts.append(
+            n_("{count} track", "{count} tracks", len(album.tracks)).format(
+                count=len(album.tracks)
+            )
+        )
         parts.append(format_duration(album.total_duration))
         self._detail_meta.set_label(" • ".join(parts))
 
@@ -1384,7 +1453,7 @@ class AlbumsView(Adw.Bin):
                 continue
 
             disc_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
-            disc_lbl = Gtk.Label(label=f"Disco {disc_num}", xalign=0.0)
+            disc_lbl = Gtk.Label(label=_("Disc {num}").format(num=disc_num), xalign=0.0)
             disc_lbl.add_css_class("caption-heading")
             disc_lbl.add_css_class("dim-label")
             disc_lbl.add_css_class("disc-section-heading")

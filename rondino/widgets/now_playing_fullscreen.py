@@ -29,6 +29,7 @@ from rondino.cover_generator import (
     normalize_surface_palette,
     tune_surface_color,
 )
+from rondino.i18n import _
 from rondino.library import LibraryManager
 from rondino.models import Track, format_duration, format_remaining
 from rondino.player import PlayerController
@@ -344,24 +345,24 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         back_btn = Gtk.Button(
             icon_name="go-previous-symbolic",
-            tooltip_text="Voltar para a biblioteca (Esc)",
+            tooltip_text=_("Back to library (Esc)"),
         )
         back_btn.connect("clicked", lambda _b: self.emit("exit-requested"))
         self._header.pack_start(back_btn)
 
-        self._window_title = Adw.WindowTitle(title="Tocando Agora", subtitle="")
+        self._window_title = Adw.WindowTitle(title=_("Now Playing"), subtitle="")
         self._header.set_title_widget(self._window_title)
 
         self._fullscreen_btn = Gtk.Button(
             icon_name="view-fullscreen-symbolic",
-            tooltip_text="Tela Cheia (F11)",
+            tooltip_text=_("Fullscreen (F11)"),
         )
         self._fullscreen_btn.connect("clicked", lambda _b: self.emit("fullscreen-toggled"))
         self._header.pack_end(self._fullscreen_btn)
 
         self._queue_btn = Gtk.ToggleButton(
             icon_name="view-list-symbolic",
-            tooltip_text="Mostrar / Ocultar Fila (Ctrl+U)",
+            tooltip_text=_("Toggle Queue (Ctrl+U)"),
             active=False,
         )
         self._queue_btn.connect("toggled", self._on_queue_toggled)
@@ -369,7 +370,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         self._lyrics_btn = Gtk.ToggleButton(
             icon_name="rondino-lyrics-symbolic",
-            tooltip_text="Mostrar / Ocultar Letras (Ctrl+L)",
+            tooltip_text=_("Toggle Lyrics (Ctrl+L)"),
             active=True,
         )
         self._lyrics_btn.connect("toggled", self._on_lyrics_toggled)
@@ -458,14 +459,14 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._artist_btn = Gtk.Button(
             halign=Gtk.Align.START,
             hexpand=False,
-            tooltip_text="Abrir álbum na biblioteca",
+            tooltip_text=_("Open album in library"),
             sensitive=False,
         )
         self._artist_btn.add_css_class("flat")
         self._artist_btn.add_css_class("stage-album-link")
         self._artist_btn.connect("clicked", self._on_album_link_clicked)
         self._artist_lbl = Gtk.Label(
-            label="Nenhuma música tocando",
+            label=_("Not playing"),
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
@@ -484,7 +485,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         self._fav_btn = Gtk.Button(
             icon_name="non-starred-symbolic",
-            tooltip_text="Adicionar aos Favoritos",
+            tooltip_text=_("Add to Favorites"),
             valign=Gtk.Align.CENTER,
         )
         self._fav_btn.add_css_class("flat")
@@ -533,7 +534,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._controls = controls
         self._shuffle_btn = Gtk.ToggleButton(
             icon_name="media-playlist-shuffle-symbolic",
-            tooltip_text="Ordem Aleatória",
+            tooltip_text=_("Shuffle"),
             valign=Gtk.Align.CENTER,
         )
         self._shuffle_btn.add_css_class("flat")
@@ -543,7 +544,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         prev_btn = Gtk.Button(
             icon_name="media-skip-backward-symbolic",
-            tooltip_text="Anterior (Ctrl+←)",
+            tooltip_text=_("Previous (Ctrl+←)"),
             valign=Gtk.Align.CENTER,
         )
         prev_btn.add_css_class("flat")
@@ -553,7 +554,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         self._play_btn = Gtk.Button(
             icon_name="media-playback-start-symbolic",
-            tooltip_text="Reproduzir / Pausar (Espaço)",
+            tooltip_text=_("Play / Pause (Space)"),
             valign=Gtk.Align.CENTER,
         )
         self._play_btn.add_css_class("circular")
@@ -562,7 +563,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         next_btn = Gtk.Button(
             icon_name="media-skip-forward-symbolic",
-            tooltip_text="Próxima (Ctrl+→)",
+            tooltip_text=_("Next (Ctrl+→)"),
             valign=Gtk.Align.CENTER,
         )
         next_btn.add_css_class("flat")
@@ -572,7 +573,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
         self._repeat_btn = Gtk.Button(
             icon_name="media-playlist-repeat-symbolic",
-            tooltip_text="Repetir",
+            tooltip_text=_("Repeat"),
             valign=Gtk.Align.CENTER,
         )
         self._repeat_btn.add_css_class("flat")
@@ -663,12 +664,12 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             show_end_title_buttons=False,
         )
         queue_header.add_css_class("flat")
-        queue_header.set_title_widget(Adw.WindowTitle(title="A Seguir", subtitle=""))
+        queue_header.set_title_widget(Adw.WindowTitle(title=_("Up Next"), subtitle=""))
 
         self._stage_clear_queue_btn = Gtk.Button(
-            label="Limpar",
+            label=_("Clear"),
             sensitive=False,
-            tooltip_text="Limpar próximas faixas da fila",
+            tooltip_text=_("Clear upcoming tracks"),
         )
         self._stage_clear_queue_btn.add_css_class("flat")
         self._stage_clear_queue_btn.connect("clicked", lambda _b: self._player.clear_upcoming())
@@ -877,14 +878,14 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         if active:
             self.add_css_class("is-fullscreen")
             self._fullscreen_btn.set_icon_name("view-restore-symbolic")
-            self._fullscreen_btn.set_tooltip_text("Sair da Tela Cheia (F11)")
+            self._fullscreen_btn.set_tooltip_text(_("Exit Fullscreen (F11)"))
             self._header.set_show_end_title_buttons(False)
             self._toolbar.set_reveal_top_bars(True)
             self._schedule_fullscreen_header_hide(1250)
         else:
             self.remove_css_class("is-fullscreen")
             self._fullscreen_btn.set_icon_name("view-fullscreen-symbolic")
-            self._fullscreen_btn.set_tooltip_text("Tela Cheia (F11)")
+            self._fullscreen_btn.set_tooltip_text(_("Fullscreen (F11)"))
             self._header.set_show_end_title_buttons(True)
             self._toolbar.set_reveal_top_bars(True)
         self._apply_stage_tier(self._size_tier)
@@ -943,9 +944,9 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         has_lyrics = bool(track is not None and track.has_lyrics)
         self._lyrics_btn.set_sensitive(has_lyrics)
         self._lyrics_btn.set_tooltip_text(
-            "Mostrar / Ocultar Letras (Ctrl+L)"
+            _("Toggle Lyrics (Ctrl+L)")
             if has_lyrics
-            else "Letra indisponível para esta faixa"
+            else _("No lyrics for this track")
         )
 
         desired = self._active_side_panel
@@ -1002,7 +1003,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             self._cover_token += 1
             self._cover_img.set_paintable(None)
             self._title_lbl.set_label("Rondino")
-            self._artist_lbl.set_label("Nenhuma música tocando")
+            self._artist_lbl.set_label(_("Not playing"))
             self._artist_btn.set_sensitive(False)
             self._window_title.set_subtitle("")
             self._content_badge.set_rating(None)
@@ -1051,7 +1052,7 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
             "starred-symbolic" if cur.is_favorite else "non-starred-symbolic"
         )
         self._fav_btn.set_tooltip_text(
-            "Remover dos Favoritos" if cur.is_favorite else "Adicionar aos Favoritos"
+            _("Remove from Favorites") if cur.is_favorite else _("Add to Favorites")
         )
         if cur.is_favorite:
             self._fav_btn.add_css_class("is-favorite")
@@ -1109,13 +1110,13 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
     def _on_repeat_changed(self, _player: PlayerController, mode: str) -> None:
         if mode == "one":
             self._repeat_btn.set_icon_name("media-playlist-repeat-song-symbolic")
-            self._repeat_btn.set_tooltip_text("Repetir: Faixa Atual")
+            self._repeat_btn.set_tooltip_text(_("Repeat: One"))
             self._repeat_btn.add_css_class("accent-active")
         elif mode == "all":
             self._repeat_btn.set_icon_name("media-playlist-repeat-symbolic")
-            self._repeat_btn.set_tooltip_text("Repetir: Tudo")
+            self._repeat_btn.set_tooltip_text(_("Repeat: All"))
             self._repeat_btn.add_css_class("accent-active")
         else:
             self._repeat_btn.set_icon_name("media-playlist-repeat-symbolic")
-            self._repeat_btn.set_tooltip_text("Repetir: Desligado")
+            self._repeat_btn.set_tooltip_text(_("Repeat: Off"))
             self._repeat_btn.remove_css_class("accent-active")

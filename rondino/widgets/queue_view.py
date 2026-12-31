@@ -18,6 +18,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
+from rondino.i18n import _
 from rondino.library import LibraryManager
 from rondino.models import Track
 from rondino.player import PlayerController
@@ -59,8 +60,8 @@ class QueuePanel(Adw.Bin):
 
         empty = Adw.StatusPage(
             icon_name="view-list-symbolic",
-            title="Fila vazia",
-            description="Reproduza um álbum ou clique com o botão direito em uma música para adicioná-la à fila.",
+            title=_("Queue Empty"),
+            description=_("Play an album or right-click a song to add it to the queue."),
             vexpand=True,
         )
         empty.add_css_class("compact")
@@ -85,14 +86,14 @@ class QueuePanel(Adw.Bin):
         self._history_toggle = Gtk.ToggleButton(
             active=False,
             hexpand=True,
-            tooltip_text="Mostrar / ocultar músicas tocadas recentemente",
+            tooltip_text=_("Show or hide recently played songs"),
         )
         self._history_toggle.add_css_class("flat")
         hist_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         hist_icon = Gtk.Image.new_from_icon_name("document-open-recent-symbolic")
         hist_icon.set_pixel_size(14)
         hist_icon.add_css_class("dim-label")
-        self._history_lbl = Gtk.Label(label="Histórico", xalign=0.0, hexpand=True)
+        self._history_lbl = Gtk.Label(label=_("History"), xalign=0.0, hexpand=True)
         self._history_lbl.add_css_class("caption-heading")
         self._history_lbl.add_css_class("dim-label")
         self._history_chevron = Gtk.Image.new_from_icon_name("pan-end-symbolic")
@@ -128,7 +129,7 @@ class QueuePanel(Adw.Bin):
         queue_box.append(self._history_revealer)
 
         # --- Now Playing header (static widgets updated in-place) ---
-        self._now_heading = Gtk.Label(label="Tocando Agora", xalign=0.0, margin_start=4)
+        self._now_heading = Gtk.Label(label=_("Now Playing"), xalign=0.0, margin_start=4)
         self._now_heading.add_css_class("caption-heading")
         self._now_heading.add_css_class("dim-label")
         queue_box.append(self._now_heading)
@@ -140,7 +141,7 @@ class QueuePanel(Adw.Bin):
 
         # --- Up Next heading ---
         self._next_heading = Gtk.Label(
-            label="A Seguir",
+            label=_("Up Next"),
             xalign=0.0,
             margin_start=4,
             margin_top=4,
@@ -150,7 +151,7 @@ class QueuePanel(Adw.Bin):
         queue_box.append(self._next_heading)
 
         self._no_upcoming_lbl = Gtk.Label(
-            label="Nenhuma outra faixa na fila.",
+            label=_("No upcoming tracks."),
             xalign=0.0,
             margin_start=4,
             visible=False,
@@ -267,7 +268,7 @@ class QueuePanel(Adw.Bin):
         drag_icon = Gtk.Image.new_from_icon_name("list-drag-handle-symbolic")
         drag_icon.set_pixel_size(14)
         drag_icon.add_css_class("dim-label")
-        drag_icon.set_tooltip_text("Arraste para reordenar na fila")
+        drag_icon.set_tooltip_text(_("Drag to reorder"))
         box.append(drag_icon)
 
         cover_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN, valign=Gtk.Align.CENTER)
@@ -316,7 +317,7 @@ class QueuePanel(Adw.Bin):
 
         rm_btn = Gtk.Button(
             icon_name="window-close-symbolic",
-            tooltip_text="Remover da fila",
+            tooltip_text=_("Remove from queue"),
             valign=Gtk.Align.CENTER,
         )
         rm_btn.add_css_class("flat")
@@ -440,7 +441,7 @@ class QueuePanel(Adw.Bin):
             self._history_revealer.set_reveal_child(False)
             return
 
-        self._history_lbl.set_label(f"Histórico ({len(history)})")
+        self._history_lbl.set_label(_("History ({count})").format(count=len(history)))
         for trk in history[:20]:
             row = Gtk.ListBoxRow()
             row.track = trk  # type: ignore[attr-defined]
@@ -491,7 +492,7 @@ class QueuePanel(Adw.Bin):
 
             play_next_btn = Gtk.Button(
                 icon_name="list-add-symbolic",
-                tooltip_text="Reproduzir a Seguir",
+                tooltip_text=_("Play Next"),
                 valign=Gtk.Align.CENTER,
             )
             play_next_btn.add_css_class("flat")
@@ -501,7 +502,7 @@ class QueuePanel(Adw.Bin):
 
             play_later_btn = Gtk.Button(
                 icon_name="go-bottom-symbolic",
-                tooltip_text="Reproduzir por Último",
+                tooltip_text=_("Play Last"),
                 valign=Gtk.Align.CENTER,
             )
             play_later_btn.add_css_class("flat")
@@ -544,7 +545,9 @@ class QueuePanel(Adw.Bin):
                 load_item_cover_async(current, size=68, on_ready=_apply_now)
             )
 
-        self._next_heading.set_label(f"A Seguir ({len(upcoming)})" if upcoming else "A Seguir")
+        self._next_heading.set_label(
+            _("Up Next ({count})").format(count=len(upcoming)) if upcoming else _("Up Next")
+        )
 
         if not upcoming:
             self._store.remove_all()

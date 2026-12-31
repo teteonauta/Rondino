@@ -13,6 +13,7 @@ gi.require_version("GLib", "2.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Track
 from rondino.tag_writer import uri_to_local_path
@@ -68,7 +69,7 @@ class LibraryMaintenanceDialog(Adw.Dialog):
         on_toast=None,
     ) -> None:
         super().__init__(
-            title="Manutenção da Biblioteca",
+            title=_("Library Maintenance"),
             content_width=620,
             content_height=600,
         )
@@ -84,8 +85,8 @@ class LibraryMaintenanceDialog(Adw.Dialog):
 
         self._tab_group = Adw.ToggleGroup(homogeneous=True)
         self._tab_group.add_css_class("round")
-        self._tab_group.add(Adw.Toggle(name="duplicates", label="Duplicadas"))
-        self._tab_group.add(Adw.Toggle(name="missing", label="Arquivos Faltando"))
+        self._tab_group.add(Adw.Toggle(name="duplicates", label=_("Duplicates")))
+        self._tab_group.add(Adw.Toggle(name="missing", label=_("Missing Files")))
         self._tab_group.set_active_name("duplicates")
         self._tab_group.connect(
             "notify::active-name",
@@ -97,7 +98,7 @@ class LibraryMaintenanceDialog(Adw.Dialog):
 
         self._refresh_btn = Gtk.Button(
             icon_name="view-refresh-symbolic",
-            tooltip_text="Verificar novamente",
+            tooltip_text=_("Check again"),
         )
         self._refresh_btn.connect("clicked", lambda _b: self._reload_all())
         header.pack_start(self._refresh_btn)
@@ -122,21 +123,21 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             child=dup_clamp,
         )
         self._dup_stack.add_named(
-            _make_loading_page("Procurando músicas duplicadas…"),
+            _make_loading_page(_("Scanning for duplicate tracks…")),
             "loading",
         )
         self._dup_stack.add_named(dup_scroll, "list")
         self._dup_stack.add_named(
             Adw.StatusPage(
                 icon_name="object-select-symbolic",
-                title="Nenhuma música duplicada",
-                description="Não foram encontradas faixas com mesmo título e artista na biblioteca.",
+                title=_("No Duplicate Tracks"),
+                description=_("No tracks with matching titles and artists were found."),
             ),
             "empty",
         )
         self._view_stack.add_named(self._dup_stack, "duplicates")
 
-        # Page 2: Arquivos Faltando
+        # Page 2: Missing Files
         self._miss_stack = Gtk.Stack(vexpand=True, hexpand=True)
         self._miss_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
@@ -154,15 +155,15 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             child=miss_clamp,
         )
         self._miss_stack.add_named(
-            _make_loading_page("Verificando arquivos no disco…"),
+            _make_loading_page(_("Checking files on disk…")),
             "loading",
         )
         self._miss_stack.add_named(miss_scroll, "list")
         self._miss_stack.add_named(
             Adw.StatusPage(
                 icon_name="emblem-ok-symbolic",
-                title="Nenhum arquivo faltando",
-                description="Todas as referências de playlists, favoritas e metadados apontam para arquivos existentes.",
+                title=_("No Missing Files"),
+                description=_("All playlists, favorites, and metadata point to existing files."),
             ),
             "empty",
         )
@@ -233,11 +234,13 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             return
 
         self._dup_stack.set_visible_child_name("list")
+        grp_text = n_("{count} group found", "{count} groups found", len(groups)).format(
+            count=len(groups)
+        )
         summary = Gtk.Label(
-            label=(
-                f"{len(groups)} {'grupo encontrado' if len(groups) == 1 else 'grupos encontrados'}. "
-                "Mover uma cópia para a Lixeira é seguro e pode ser desfeito pelo gerenciador de arquivos."
-            ),
+            label=_(
+                "{summary}. Moving a copy to Trash can be undone in your file manager."
+            ).format(summary=grp_text),
             xalign=0.0,
             wrap=True,
         )
@@ -249,7 +252,9 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             first = grp[0]
             pref_grp = Adw.PreferencesGroup(
                 title=GLib.markup_escape_text(f"{first.title} — {first.artist}"),
-                description=f"{len(grp)} cópias encontradas",
+                description=n_("{count} copy found", "{count} copies found", len(grp)).format(
+                    count=len(grp)
+                ),
             )
             for trk in grp:
                 p = uri_to_local_path(trk.uri)
@@ -261,7 +266,7 @@ class LibraryMaintenanceDialog(Adw.Dialog):
                 if p is not None and p.parent.is_dir():
                     open_btn = Gtk.Button(
                         icon_name="folder-open-symbolic",
-                        tooltip_text="Abrir pasta do arquivo",
+                        tooltip_text=_("Open containing folder"),
                         valign=Gtk.Align.CENTER,
                     )
                     open_btn.add_css_class("flat")
@@ -271,7 +276,7 @@ class LibraryMaintenanceDialog(Adw.Dialog):
 
                 trash_btn = Gtk.Button(
                     icon_name="user-trash-symbolic",
-                    tooltip_text="Mover esta cópia para a Lixeira",
+                    tooltip_text=_("Move copy to Trash"),
                     valign=Gtk.Align.CENTER,
                 )
                 trash_btn.add_css_class("flat")
@@ -290,11 +295,13 @@ class LibraryMaintenanceDialog(Adw.Dialog):
 
         self._miss_stack.set_visible_child_name("list")
         group = Adw.PreferencesGroup(
-            title=f"{len(missing)} {'arquivo não encontrado' if len(missing) == 1 else 'arquivos não encontrados'}",
-            description="Referências antigas de músicas movidas ou apagadas do disco.",
+            title=n_(
+                "{count} missing file", "{count} missing files", len(missing)
+            ).format(count=len(missing)),
+            description=_("Outdated references to files that were moved or deleted."),
         )
 
-        clean_all_btn = Gtk.Button(label="Limpar Tudo", valign=Gtk.Align.CENTER)
+        clean_all_btn = Gtk.Button(label=_("Clean All"), valign=Gtk.Align.CENTER)
         clean_all_btn.add_css_class("pill")
         clean_all_btn.add_css_class("destructive-action")
         clean_all_btn.connect("clicked", self._on_clean_all_missing)
@@ -310,7 +317,7 @@ class LibraryMaintenanceDialog(Adw.Dialog):
             row.set_subtitle(f"{sources} • {path_str}")
             rm_btn = Gtk.Button(
                 icon_name="user-trash-symbolic",
-                tooltip_text="Limpar esta referência",
+                tooltip_text=_("Remove this reference"),
                 valign=Gtk.Align.CENTER,
             )
             rm_btn.add_css_class("flat")
@@ -321,7 +328,9 @@ class LibraryMaintenanceDialog(Adw.Dialog):
 
         if len(missing) > 300:
             more_lbl = Gtk.Label(
-                label=f"Mostrando os primeiros 300 de {len(missing)} itens. Clique em “Limpar Tudo” para remover todos de uma vez.",
+                label=_(
+                    "Showing the first 300 of {total} items. Click “Clean All” to remove all at once."
+                ).format(total=len(missing)),
                 xalign=0.0,
                 wrap=True,
             )
@@ -342,11 +351,13 @@ class LibraryMaintenanceDialog(Adw.Dialog):
         p = uri_to_local_path(track.uri)
         fname = p.name if p is not None else track.title
         alert = Adw.AlertDialog(
-            heading="Mover cópia para a Lixeira?",
-            body=f'O arquivo "{fname}" será movido para a Lixeira do sistema e removido da biblioteca.',
+            heading=_("Move Copy to Trash?"),
+            body=_(
+                '"{filename}" will be moved to the Trash and removed from your library.'
+            ).format(filename=fname),
         )
-        alert.add_response("cancel", "Cancelar")
-        alert.add_response("trash", "Mover para Lixeira")
+        alert.add_response("cancel", _("Cancel"))
+        alert.add_response("trash", _("Move to Trash"))
         alert.set_response_appearance("trash", Adw.ResponseAppearance.DESTRUCTIVE)
         alert.set_default_response("cancel")
         alert.set_close_response("cancel")
@@ -364,12 +375,17 @@ class LibraryMaintenanceDialog(Adw.Dialog):
     def _on_clean_single_missing(self, uri: str) -> None:
         removed = self._library.clean_missing_entries([uri])
         if removed:
-            self._emit_toast("Referência órfã removida")
+            self._emit_toast(_("Missing reference removed"))
             self._reload_all()
 
     def _on_clean_all_missing(self, _btn: Gtk.Button) -> None:
         removed = self._library.clean_missing_entries()
         if removed:
-            word = "referência limpa" if removed == 1 else "referências limpas"
-            self._emit_toast(f"{removed} {word} da biblioteca")
+            self._emit_toast(
+                n_(
+                    "{count} reference cleaned from library",
+                    "{count} references cleaned from library",
+                    removed,
+                ).format(count=removed)
+            )
             self._reload_all()

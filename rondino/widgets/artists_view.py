@@ -20,6 +20,7 @@ from rondino.artwork import (
     load_item_cover_async,
     load_square_image_async,
 )
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Album, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
@@ -121,7 +122,7 @@ class ArtistsView(Adw.BreakpointBin):
 
         left_header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         left_header.add_css_class("content-view-header")
-        lbl = Gtk.Label(label="Artistas", xalign=0.0)
+        lbl = Gtk.Label(label=_("Artists"), xalign=0.0)
         lbl.add_css_class("title-2")
         self._artists_meta = Gtk.Label(xalign=0.0)
         self._artists_meta.add_css_class("caption")
@@ -169,7 +170,7 @@ class ArtistsView(Adw.BreakpointBin):
         compact_back_btn = Gtk.Button(halign=Gtk.Align.START)
         compact_back_btn.add_css_class("flat")
         compact_back_btn.set_child(
-            Adw.ButtonContent(icon_name="go-previous-symbolic", label="Artistas")
+            Adw.ButtonContent(icon_name="go-previous-symbolic", label=_("Artists"))
         )
         compact_back_btn.connect("clicked", lambda _b: self._nav_split.set_show_content(False))
         self._compact_back_row.append(compact_back_btn)
@@ -179,7 +180,7 @@ class ArtistsView(Adw.BreakpointBin):
         banner.add_css_class("detail-banner")
 
         self._detail_avatar_btn = Gtk.Button(
-            tooltip_text="Clique para editar o artista",
+            tooltip_text=_("Click to edit artist"),
             valign=Gtk.Align.CENTER,
         )
         self._detail_avatar_btn.add_css_class("flat")
@@ -246,7 +247,7 @@ class ArtistsView(Adw.BreakpointBin):
         )
         shuffle_btn = Gtk.Button(
             icon_name="media-playlist-shuffle-symbolic",
-            tooltip_text="Aleatório",
+            tooltip_text=_("Shuffle"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -259,14 +260,14 @@ class ArtistsView(Adw.BreakpointBin):
         play_btn.add_css_class("pill")
         play_btn.add_css_class("suggested-action")
         play_btn.set_child(
-            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label="Reproduzir")
+            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label=_("Play"))
         )
         play_btn.connect("clicked", self._on_play_artist)
         actions_box.append(play_btn)
 
         self._edit_artist_btn = Gtk.Button(
             icon_name="document-edit-symbolic",
-            tooltip_text="Editar Artista",
+            tooltip_text=_("Edit Artist"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -310,8 +311,8 @@ class ArtistsView(Adw.BreakpointBin):
             show_content=False,
             min_sidebar_width=295,
             max_sidebar_width=295,
-            sidebar=Adw.NavigationPage.new(left_col, "Artistas"),
-            content=Adw.NavigationPage.new(right_col, "Detalhes"),
+            sidebar=Adw.NavigationPage.new(left_col, _("Artists")),
+            content=Adw.NavigationPage.new(right_col, _("Details")),
             vexpand=True,
             hexpand=True,
         )
@@ -419,10 +420,14 @@ class ArtistsView(Adw.BreakpointBin):
             single_line_mode=True,
             width_chars=1,
         )
-        alb_word = "álbum" if len(artist_albums) == 1 else "álbuns"
-        trk_word = "faixa" if len(artist_tracks) == 1 else "faixas"
+        alb_txt = n_("{count} album", "{count} albums", len(artist_albums)).format(
+            count=len(artist_albums)
+        )
+        trk_txt = n_("{count} track", "{count} tracks", len(artist_tracks)).format(
+            count=len(artist_tracks)
+        )
         sub_lbl = Gtk.Label(
-            label=f"{len(artist_albums)} {alb_word} • {len(artist_tracks)} {trk_word}",
+            label=f"{alb_txt} • {trk_txt}",
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
@@ -462,11 +467,11 @@ class ArtistsView(Adw.BreakpointBin):
 
         if not names:
             self._selected_artist = ""
-            self._detail_name.set_label("Nenhum artista")
+            self._detail_name.set_label(_("No artists"))
             self._detail_meta.set_label(
-                "Nenhum resultado encontrado"
+                _("No results found")
                 if self._query
-                else f"Adicione músicas em {self._library.music_dir}"
+                else _("Add music to {folder}").format(folder=self._library.music_dir)
             )
             self._detail_desc.set_visible(False)
             self._edit_artist_btn.set_visible(False)
@@ -558,7 +563,9 @@ class ArtistsView(Adw.BreakpointBin):
 
         self._sorted_artist_names = sorted_names
         self._artists_meta.set_label(
-            f"{len(sorted_names)} {'artista' if len(sorted_names) == 1 else 'artistas'}"
+            n_("{count} artist", "{count} artists", len(sorted_names)).format(
+                count=len(sorted_names)
+            )
         )
 
         visible_names = (
@@ -667,10 +674,10 @@ class ArtistsView(Adw.BreakpointBin):
         )
         self._detail_name.set_label(artist_name)
         total_secs = sum(t.duration for t in trks)
-        alb_word = "álbum" if len(albs) == 1 else "álbuns"
-        trk_word = "faixa" if len(trks) == 1 else "faixas"
+        alb_txt = n_("{count} album", "{count} albums", len(albs)).format(count=len(albs))
+        trk_txt = n_("{count} track", "{count} tracks", len(trks)).format(count=len(trks))
         self._detail_meta.set_label(
-            f"{len(albs)} {alb_word} • {len(trks)} {trk_word} • {format_duration(total_secs)}"
+            f"{alb_txt} • {trk_txt} • {format_duration(total_secs)}"
         )
 
         profile = self._library.get_artist_profile(artist_name)
@@ -707,7 +714,7 @@ class ArtistsView(Adw.BreakpointBin):
                 valign=Gtk.Align.CENTER,
             )
 
-            cover_btn = Gtk.Button(tooltip_text=f"Abrir álbum {album.title}")
+            cover_btn = Gtk.Button(tooltip_text=_("Open album {title}").format(title=album.title))
             cover_btn.add_css_class("flat")
             cover_btn.add_css_class("detail-cover-btn")
             cover_btn.connect("clicked", lambda _b, aid=album.album_id: self.emit("navigate-album", aid))
@@ -756,15 +763,22 @@ class ArtistsView(Adw.BreakpointBin):
 
             alb_parts: list[str] = []
             if album.is_compilation:
-                alb_parts.append("Coletânea")
+                alb_parts.append(_("Compilation"))
             if album.year > 0:
                 alb_parts.append(str(album.year))
             if album.genre:
                 alb_parts.append(album.genre)
             if album.has_multiple_discs:
-                alb_parts.append(f"{len(album.disc_numbers)} discos")
-            trk_word = "faixa" if len(album.tracks) == 1 else "faixas"
-            alb_parts.append(f"{len(album.tracks)} {trk_word}")
+                alb_parts.append(
+                    n_("{count} disc", "{count} discs", len(album.disc_numbers)).format(
+                        count=len(album.disc_numbers)
+                    )
+                )
+            alb_parts.append(
+                n_("{count} track", "{count} tracks", len(album.tracks)).format(
+                    count=len(album.tracks)
+                )
+            )
             alb_parts.append(format_duration(album.total_duration))
 
             alb_sub = Gtk.Label(
@@ -783,7 +797,7 @@ class ArtistsView(Adw.BreakpointBin):
             alb_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
             alb_play_btn = Gtk.Button(
                 icon_name="media-playback-start-symbolic",
-                tooltip_text=f"Reproduzir {album.title}",
+                tooltip_text=_("Play {title}").format(title=album.title),
             )
             alb_play_btn.add_css_class("flat")
             alb_play_btn.add_css_class("circular")
@@ -791,7 +805,7 @@ class ArtistsView(Adw.BreakpointBin):
 
             alb_shuf_btn = Gtk.Button(
                 icon_name="media-playlist-shuffle-symbolic",
-                tooltip_text=f"Reproduzir {album.title} em ordem aleatória",
+                tooltip_text=_("Shuffle {title}").format(title=album.title),
             )
             alb_shuf_btn.add_css_class("flat")
             alb_shuf_btn.add_css_class("circular")
@@ -827,7 +841,7 @@ class ArtistsView(Adw.BreakpointBin):
                 if not disc_tracks:
                     continue
                 if album.has_multiple_discs:
-                    disc_lbl = Gtk.Label(label=f"Disco {disc_num}", xalign=0.0)
+                    disc_lbl = Gtk.Label(label=_("Disc {num}").format(num=disc_num), xalign=0.0)
                     disc_lbl.add_css_class("caption-heading")
                     disc_lbl.add_css_class("dim-label")
                     disc_lbl.add_css_class("disc-section-heading")
@@ -947,18 +961,18 @@ class ArtistsView(Adw.BreakpointBin):
 
         menu = Gio.Menu()
         play_sec = Gio.Menu()
-        play_sec.append("Reproduzir", "artist-row.play")
-        play_sec.append("Aleatório", "artist-row.shuffle")
+        play_sec.append(_("Play"), "artist-row.play")
+        play_sec.append(_("Shuffle"), "artist-row.shuffle")
         menu.append_section(None, play_sec)
 
         edit_sec = Gio.Menu()
-        edit_sec.append("Editar Artista…", "artist-row.edit")
+        edit_sec.append(_("Edit Artist…"), "artist-row.edit")
         menu.append_section(None, edit_sec)
 
         _albs, art_trks = self._artist_map.get(name, ([], []))
         if any(t.uri for t in art_trks):
             danger_sec = Gio.Menu()
-            danger_sec.append("Remover Artista da Biblioteca…", "artist-row.remove-library")
+            danger_sec.append(_("Remove Artist from Library…"), "artist-row.remove-library")
             menu.append_section(None, danger_sec)
 
         popup_context_menu(
@@ -995,12 +1009,15 @@ class ArtistsView(Adw.BreakpointBin):
         if not isinstance(root, Gtk.Window):
             return
         n = len(trks)
+        tracks_txt = n_("{count} track", "{count} tracks", n).format(count=n)
         confirm_remove_tracks_dialog(
             parent=root,
             library=self._library,
             player=self._player,
             tracks=list(trks),
-            subject_label=f'o artista "{name}" ({n} {"música" if n == 1 else "músicas"})',
+            subject_label=_('artist "{name}" ({tracks})').format(
+                name=name, tracks=tracks_txt
+            ),
             on_toast=lambda msg: self.emit("toast-requested", msg),
         )
 
@@ -1010,12 +1027,12 @@ class ArtistsView(Adw.BreakpointBin):
         self._context_album = album
         menu = Gio.Menu()
         main_sec = Gio.Menu()
-        main_sec.append("Reproduzir Álbum", "artist-alb.play")
-        main_sec.append("Abrir Álbum", "artist-alb.open")
+        main_sec.append(_("Play Album"), "artist-alb.play")
+        main_sec.append(_("Open Album"), "artist-alb.open")
         menu.append_section(None, main_sec)
         if any(t.uri for t in album.tracks):
             danger_sec = Gio.Menu()
-            danger_sec.append("Remover Álbum da Biblioteca…", "artist-alb.remove-library")
+            danger_sec.append(_("Remove Album from Library…"), "artist-alb.remove-library")
             menu.append_section(None, danger_sec)
         popup_context_menu(
             anchor_widget=widget,
@@ -1041,12 +1058,15 @@ class ArtistsView(Adw.BreakpointBin):
         if not isinstance(root, Gtk.Window):
             return
         n = len(alb.tracks)
+        tracks_txt = n_("{count} track", "{count} tracks", n).format(count=n)
         confirm_remove_tracks_dialog(
             parent=root,
             library=self._library,
             player=self._player,
             tracks=list(alb.tracks),
-            subject_label=f'o álbum "{alb.title}" ({n} {"música" if n == 1 else "músicas"})',
+            subject_label=_('album "{title}" ({tracks})').format(
+                title=alb.title, tracks=tracks_txt
+            ),
             on_toast=lambda msg: self.emit("toast-requested", msg),
         )
 
@@ -1059,7 +1079,7 @@ class ArtistsView(Adw.BreakpointBin):
 
         def on_saved(final_name: str) -> None:
             self._selected_artist = final_name
-            self.emit("toast-requested", f'Artista "{final_name}" atualizado')
+            self.emit("toast-requested", _('Updated artist "{name}"').format(name=final_name))
 
         dlg = ArtistEditorDialog(
             parent=root,

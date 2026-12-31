@@ -14,6 +14,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
+from rondino.i18n import _
 from rondino.library import LibraryManager
 from rondino.models import Track
 from rondino.player import PlayerController
@@ -337,8 +338,8 @@ class LyricsPanel(Adw.Bin):
         # Page 1: Idle
         idle_status = Adw.StatusPage(
             icon_name="rondino-lyrics-symbolic",
-            title="Letras",
-            description="Reproduza uma música para acompanhar a letra aqui.",
+            title=_("Lyrics"),
+            description=_("Play a song to follow along with lyrics."),
             vexpand=True,
         )
         idle_status.add_css_class("compact")
@@ -347,8 +348,8 @@ class LyricsPanel(Adw.Bin):
         # Page 2: Empty (track has no lyrics)
         empty_status = Adw.StatusPage(
             icon_name="rondino-lyrics-symbolic",
-            title="Sem letra disponível",
-            description="Esta faixa não possui letra sincronizada ou em texto.",
+            title=_("No Lyrics"),
+            description=_("No synced or plain lyrics found for this track."),
             vexpand=True,
         )
         empty_status.add_css_class("compact")

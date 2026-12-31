@@ -18,6 +18,7 @@ from rondino.cover_generator import (
     get_playlist_cover_manager,
     resolve_style_id,
 )
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Playlist, Track
 from rondino.smart_playlists import (
@@ -73,7 +74,7 @@ class _RuleRowWidget(Gtk.ListBoxRow):
 
         rm_btn = Gtk.Button(
             icon_name="window-close-symbolic",
-            tooltip_text="Remover regra",
+            tooltip_text=_("Remove rule"),
             valign=Gtk.Align.CENTER,
         )
         rm_btn.add_css_class("flat")
@@ -224,7 +225,7 @@ class _RuleRowWidget(Gtk.ListBoxRow):
             self._spin_a = spin_a
 
             if operator == "between":
-                and_lbl = Gtk.Label(label="e")
+                and_lbl = Gtk.Label(label=_("and"))
                 and_lbl.add_css_class("dim-label")
                 self._value_box.append(and_lbl)
 
@@ -258,7 +259,7 @@ class _RuleRowWidget(Gtk.ListBoxRow):
         if ftype == "duration":
             entry_a = Gtk.Entry(
                 text=str(val_a if val_a != "" else "180"),
-                placeholder_text="Ex.: 180 ou 3:00",
+                placeholder_text=_("e.g. 180 or 3:00"),
                 hexpand=True,
             )
             entry_a.connect("changed", self._emit_changed)
@@ -266,13 +267,13 @@ class _RuleRowWidget(Gtk.ListBoxRow):
             self._entry_a = entry_a
 
             if operator == "between":
-                and_lbl = Gtk.Label(label="e")
+                and_lbl = Gtk.Label(label=_("and"))
                 and_lbl.add_css_class("dim-label")
                 self._value_box.append(and_lbl)
 
                 entry_b = Gtk.Entry(
                     text=str(val_b if val_b != "" else "300"),
-                    placeholder_text="Ex.: 300 ou 5:00",
+                    placeholder_text=_("e.g. 300 or 5:00"),
                     hexpand=True,
                 )
                 entry_b.connect("changed", self._emit_changed)
@@ -298,7 +299,7 @@ class _RuleRowWidget(Gtk.ListBoxRow):
                 self._value_box.append(spin)
                 self._spin_a = spin
 
-                unit_lbl = Gtk.Label(label="dias")
+                unit_lbl = Gtk.Label(label=_("days"))
                 unit_lbl.add_css_class("dim-label")
                 self._value_box.append(unit_lbl)
             else:
@@ -308,7 +309,7 @@ class _RuleRowWidget(Gtk.ListBoxRow):
                     text_val = today_str
                 entry = Gtk.Entry(
                     text=text_val or today_str,
-                    placeholder_text="AAAA-MM-DD ou DD/MM/AAAA",
+                    placeholder_text=_("YYYY-MM-DD or DD/MM/YYYY"),
                     hexpand=True,
                 )
                 entry.connect("changed", self._emit_changed)
@@ -318,14 +319,14 @@ class _RuleRowWidget(Gtk.ListBoxRow):
     @staticmethod
     def _placeholder_for_field(field_id: str) -> str:
         placeholders = {
-            "artist": "Ex.: Labrinth, Queen…",
-            "title": "Ex.: Acoustic, Live…",
-            "album": "Ex.: Greatest Hits…",
-            "genre": "Ex.: Rock, Pop, Jazz…",
-            "composer": "Nome do compositor…",
-            "audio_codec": "Ex.: FLAC, ALAC, WAV, MP3…",
+            "artist": _("e.g. Labrinth, Queen…"),
+            "title": _("e.g. Acoustic, Live…"),
+            "album": _("e.g. Greatest Hits…"),
+            "genre": _("e.g. Rock, Pop, Jazz…"),
+            "composer": _("Composer name…"),
+            "audio_codec": _("e.g. FLAC, ALAC, WAV, MP3…"),
         }
-        return placeholders.get(field_id, "Valor…")
+        return placeholders.get(field_id, _("Value…"))
 
     def _on_field_selected(self, *_args: object) -> None:
         if self._updating:
@@ -391,7 +392,7 @@ class SmartPlaylistDialog(Adw.Dialog):
     ) -> None:
         is_edit = playlist is not None
         super().__init__(
-            title="Editar Playlist Inteligente" if is_edit else "Nova Playlist Inteligente",
+            title=_("Edit Smart Playlist") if is_edit else _("New Smart Playlist"),
             content_width=560,
             content_height=660,
         )
@@ -431,11 +432,11 @@ class SmartPlaylistDialog(Adw.Dialog):
             show_start_title_buttons=False,
             show_end_title_buttons=False,
         )
-        cancel_btn = Gtk.Button(label="Cancelar")
+        cancel_btn = Gtk.Button(label=_("Cancel"))
         cancel_btn.connect("clicked", lambda _b: self.close())
         header.pack_start(cancel_btn)
 
-        self._save_btn = Gtk.Button(label="Salvar" if is_edit else "Criar")
+        self._save_btn = Gtk.Button(label=_("Save") if is_edit else _("Create"))
         self._save_btn.add_css_class("suggested-action")
         self._save_btn.connect("clicked", self._on_save_clicked)
         header.pack_end(self._save_btn)
@@ -495,12 +496,12 @@ class SmartPlaylistDialog(Adw.Dialog):
         pick_btn = Gtk.Button()
         pick_btn.add_css_class("pill")
         pick_btn.set_child(
-            Adw.ButtonContent(icon_name="insert-image-symbolic", label="Escolher Imagem…")
+            Adw.ButtonContent(icon_name="insert-image-symbolic", label=_("Choose Image…"))
         )
         pick_btn.connect("clicked", self._on_choose_image_clicked)
         img_btns.append(pick_btn)
 
-        self._reset_cover_btn = Gtk.Button(label="Remover Foto")
+        self._reset_cover_btn = Gtk.Button(label=_("Remove Photo"))
         self._reset_cover_btn.add_css_class("pill")
         self._reset_cover_btn.connect("clicked", self._on_reset_custom_image)
         img_btns.append(self._reset_cover_btn)
@@ -509,25 +510,25 @@ class SmartPlaylistDialog(Adw.Dialog):
         body.append(cover_section)
 
         # --- Group 1: General Details ---
-        general_group = Adw.PreferencesGroup(title="Detalhes")
+        general_group = Adw.PreferencesGroup(title=_("Details"))
 
-        self._name_row = Adw.EntryRow(title="Nome")
+        self._name_row = Adw.EntryRow(title=_("Name"))
         if playlist is not None:
             self._name_row.set_text(playlist.name)
         self._name_row.connect("changed", self._on_name_changed)
         self._name_row.connect("entry-activated", self._on_save_clicked)
         general_group.add(self._name_row)
 
-        self._desc_row = Adw.EntryRow(title="Descrição (opcional)")
+        self._desc_row = Adw.EntryRow(title=_("Description (optional)"))
         if playlist is not None:
             self._desc_row.set_text(playlist.description)
         self._desc_row.connect("entry-activated", self._on_save_clicked)
         general_group.add(self._desc_row)
 
         self._match_row = Adw.ComboRow(
-            title="Corresponder a",
-            subtitle="Define se uma faixa precisa cumprir todas as regras ou apenas uma.",
-            model=Gtk.StringList.new(["Todas as regras", "Qualquer regra"]),
+            title=_("Match"),
+            subtitle=_("Require all rules or just one"),
+            model=Gtk.StringList.new([_("All rules"), _("Any rule")]),
         )
         self._match_row.set_selected(0 if initial_spec.match_mode == "all" else 1)
         self._match_row.connect("notify::selected", lambda *_a: self._schedule_live_update())
@@ -539,12 +540,12 @@ class SmartPlaylistDialog(Adw.Dialog):
         add_rule_btn = Gtk.Button(valign=Gtk.Align.CENTER)
         add_rule_btn.add_css_class("flat")
         add_rule_btn.set_child(
-            Adw.ButtonContent(icon_name="list-add-symbolic", label="Adicionar Regra")
+            Adw.ButtonContent(icon_name="list-add-symbolic", label=_("Add Rule"))
         )
         add_rule_btn.connect("clicked", self._on_add_rule_clicked)
 
         rules_group = Adw.PreferencesGroup(
-            title="Regras",
+            title=_("Rules"),
             header_suffix=add_rule_btn,
         )
 
@@ -553,7 +554,7 @@ class SmartPlaylistDialog(Adw.Dialog):
 
         self._no_rules_row = Gtk.ListBoxRow(activatable=False, selectable=False)
         no_rules_lbl = Gtk.Label(
-            label="Nenhuma regra definida — todas as faixas da biblioteca serão incluídas.",
+            label=_("No rules set — all tracks in your library will be included."),
             wrap=True,
             margin_top=12,
             margin_bottom=12,
@@ -573,11 +574,11 @@ class SmartPlaylistDialog(Adw.Dialog):
         self._sync_no_rules_placeholder()
 
         # --- Group 3: Sorting & Limit ---
-        options_group = Adw.PreferencesGroup(title="Ordenação e Limite")
+        options_group = Adw.PreferencesGroup(title=_("Sorting and Limit"))
 
         self._sort_ids = [sid for sid, _lbl in SMART_SORT_MODES]
         self._sort_row = Adw.ComboRow(
-            title="Ordenar por",
+            title=_("Sort By"),
             model=Gtk.StringList.new([lbl for _sid, lbl in SMART_SORT_MODES]),
         )
         sort_idx = (
@@ -590,14 +591,14 @@ class SmartPlaylistDialog(Adw.Dialog):
         options_group.add(self._sort_row)
 
         self._limit_switch = Adw.SwitchRow(
-            title="Limitar quantidade de faixas",
+            title=_("Limit Track Count"),
             active=initial_spec.limit is not None,
         )
         self._limit_switch.connect("notify::active", self._on_limit_toggled)
         options_group.add(self._limit_switch)
 
         self._limit_spin = Adw.SpinRow(
-            title="Máximo de faixas",
+            title=_("Maximum Tracks"),
             adjustment=Gtk.Adjustment(
                 value=float(initial_spec.limit if initial_spec.limit is not None else 25),
                 lower=1.0,
@@ -631,7 +632,7 @@ class SmartPlaylistDialog(Adw.Dialog):
 
         # --- Optional Delete button in Edit mode ---
         if playlist is not None and on_delete is not None:
-            delete_btn = Gtk.Button(label="Excluir Playlist", halign=Gtk.Align.CENTER)
+            delete_btn = Gtk.Button(label=_("Delete Playlist"), halign=Gtk.Align.CENTER)
             delete_btn.add_css_class("pill")
             delete_btn.add_css_class("destructive-action")
             delete_btn.connect("clicked", self._on_delete_clicked)
@@ -707,7 +708,7 @@ class SmartPlaylistDialog(Adw.Dialog):
             return text
         if self._playlist is not None:
             return self._playlist.name
-        return "Playlist Inteligente"
+        return _("Smart Playlist")
 
     def _evaluate_live_preview(self) -> None:
         spec = self.build_spec()
@@ -717,11 +718,17 @@ class SmartPlaylistDialog(Adw.Dialog):
         )
         count = len(self._matched_tracks)
         if count == 0:
-            self._match_count_lbl.set_label("Nenhuma faixa da biblioteca corresponde às regras atuais")
-        elif count == 1:
-            self._match_count_lbl.set_label("1 faixa corresponde às regras atuais")
+            self._match_count_lbl.set_label(
+                _("No library tracks match the current rules")
+            )
         else:
-            self._match_count_lbl.set_label(f"{count} faixas correspondem às regras atuais")
+            self._match_count_lbl.set_label(
+                n_(
+                    "{count} track matches the current rules",
+                    "{count} tracks match the current rules",
+                    count,
+                ).format(count=count)
+            )
 
     def _schedule_live_update(self) -> None:
         if self._preview_debounce_id != 0:
@@ -788,9 +795,9 @@ class SmartPlaylistDialog(Adw.Dialog):
         self._refresh_cover_preview()
 
     def _on_choose_image_clicked(self, _btn: Gtk.Button) -> None:
-        dialog = Gtk.FileDialog(title="Escolher Capa da Playlist Inteligente")
+        dialog = Gtk.FileDialog(title=_("Choose Smart Playlist Cover"))
         img_filter = Gtk.FileFilter()
-        img_filter.set_name("Imagens (PNG, JPEG, WebP, SVG)")
+        img_filter.set_name(_("Images (PNG, JPEG, WebP, SVG)"))
         for mime in ("image/png", "image/jpeg", "image/webp", "image/svg+xml"):
             img_filter.add_mime_type(mime)
         filters = Gio.ListStore.new(Gtk.FileFilter)

@@ -10,6 +10,7 @@ import time
 import unicodedata
 from typing import Any
 
+from rondino.i18n import _, n_
 from rondino.models import Track, natural_sort_key
 
 # ------------------------------------------------------------------
@@ -18,29 +19,29 @@ from rondino.models import Track, natural_sort_key
 
 # (field_id, label, field_type)  where field_type in {"text", "number", "duration", "date", "bool", "quality"}
 SMART_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("artist", "Artista", "text"),
-    ("title", "Título", "text"),
-    ("album", "Álbum", "text"),
-    ("genre", "Gênero", "text"),
-    ("composer", "Compositor", "text"),
-    ("audio_quality", "Qualidade do Áudio", "quality"),
-    ("audio_codec", "Formato / Codec", "text"),
-    ("bit_depth", "Profundidade de Bits", "number"),
-    ("sample_rate", "Taxa de Amostragem (Hz)", "number"),
-    ("year", "Ano", "number"),
-    ("rating", "Avaliação (0–5 estrelas)", "number"),
-    ("play_count", "Reproduções", "number"),
-    ("skip_count", "Pulos", "number"),
-    ("duration", "Duração (segundos)", "duration"),
-    ("added_order", "Data de Adição", "date"),
-    ("is_favorite", "Favorita", "bool"),
+    ("artist", _("Artist"), "text"),
+    ("title", _("Title"), "text"),
+    ("album", _("Album"), "text"),
+    ("genre", _("Genre"), "text"),
+    ("composer", _("Composer"), "text"),
+    ("audio_quality", _("Audio Quality"), "quality"),
+    ("audio_codec", _("Format / Codec"), "text"),
+    ("bit_depth", _("Bit Depth"), "number"),
+    ("sample_rate", _("Sample Rate (Hz)"), "number"),
+    ("year", _("Year"), "number"),
+    ("rating", _("Rating (0–5 stars)"), "number"),
+    ("play_count", _("Plays"), "number"),
+    ("skip_count", _("Skips"), "number"),
+    ("duration", _("Duration (seconds)"), "duration"),
+    ("added_order", _("Date Added"), "date"),
+    ("is_favorite", _("Favorite"), "bool"),
 )
 
 AUDIO_QUALITY_CHOICES: tuple[tuple[str, str], ...] = (
-    ("any_lossless", "Lossless (todos)"),
-    ("hi-res", "Hi-Res Lossless"),
-    ("lossless_standard", "Lossless padrão (CD)"),
-    ("lossy", "Comprimido (MP3 / AAC / Ogg)"),
+    ("any_lossless", _("Lossless (all)")),
+    ("hi-res", _("Hi-Res Lossless")),
+    ("lossless_standard", _("Standard Lossless (CD)")),
+    ("lossy", _("Compressed (MP3 / AAC / Ogg)")),
 )
 VALID_AUDIO_QUALITY_IDS: frozenset[str] = frozenset(qid for qid, _lbl in AUDIO_QUALITY_CHOICES)
 
@@ -49,61 +50,61 @@ SMART_FIELD_LABELS: dict[str, str] = {fid: lbl for fid, lbl, _ftype in SMART_FIE
 
 OPERATORS_BY_TYPE: dict[str, tuple[tuple[str, str], ...]] = {
     "text": (
-        ("contains", "contém"),
-        ("not_contains", "não contém"),
-        ("equals", "é igual a"),
-        ("not_equals", "não é igual a"),
-        ("starts_with", "começa com"),
-        ("ends_with", "termina com"),
+        ("contains", _("contains")),
+        ("not_contains", _("does not contain")),
+        ("equals", _("equals")),
+        ("not_equals", _("does not equal")),
+        ("starts_with", _("starts with")),
+        ("ends_with", _("ends with")),
     ),
     "number": (
-        ("equals", "é igual a"),
-        ("not_equals", "não é igual a"),
-        ("greater_than", "maior que"),
-        ("less_than", "menor que"),
-        ("at_least", "pelo menos"),
-        ("at_most", "no máximo"),
-        ("between", "está entre"),
+        ("equals", _("equals")),
+        ("not_equals", _("does not equal")),
+        ("greater_than", _("greater than")),
+        ("less_than", _("less than")),
+        ("at_least", _("at least")),
+        ("at_most", _("at most")),
+        ("between", _("is between")),
     ),
     "duration": (
-        ("greater_than", "maior que"),
-        ("less_than", "menor que"),
-        ("at_least", "pelo menos"),
-        ("at_most", "no máximo"),
-        ("between", "está entre"),
+        ("greater_than", _("greater than")),
+        ("less_than", _("less than")),
+        ("at_least", _("at least")),
+        ("at_most", _("at most")),
+        ("between", _("is between")),
     ),
     "date": (
-        ("in_last_days", "nos últimos (dias)"),
-        ("not_in_last_days", "há mais de (dias)"),
-        ("after_date", "depois de"),
-        ("before_date", "antes de"),
+        ("in_last_days", _("in the last (days)")),
+        ("not_in_last_days", _("older than (days)")),
+        ("after_date", _("after")),
+        ("before_date", _("before")),
     ),
     "bool": (
-        ("is_true", "é verdadeira"),
-        ("is_false", "é falsa"),
+        ("is_true", _("is true")),
+        ("is_false", _("is false")),
     ),
     "quality": (
-        ("is", "é"),
-        ("is_not", "não é"),
+        ("is", _("is")),
+        ("is_not", _("is not")),
     ),
 }
 
 SMART_SORT_MODES: tuple[tuple[str, str], ...] = (
-    ("recent", "Adicionadas Recentemente"),
-    ("highest-rated", "Melhor Avaliadas"),
-    ("quality-desc", "Qualidade de Áudio (Maior)"),
-    ("most-played", "Mais Tocadas"),
-    ("least-played", "Menos Tocadas"),
-    ("most-skipped", "Mais Puladas"),
-    ("title-asc", "Título (A–Z)"),
-    ("title-desc", "Título (Z–A)"),
-    ("artist", "Artista"),
-    ("album", "Álbum"),
-    ("year-desc", "Ano (Mais recente)"),
-    ("year-asc", "Ano (Mais antigo)"),
-    ("duration-desc", "Duração (Maior)"),
-    ("duration-asc", "Duração (Menor)"),
-    ("random", "Aleatório"),
+    ("recent", _("Recently Added")),
+    ("highest-rated", _("Highest Rated")),
+    ("quality-desc", _("Audio Quality (Highest)")),
+    ("most-played", _("Most Played")),
+    ("least-played", _("Least Played")),
+    ("most-skipped", _("Most Skipped")),
+    ("title-asc", _("Title (A–Z)")),
+    ("title-desc", _("Title (Z–A)")),
+    ("artist", _("Artist")),
+    ("album", _("Album")),
+    ("year-desc", _("Year (Newest)")),
+    ("year-asc", _("Year (Oldest)")),
+    ("duration-desc", _("Duration (Longest)")),
+    ("duration-asc", _("Duration (Shortest)")),
+    ("random", _("Random")),
 )
 
 VALID_MATCH_MODES: frozenset[str] = frozenset({"all", "any"})
@@ -481,11 +482,15 @@ def summarize_smart_spec(spec: SmartPlaylistSpec) -> str:
     """Short human-readable summary of a Smart Playlist's rules for subtitle fallback."""
     n = len(spec.rules)
     if n == 0:
-        base = "Todas as músicas da biblioteca"
+        base = _("All library songs")
     else:
-        mode = "todas" if spec.match_mode == "all" else "qualquer uma"
-        rule_word = "regra" if n == 1 else "regras"
-        base = f"Playlist Inteligente • {n} {rule_word} ({mode})"
+        mode = _("all") if spec.match_mode == "all" else _("any")
+        base = n_(
+            "Smart Playlist • {count} rule ({mode})",
+            "Smart Playlist • {count} rules ({mode})",
+            n,
+        ).format(count=n, mode=mode)
     if spec.limit is not None and spec.limit > 0:
-        base += f" • máx. {spec.limit}"
+        limit_str = _("max {limit}").format(limit=spec.limit)
+        base = f"{base} • {limit_str}"
     return base

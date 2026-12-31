@@ -20,6 +20,7 @@ from rondino.audio_effects import (
     REPLAYGAIN_MODE_IDS,
     normalize_eq_bands,
 )
+from rondino.i18n import _
 from rondino.scanner import get_music_directory
 
 logger = logging.getLogger(__name__)
@@ -27,9 +28,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIBRARY_ORDER: list[str] = ["recent", "artists", "albums", "songs", "genres", "composers"]
 ZOOM_LEVELS: tuple[str, ...] = ("small", "medium", "large")
 ZOOM_LABELS: dict[str, str] = {
-    "small": "Pequeno",
-    "medium": "Médio",
-    "large": "Grande",
+    "small": _("Small"),
+    "medium": _("Medium"),
+    "large": _("Large"),
 }
 ALBUMS_SORT_MODES: tuple[str, ...] = ("title", "artist", "genre", "year")
 ARTISTS_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "tracks-desc")
@@ -53,14 +54,14 @@ PLAYLIST_SORT_MODES: tuple[str, ...] = (
 GENRES_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "tracks-desc")
 COMPOSERS_SORT_MODES: tuple[str, ...] = ("name-asc", "name-desc", "albums-desc", "tracks-desc")
 STARTUP_VIEW_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("home", "Início"),
-    ("recent", "Adicionadas Recentemente"),
-    ("albums", "Álbuns"),
-    ("songs", "Músicas"),
-    ("artists", "Artistas"),
-    ("genres", "Gêneros"),
-    ("composers", "Compositores"),
-    ("all-playlists", "Todas as Playlists"),
+    ("home", _("Home")),
+    ("recent", _("Recently Added")),
+    ("albums", _("Albums")),
+    ("songs", _("Songs")),
+    ("artists", _("Artists")),
+    ("genres", _("Genres")),
+    ("composers", _("Composers")),
+    ("all-playlists", _("All Playlists")),
 )
 STARTUP_VIEW_IDS: tuple[str, ...] = tuple(vid for vid, _lbl in STARTUP_VIEW_OPTIONS)
 

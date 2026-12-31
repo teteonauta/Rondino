@@ -28,6 +28,7 @@ from rondino.audio_effects import (
     detect_matching_preset,
     get_preset_bands,
 )
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import format_duration
 from rondino.player import PlayerController
@@ -80,7 +81,7 @@ class PreferencesDialog(Adw.Dialog):
         on_toast=None,
     ) -> None:
         super().__init__(
-            title="Configurações",
+            title=_("Preferences"),
             content_width=640,
             content_height=660,
         )
@@ -112,21 +113,21 @@ class PreferencesDialog(Adw.Dialog):
 
         self._search_toggle = Gtk.ToggleButton(
             icon_name="edit-find-symbolic",
-            tooltip_text="Pesquisar configurações (Ctrl+F)",
+            tooltip_text=_("Search preferences (Ctrl+F)"),
         )
         header.pack_start(self._search_toggle)
 
-        self._tab_toggle = Adw.ToggleGroup(homogeneous=False)
+        self._tab_toggle = Adw.ToggleGroup(homogeneous=True)
         self._tab_toggle.add_css_class("round")
-        self._tab_toggle.add(Adw.Toggle(name="library", label="Biblioteca"))
-        self._tab_toggle.add(Adw.Toggle(name="appearance", label="Aparência"))
-        self._tab_toggle.add(Adw.Toggle(name="audio", label="Áudio"))
-        self._tab_toggle.add(Adw.Toggle(name="services", label="Serviços"))
+        self._tab_toggle.add(Adw.Toggle(name="library", label=_("Library")))
+        self._tab_toggle.add(Adw.Toggle(name="appearance", label=_("Appearance")))
+        self._tab_toggle.add(Adw.Toggle(name="audio", label=_("Audio")))
+        self._tab_toggle.add(Adw.Toggle(name="services", label=_("Services")))
         header.set_title_widget(self._tab_toggle)
         toolbar.add_top_bar(header)
 
         self._search_entry = Gtk.SearchEntry(
-            placeholder_text="Pesquisar nas configurações…",
+            placeholder_text=_("Search preferences…"),
             hexpand=True,
         )
         self._search_entry.connect("search-changed", self._on_search_changed)
@@ -169,8 +170,8 @@ class PreferencesDialog(Adw.Dialog):
         self._content_stack.add_named(
             Adw.StatusPage(
                 icon_name="edit-find-symbolic",
-                title="Nenhuma configuração encontrada",
-                description="Tente buscar por outro termo, como equalizador, pastas, selos ou notificações.",
+                title=_("No Settings Found"),
+                description=_("Try a different search term, such as equalizer, folders, or notifications."),
             ),
             "no-results",
         )
@@ -279,9 +280,10 @@ class PreferencesDialog(Adw.Dialog):
             "services": False,
         }
 
-        # Check folder group text too
+        # Check folder group text too (bilingual keywords)
         folder_blob = _normalize_search_text(
-            "Pastas de Música pasta diretorio adicionar remover biblioteca lrc"
+            "Music Folders folder directory add remove library lrc "
+            "Pastas de Música pasta diretorio adicionar remover biblioteca"
         )
         folder_match = query in folder_blob
         self._folders_group.set_visible(folder_match)
@@ -335,24 +337,21 @@ class PreferencesDialog(Adw.Dialog):
     def _build_library_page(self) -> Adw.PreferencesPage:
         page = Adw.PreferencesPage(
             name="library",
-            title="Biblioteca",
+            title=_("Library"),
             icon_name="folder-music-symbolic",
         )
 
         self._folders_group = Adw.PreferencesGroup(
-            title="Pastas de Música",
-            description=(
-                "O Rondino procura arquivos de áudio e letras sincronizadas (.lrc) "
-                "nas pastas listadas abaixo."
-            ),
+            title=_("Music Folders"),
+            description=_("Folders scanned for audio files and synced lyrics (.lrc)."),
         )
 
         add_btn = Gtk.Button(valign=Gtk.Align.CENTER)
         add_btn.add_css_class("flat")
         add_btn.set_child(
-            Adw.ButtonContent(icon_name="list-add-symbolic", label="Adicionar Pasta")
+            Adw.ButtonContent(icon_name="list-add-symbolic", label=_("Add Folder"))
         )
-        add_btn.set_tooltip_text("Selecionar uma ou mais pastas de música")
+        add_btn.set_tooltip_text(_("Choose music folders"))
         add_btn.connect("clicked", self._on_add_folders_clicked)
         self._folders_group.set_header_suffix(add_btn)
 
@@ -360,12 +359,12 @@ class PreferencesDialog(Adw.Dialog):
 
         # --- Sidebar customization & restore group ---
         sidebar_group = Adw.PreferencesGroup(
-            title="Barra Lateral",
-            description="Escolha quais seções da Biblioteca aparecem na barra lateral ou restaure a organização padrão.",
+            title=_("Sidebar"),
+            description=_("Show or hide library sections in the sidebar."),
         )
 
         self._sidebar_expander = Adw.ExpanderRow(
-            title="Itens da Biblioteca",
+            title=_("Library Items"),
             subtitle="",
         )
         self._sidebar_item_switches = {}
@@ -375,27 +374,33 @@ class PreferencesDialog(Adw.Dialog):
             self._sidebar_expander,
             sidebar_group,
             "library",
+            "hide show sidebar artists albums songs genres composers "
             "ocultar mostrar barra lateral artistas albuns musicas generos compositores",
         )
 
         restore_row = Adw.ActionRow(
-            title="Restaurar biblioteca padrão",
-            subtitle="Volta à ordem original e exibe todos os itens ocultos na barra lateral",
+            title=_("Reset Sidebar"),
+            subtitle=_("Restore default order and show all hidden items"),
         )
-        self._restore_sidebar_btn = Gtk.Button(label="Restaurar", valign=Gtk.Align.CENTER)
+        self._restore_sidebar_btn = Gtk.Button(label=_("Reset"), valign=Gtk.Align.CENTER)
         self._restore_sidebar_btn.connect("clicked", self._on_restore_sidebar_clicked)
         restore_row.add_suffix(self._restore_sidebar_btn)
         sidebar_group.add(restore_row)
-        self._register_searchable(restore_row, sidebar_group, "library", "restaurar ordem padrao ocultos")
+        self._register_searchable(
+            restore_row,
+            sidebar_group,
+            "library",
+            "reset restore default order hidden restaurar ordem padrao ocultos",
+        )
         self._sync_sidebar_prefs_ui()
         page.add(sidebar_group)
 
         # --- Tags & Library Maintenance group ---
-        tags_group = Adw.PreferencesGroup(title="Biblioteca, Tags e Manutenção")
+        tags_group = Adw.PreferencesGroup(title=_("Library and Tags"))
 
         self._auto_scan_row = Adw.SwitchRow(
-            title="Atualizar biblioteca automaticamente ao abrir",
-            subtitle="Verifica novas músicas no disco em segundo plano ao iniciar (desative em acervos muito grandes)",
+            title=_("Scan Library on Startup"),
+            subtitle=_("Check folders for new tracks in the background when opening Rondino"),
             active=self._prefs.auto_scan_on_startup,
         )
         self._auto_scan_row.connect(
@@ -403,11 +408,16 @@ class PreferencesDialog(Adw.Dialog):
             lambda r, _p: setattr(self._prefs, "auto_scan_on_startup", bool(r.get_active())),
         )
         tags_group.add(self._auto_scan_row)
-        self._register_searchable(self._auto_scan_row, tags_group, "library", "escanear atualizar abrir desempenho grande")
+        self._register_searchable(
+            self._auto_scan_row,
+            tags_group,
+            "library",
+            "scan update startup performance large library escanear atualizar abrir desempenho grande",
+        )
 
         self._write_tags_row = Adw.SwitchRow(
-            title="Gravar edições nos arquivos de áudio",
-            subtitle="Salva título, capa, letra e tags diretamente no .mp3/.flac/.m4a ao editar",
+            title=_("Write Edits to Audio Files"),
+            subtitle=_("Save metadata, cover art, and lyrics directly to audio files"),
             active=self._prefs.write_tags_to_files,
         )
         self._write_tags_row.connect(
@@ -415,11 +425,16 @@ class PreferencesDialog(Adw.Dialog):
             lambda r, _p: setattr(self._prefs, "write_tags_to_files", bool(r.get_active())),
         )
         tags_group.add(self._write_tags_row)
-        self._register_searchable(self._write_tags_row, tags_group, "library", "tags metadados gravar arquivo mp3 flac")
+        self._register_searchable(
+            self._write_tags_row,
+            tags_group,
+            "library",
+            "tags metadata write file mp3 flac m4a metadados gravar arquivo",
+        )
 
         self._copy_on_drop_row = Adw.SwitchRow(
-            title="Importar músicas ao arrastar para a janela",
-            subtitle="Copia faixas e letras (.lrc) para Rondino/Músicas/Artista/Álbum na pasta de músicas",
+            title=_("Copy Dropped Music to Library"),
+            subtitle=_("Organize dropped tracks and .lrc files inside Rondino's Music folder"),
             active=self._prefs.copy_on_drop,
         )
         self._copy_on_drop_row.connect(
@@ -431,20 +446,26 @@ class PreferencesDialog(Adw.Dialog):
             self._copy_on_drop_row,
             tags_group,
             "library",
-            "arrastar importar copiar pasta rondino musicas lrc biblioteca",
+            "drag drop import copy folder rondino music lrc library "
+            "arrastar importar copiar pasta musicas biblioteca",
         )
 
         if self._on_open_maintenance is not None:
             maint_row = Adw.ActionRow(
-                title="Manutenção da Biblioteca",
-                subtitle="Encontrar músicas duplicadas e limpar arquivos faltando",
+                title=_("Library Maintenance"),
+                subtitle=_("Find duplicate tracks and clean up missing files"),
                 activatable=True,
             )
             maint_row.add_prefix(Gtk.Image.new_from_icon_name("edit-find-replace-symbolic"))
             maint_row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
             maint_row.connect("activated", self._on_maintenance_clicked)
             tags_group.add(maint_row)
-            self._register_searchable(maint_row, tags_group, "library", "manutencao duplicadas faltando limpar")
+            self._register_searchable(
+                maint_row,
+                tags_group,
+                "library",
+                "maintenance duplicates missing clean manutencao duplicadas faltando ausentes limpar",
+            )
         page.add(tags_group)
 
         return page
@@ -476,16 +497,16 @@ class PreferencesDialog(Adw.Dialog):
     def _build_appearance_page(self) -> Adw.PreferencesPage:
         page = Adw.PreferencesPage(
             name="appearance",
-            title="Aparência",
+            title=_("Appearance"),
             icon_name="preferences-desktop-appearance-symbolic",
         )
 
-        appearance_group = Adw.PreferencesGroup(title="Aparência e Inicialização")
+        appearance_group = Adw.PreferencesGroup(title=_("Appearance and Startup"))
 
         self._startup_view_ids = [vid for vid, _lbl in STARTUP_VIEW_OPTIONS]
         self._startup_row = Adw.ComboRow(
-            title="Abrir ao iniciar",
-            subtitle="Seção da biblioteca exibida quando o Rondino é aberto",
+            title=_("Startup View"),
+            subtitle=_("Section shown when Rondino opens"),
             model=Gtk.StringList.new([lbl for _vid, lbl in STARTUP_VIEW_OPTIONS]),
         )
         cur_startup = self._prefs.startup_view
@@ -496,11 +517,16 @@ class PreferencesDialog(Adw.Dialog):
         )
         self._startup_row.connect("notify::selected", self._on_startup_view_changed)
         appearance_group.add(self._startup_row)
-        self._register_searchable(self._startup_row, appearance_group, "appearance", "inicio abrir startup")
+        self._register_searchable(
+            self._startup_row,
+            appearance_group,
+            "appearance",
+            "startup start view open inicio abrir",
+        )
 
         self._restore_session_row = Adw.SwitchRow(
-            title="Lembrar última música e fila ao fechar",
-            subtitle="Retoma a fila de reprodução e a faixa atual ao abrir o Rondino novamente",
+            title=_("Restore Playback Session"),
+            subtitle=_("Resume the last track and queue on startup"),
             active=self._prefs.restore_session_on_startup,
         )
         self._restore_session_row.connect(
@@ -508,61 +534,88 @@ class PreferencesDialog(Adw.Dialog):
             lambda r, _p: setattr(self._prefs, "restore_session_on_startup", bool(r.get_active())),
         )
         appearance_group.add(self._restore_session_row)
-        self._register_searchable(self._restore_session_row, appearance_group, "appearance", "sessao fila lembrar ultima")
+        self._register_searchable(
+            self._restore_session_row,
+            appearance_group,
+            "appearance",
+            "session queue resume last track sessao fila lembrar ultima",
+        )
 
         self._show_covers_row = Adw.SwitchRow(
-            title="Mostrar capa do álbum na lista de músicas",
-            subtitle="Quando desativado, exibe a numeração das faixas no lugar das miniaturas",
+            title=_("Show Album Covers in Track Lists"),
+            subtitle=_("Show track numbers instead when turned off"),
             active=self._prefs.show_track_covers,
         )
         self._show_covers_row.connect("notify::active", self._on_show_covers_toggled)
         appearance_group.add(self._show_covers_row)
-        self._register_searchable(self._show_covers_row, appearance_group, "appearance", "capa miniatura lista")
+        self._register_searchable(
+            self._show_covers_row,
+            appearance_group,
+            "appearance",
+            "cover artwork thumbnail list capa miniatura lista",
+        )
 
         self._animated_stage_row = Adw.SwitchRow(
-            title="Fundo animado em Tocando Agora",
-            subtitle="Move suavemente as cores da capa no fundo (desative para economizar bateria)",
+            title=_("Animated Now Playing Background"),
+            subtitle=_("Gently animate cover colors behind playback controls"),
             active=self._prefs.animated_stage_backdrop,
         )
         self._animated_stage_row.connect("notify::active", self._on_visual_pref_toggled)
         appearance_group.add(self._animated_stage_row)
-        self._register_searchable(self._animated_stage_row, appearance_group, "appearance", "animacao fundo tocando agora bateria")
+        self._register_searchable(
+            self._animated_stage_row,
+            appearance_group,
+            "appearance",
+            "animation animated backdrop now playing battery animacao fundo tocando agora bateria",
+        )
 
         self._quality_badges_row = Adw.SwitchRow(
-            title="Exibir selo de qualidade (Lossless / Hi-Res)",
-            subtitle="Mostra a identificação de áudio sem perda em faixas e álbuns compatíveis",
+            title=_("Audio Quality Badges"),
+            subtitle=_("Show Lossless and Hi-Res badges on compatible music"),
             active=self._prefs.show_audio_quality_badges,
         )
         self._quality_badges_row.connect("notify::active", self._on_visual_pref_toggled)
         appearance_group.add(self._quality_badges_row)
-        self._register_searchable(self._quality_badges_row, appearance_group, "appearance", "lossless hi-res flac selo qualidade")
+        self._register_searchable(
+            self._quality_badges_row,
+            appearance_group,
+            "appearance",
+            "lossless hi-res flac quality badge selo qualidade",
+        )
 
         self._rating_badges_row = Adw.SwitchRow(
-            title="Exibir selos de classificação (E / C)",
-            subtitle="Mostra os indicadores de conteúdo Explícito (E) e Limpo (C) ao lado dos títulos",
+            title=_("Content Rating Badges"),
+            subtitle=_("Show Explicit (E) and Clean (C) labels next to titles"),
             active=self._prefs.show_content_rating_badges,
         )
         self._rating_badges_row.connect("notify::active", self._on_visual_pref_toggled)
         appearance_group.add(self._rating_badges_row)
-        self._register_searchable(self._rating_badges_row, appearance_group, "appearance", "explicito explicit clean selo classificacao")
+        self._register_searchable(
+            self._rating_badges_row,
+            appearance_group,
+            "appearance",
+            "explicit clean content rating badge explicito selo classificacao",
+        )
         page.add(appearance_group)
 
-        bg_group = Adw.PreferencesGroup(title="Segundo Plano e Notificações")
+        bg_group = Adw.PreferencesGroup(title=_("Background and Notifications"))
         self._bg_play_row = Adw.SwitchRow(
-            title="Continuar tocando em segundo plano",
-            subtitle=(
-                "Ao fechar a janela, mantém a reprodução ativa e acessível "
-                "pelo painel de notificações do GNOME"
-            ),
+            title=_("Play in Background"),
+            subtitle=_("Keep playing after closing the window"),
             active=self._prefs.background_playback,
         )
         self._bg_play_row.connect("notify::active", self._on_background_playback_toggled)
         bg_group.add(self._bg_play_row)
-        self._register_searchable(self._bg_play_row, bg_group, "appearance", "segundo plano fechar janela background")
+        self._register_searchable(
+            self._bg_play_row,
+            bg_group,
+            "appearance",
+            "background close window playback segundo plano fechar janela",
+        )
 
         self._notif_row = Adw.SwitchRow(
-            title="Notificar ao trocar de música em segundo plano",
-            subtitle="Exibe uma notificação discreta do GNOME quando outra faixa começar fora da janela",
+            title=_("Track Change Notifications"),
+            subtitle=_("Show a notification when the track changes in the background"),
             active=self._prefs.desktop_notifications,
         )
         self._notif_row.connect(
@@ -570,7 +623,12 @@ class PreferencesDialog(Adw.Dialog):
             lambda r, _p: setattr(self._prefs, "desktop_notifications", bool(r.get_active())),
         )
         bg_group.add(self._notif_row)
-        self._register_searchable(self._notif_row, bg_group, "appearance", "notificacao alerta desktop aviso musica")
+        self._register_searchable(
+            self._notif_row,
+            bg_group,
+            "appearance",
+            "notification desktop alert track change notificacao alerta aviso musica",
+        )
         page.add(bg_group)
 
         return page
@@ -582,37 +640,47 @@ class PreferencesDialog(Adw.Dialog):
     def _build_audio_page(self) -> Adw.PreferencesPage:
         page = Adw.PreferencesPage(
             name="audio",
-            title="Áudio",
+            title=_("Audio"),
             icon_name="audio-volume-high-symbolic",
         )
 
-        # --- Group 1: Transições (Gapless & Crossfade) ---
+        # --- Group 1: Transitions (Gapless & Crossfade) ---
         transitions_group = Adw.PreferencesGroup(
-            title="Transições entre Faixas",
-            description="Controle como o Rondino passa de uma música para a próxima.",
+            title=_("Transitions"),
+            description=_("Choose how playback moves from one track to the next."),
         )
 
         self._gapless_row = Adw.SwitchRow(
-            title="Reprodução sem pausa",
-            subtitle="Emenda faixas consecutivas sem silêncio entre elas",
+            title=_("Gapless Playback"),
+            subtitle=_("Play consecutive tracks without silence between them"),
             active=self._prefs.gapless_playback,
         )
         self._gapless_row.connect("notify::active", self._on_gapless_toggled)
         transitions_group.add(self._gapless_row)
-        self._register_searchable(self._gapless_row, transitions_group, "audio", "gapless sem pausa")
+        self._register_searchable(
+            self._gapless_row,
+            transitions_group,
+            "audio",
+            "gapless silence pause sem pausa",
+        )
 
         self._crossfade_row = Adw.SwitchRow(
-            title="Transição suave",
-            subtitle="Mistura o final da faixa atual com o início da próxima",
+            title=_("Crossfade"),
+            subtitle=_("Blend the end of one track into the start of the next"),
             active=self._prefs.crossfade_enabled,
         )
         self._crossfade_row.connect("notify::active", self._on_crossfade_toggled)
         transitions_group.add(self._crossfade_row)
-        self._register_searchable(self._crossfade_row, transitions_group, "audio", "crossfade transicao suave")
+        self._register_searchable(
+            self._crossfade_row,
+            transitions_group,
+            "audio",
+            "crossfade smooth fade transition transicao suave",
+        )
 
         self._crossfade_dur_row = Adw.ActionRow(
-            title="Duração da transição",
-            subtitle="Tempo de sobreposição entre as músicas",
+            title=_("Crossfade Duration"),
+            subtitle=_("Overlap length between tracks"),
         )
         cf_box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
@@ -650,33 +718,42 @@ class PreferencesDialog(Adw.Dialog):
         cf_box.append(self._cf_value_lbl)
         self._crossfade_dur_row.add_suffix(cf_box)
         transitions_group.add(self._crossfade_dur_row)
-        self._register_searchable(self._crossfade_dur_row, transitions_group, "audio", "crossfade segundos duracao")
+        self._register_searchable(
+            self._crossfade_dur_row,
+            transitions_group,
+            "audio",
+            "crossfade seconds duration segundos duracao",
+        )
 
         self._sync_transition_sensitivity()
         page.add(transitions_group)
 
-        # --- Group 2: Nivelamento de Volume (Sound Check / ReplayGain) ---
+        # --- Group 2: Volume Normalization (Sound Check / ReplayGain) ---
         rg_group = Adw.PreferencesGroup(
-            title="Nivelamento de Volume",
-            description=(
-                "Usa tags ReplayGain embutidas nos arquivos (MP3, FLAC, Opus, OGG, M4A) "
-                "com limitador suave para manter o volume equilibrado sem distorção."
+            title=_("Volume Normalization"),
+            description=_(
+                "Uses embedded ReplayGain tags with a gentle limiter to keep volume consistent."
             ),
         )
 
         self._sound_check_row = Adw.SwitchRow(
-            title="Normalização de volume (ReplayGain)",
-            subtitle="Equilibra automaticamente músicas mais altas e mais baixas",
+            title=_("ReplayGain"),
+            subtitle=_("Automatically balance louder and quieter tracks"),
             active=self._prefs.sound_check,
         )
         self._sound_check_row.connect("notify::active", self._on_sound_check_toggled)
         rg_group.add(self._sound_check_row)
-        self._register_searchable(self._sound_check_row, rg_group, "audio", "replaygain volume normalizacao sound check")
+        self._register_searchable(
+            self._sound_check_row,
+            rg_group,
+            "audio",
+            "replaygain volume normalization sound check normalizacao",
+        )
 
         self._rg_mode_ids = [mid for mid, _lbl in REPLAYGAIN_MODES]
         self._rg_mode_row = Adw.ComboRow(
-            title="Modo ReplayGain",
-            subtitle="Escolha entre nivelar cada música ou manter a dinâmica do álbum",
+            title=_("ReplayGain Mode"),
+            subtitle=_("Normalize each track individually or preserve album dynamics"),
             model=Gtk.StringList.new([lbl for _mid, lbl in REPLAYGAIN_MODES]),
         )
         cur_rg = self._prefs.replaygain_mode
@@ -686,33 +763,43 @@ class PreferencesDialog(Adw.Dialog):
         self._rg_mode_row.set_sensitive(self._prefs.sound_check)
         self._rg_mode_row.connect("notify::selected", self._on_rg_mode_changed)
         rg_group.add(self._rg_mode_row)
-        self._register_searchable(self._rg_mode_row, rg_group, "audio", "replaygain faixa album")
+        self._register_searchable(
+            self._rg_mode_row,
+            rg_group,
+            "audio",
+            "replaygain track album faixa album",
+        )
         page.add(rg_group)
 
-        # --- Group 3: Equalizador (10 bandas ao vivo) ---
+        # --- Group 3: Equalizer (10 live bands) ---
         eq_group = Adw.PreferencesGroup(
-            title="Equalizador",
-            description="Ajuste em tempo real das 10 faixas de frequência (29 Hz a 15 kHz).",
+            title=_("Equalizer"),
+            description=_("10-band live frequency adjustment (29 Hz to 15 kHz)."),
         )
 
-        self._eq_reset_btn = Gtk.Button(label="Redefinir", valign=Gtk.Align.CENTER)
+        self._eq_reset_btn = Gtk.Button(label=_("Reset"), valign=Gtk.Align.CENTER)
         self._eq_reset_btn.add_css_class("flat")
-        self._eq_reset_btn.set_tooltip_text("Voltar todas as bandas para 0 dB (Plano)")
+        self._eq_reset_btn.set_tooltip_text(_("Reset all bands to 0 dB"))
         self._eq_reset_btn.connect("clicked", self._on_eq_reset_clicked)
         eq_group.set_header_suffix(self._eq_reset_btn)
 
         self._eq_enable_row = Adw.SwitchRow(
-            title="Ativar Equalizador",
-            subtitle="Aplica os ganhos das bandas ao áudio em reprodução",
+            title=_("Enable Equalizer"),
+            subtitle=_("Apply band gains to audio output"),
             active=self._prefs.eq_enabled,
         )
         self._eq_enable_row.connect("notify::active", self._on_eq_enabled_toggled)
         eq_group.add(self._eq_enable_row)
-        self._register_searchable(self._eq_enable_row, eq_group, "audio", "equalizador eq graves agudos bandas")
+        self._register_searchable(
+            self._eq_enable_row,
+            eq_group,
+            "audio",
+            "equalizer eq bass treble bands equalizador graves agudos bandas",
+        )
 
         self._eq_preset_ids = [pid for pid, _lbl, _vals in EQ_PRESETS]
         self._eq_preset_row = Adw.ComboRow(
-            title="Predefinição",
+            title=_("Preset"),
             model=Gtk.StringList.new([lbl for _pid, lbl, _vals in EQ_PRESETS]),
         )
         cur_preset = self._prefs.eq_preset
@@ -721,7 +808,12 @@ class PreferencesDialog(Adw.Dialog):
         )
         self._eq_preset_row.connect("notify::selected", self._on_eq_preset_selected)
         eq_group.add(self._eq_preset_row)
-        self._register_searchable(self._eq_preset_row, eq_group, "audio", "equalizador preset rock pop jazz grave voz")
+        self._register_searchable(
+            self._eq_preset_row,
+            eq_group,
+            "audio",
+            "equalizer preset rock pop jazz bass vocal equalizador predefinicao grave voz",
+        )
 
         # 10-band vertical slider strip inside a clean PreferencesRow
         eq_sliders_row = Adw.PreferencesRow(activatable=False, selectable=False)
@@ -786,34 +878,44 @@ class PreferencesDialog(Adw.Dialog):
 
         eq_sliders_row.set_child(self._eq_container)
         eq_group.add(eq_sliders_row)
-        self._register_searchable(eq_sliders_row, eq_group, "audio", "equalizador eq bandas frequencia hz db")
+        self._register_searchable(
+            eq_sliders_row,
+            eq_group,
+            "audio",
+            "equalizer eq bands frequency hz db equalizador bandas frequencia",
+        )
         self._sync_eq_sensitivity()
         page.add(eq_group)
 
-        # --- Group 4: Temporizador ---
+        # --- Group 4: Sleep Timer ---
         sleep_group = Adw.PreferencesGroup(
-            title="Temporizador",
-            description="Pausa a reprodução automaticamente com redução suave de volume.",
+            title=_("Sleep Timer"),
+            description=_("Pause playback automatically with a gentle fade-out."),
         )
 
         self._sleep_option_ids = [oid for oid, _lbl, _mins in SLEEP_TIMER_OPTIONS]
         self._sleep_row = Adw.ComboRow(
-            title="Pausar automaticamente",
+            title=_("Pause After"),
             model=Gtk.StringList.new([lbl for _oid, lbl, _mins in SLEEP_TIMER_OPTIONS]),
         )
         self._sleep_row.set_sensitive(self._player is not None)
         self._sleep_row.connect("notify::selected", self._on_sleep_option_selected)
         sleep_group.add(self._sleep_row)
-        self._register_searchable(self._sleep_row, sleep_group, "audio", "temporizador sleep timer dormir pausar")
+        self._register_searchable(
+            self._sleep_row,
+            sleep_group,
+            "audio",
+            "sleep timer pause stop fade temporizador dormir pausar",
+        )
 
         self._sleep_status_row = Adw.ActionRow(
-            title="Temporizador ativo",
+            title=_("Sleep timer active"),
             visible=False,
         )
         self._sleep_status_row.add_prefix(
             Gtk.Image.new_from_icon_name("alarm-symbolic")
         )
-        cancel_sleep_btn = Gtk.Button(label="Cancelar", valign=Gtk.Align.CENTER)
+        cancel_sleep_btn = Gtk.Button(label=_("Cancel"), valign=Gtk.Align.CENTER)
         cancel_sleep_btn.add_css_class("flat")
         cancel_sleep_btn.connect("clicked", self._on_cancel_sleep_clicked)
         self._sleep_status_row.add_suffix(cancel_sleep_btn)
@@ -824,22 +926,22 @@ class PreferencesDialog(Adw.Dialog):
         return page
 
     # ------------------------------------------------------------------
-    # Page 3: Serviços (Fontes Online + Busca Automática com Prévia)
+    # Page 3: Services (Online Sources + Batch Lookup with Preview)
     # ------------------------------------------------------------------
 
     def _build_services_page(self) -> Adw.PreferencesPage:
         page = Adw.PreferencesPage(
             name="services",
-            title="Serviços",
+            title=_("Services"),
             icon_name="network-server-symbolic",
         )
 
-        # --- Group 1: Fontes Online (efeito imediato, sem reiniciar) ---
+        # --- Group 1: Online Sources (immediate effect, no restart) ---
         providers_group = Adw.PreferencesGroup(
-            title="Fontes Online",
-            description=(
-                "Ative ou desative serviços gratuitos para buscar letras, capas, metadados "
-                "e fotos de artistas. As alterações valem na hora, sem precisar reiniciar."
+            title=_("Online Sources"),
+            description=_(
+                "Enable free services for lyrics, artwork, metadata, and artist bios. "
+                "Changes take effect immediately."
             ),
         )
 
@@ -847,50 +949,50 @@ class PreferencesDialog(Adw.Dialog):
             (
                 "service_betterlyrics",
                 "BetterLyrics",
-                "Letras sincronizadas palavra por palavra e por sílaba (estilo Apple Music)",
-                "betterlyrics letras palavra silaba karaoke sincronizadas",
+                _("Word- and syllable-synced lyrics"),
+                "betterlyrics lyrics word syllable karaoke synced letras palavra silaba sincronizadas",
             ),
             (
                 "service_unison",
                 "Unison (BetterLyrics)",
-                "Letras palavra por palavra mantidas pela comunidade (unison.betterlyrics.org)",
-                "unison betterlyrics comunidade letras palavra silaba karaoke",
+                _("Community word-synced lyrics (unison.betterlyrics.org)"),
+                "unison betterlyrics community lyrics word syllable karaoke comunidade letras palavra silaba",
             ),
             (
                 "service_lrcmux",
                 "LRCMUX",
-                "Agregador aberto de letras palavra por palavra e sincronizadas (lrcmux.dev)",
-                "lrcmux agregador letras palavra silaba karaoke sincronizadas",
+                _("Open aggregator for synced and word-synced lyrics (lrcmux.dev)"),
+                "lrcmux aggregator lyrics word syllable karaoke synced agregador letras palavra silaba sincronizadas",
             ),
             (
                 "service_lrclib",
                 "LRCLIB",
-                "Letras sincronizadas por linha e em texto sob demanda",
-                "lrclib letras sincronizadas texto",
+                _("Line-synced and plain lyrics on demand"),
+                "lrclib lyrics synced plain text letras sincronizadas texto",
             ),
             (
                 "service_deezer",
                 "Deezer",
-                "Fotos oficiais de artistas em alta resolução, capas de álbuns e metadados",
-                "deezer foto artista capa album metadados",
+                _("Artist photos, album covers, and metadata"),
+                "deezer artist photo cover album metadata foto artista capa metadados",
             ),
             (
                 "service_itunes",
                 "iTunes / Apple Music",
-                "Capas em alta qualidade, ano, gênero e classificação (E / C)",
-                "itunes apple music capa ano genero explicito",
+                _("High-resolution covers, year, genre, and content ratings"),
+                "itunes apple music cover year genre explicit capa ano genero explicito",
             ),
             (
                 "service_musicbrainz",
-                "MusicBrainz e Cover Art Archive",
-                "Enciclopédia aberta de metadados, lançamentos e capas oficiais",
-                "musicbrainz cover art archive capa metadados enciclopedia",
+                _("MusicBrainz and Cover Art Archive"),
+                _("Open music encyclopedia for releases and cover art"),
+                "musicbrainz cover art archive metadata releases capa metadados enciclopedia",
             ),
             (
                 "service_wikipedia",
-                "Wikipédia",
-                "Biografias de artistas em português",
-                "wikipedia biografia descricao artista portugues",
+                _("Wikipedia"),
+                _("Artist biographies"),
+                "wikipedia biography bio artist description biografia descricao artista",
             ),
         )
 
@@ -902,22 +1004,26 @@ class PreferencesDialog(Adw.Dialog):
             )
             sw.connect("notify::active", self._on_service_toggled, attr)
             providers_group.add(sw)
-            self._register_searchable(sw, providers_group, "services", f"servicos extensoes apis {keywords}")
+            self._register_searchable(
+                sw,
+                providers_group,
+                "services",
+                f"services extensions apis servicos extensoes {keywords}",
+            )
 
         page.add(providers_group)
 
-        # --- Group 2: Busca Automática na Biblioteca (com prévia antes de aplicar) ---
+        # --- Group 2: Batch Lookup (with preview before applying) ---
         batch_group = Adw.PreferencesGroup(
-            title="Busca Automática na Biblioteca",
-            description=(
-                "Procura informações faltando na sua biblioteca usando as fontes ativas acima "
-                "e exibe uma prévia para você escolher o que aplicar."
+            title=_("Batch Lookup"),
+            description=_(
+                "Find missing library details using enabled sources and preview before applying."
             ),
         )
 
         self._batch_artists_row = Adw.ActionRow(
-            title="Buscar fotos e biografias de artistas",
-            subtitle="Preenche foto oficial e biografia em português para artistas sem perfil",
+            title=_("Fetch Artist Photos and Biographies"),
+            subtitle=_("Fill in missing photos and biographies for your artists"),
             activatable=True,
         )
         self._batch_artists_row.add_prefix(Gtk.Image.new_from_icon_name("avatar-default-symbolic"))
@@ -928,12 +1034,13 @@ class PreferencesDialog(Adw.Dialog):
             self._batch_artists_row,
             batch_group,
             "services",
+            "fetch artists photo bio biography batch preview "
             "buscar artistas foto biografia automatico previa",
         )
 
         self._batch_albums_row = Adw.ActionRow(
-            title="Buscar capas e metadados de álbuns",
-            subtitle="Procura capas faltando, ano, gênero e classificação para seus álbuns",
+            title=_("Fetch Album Covers and Metadata"),
+            subtitle=_("Find missing covers, year, genre, and content ratings"),
             activatable=True,
         )
         self._batch_albums_row.add_prefix(Gtk.Image.new_from_icon_name("media-optical-symbolic"))
@@ -944,12 +1051,13 @@ class PreferencesDialog(Adw.Dialog):
             self._batch_albums_row,
             batch_group,
             "services",
+            "fetch albums covers metadata year genre batch preview "
             "buscar albuns capas metadados ano genero automatico previa",
         )
 
         self._batch_lyrics_row = Adw.ActionRow(
-            title="Buscar letras faltando e palavra por palavra",
-            subtitle="Procura letras faltando e aprimora letras comuns com sincronização por palavra/sílaba",
+            title=_("Fetch Missing and Word-Synced Lyrics"),
+            subtitle=_("Download missing lyrics and upgrade existing ones to word-synced"),
             activatable=True,
         )
         self._batch_lyrics_row.add_prefix(Gtk.Image.new_from_icon_name("rondino-lyrics-symbolic"))
@@ -960,7 +1068,8 @@ class PreferencesDialog(Adw.Dialog):
             self._batch_lyrics_row,
             batch_group,
             "services",
-            "buscar letras betterlyrics unison lrcmux lrclib palavra silaba karaoke sincronizadas automatico previa",
+            "fetch lyrics betterlyrics unison lrcmux lrclib word syllable karaoke synced batch preview "
+            "buscar letras palavra silaba sincronizadas automatico previa",
         )
 
         self._sync_services_batch_sensitivity()
@@ -1004,13 +1113,21 @@ class PreferencesDialog(Adw.Dialog):
         hidden = set(self._prefs.hidden_library_items)
         visible_count = total - len(hidden)
         if visible_count == total:
-            self._sidebar_expander.set_subtitle(f"Todos os {total} itens visíveis")
+            self._sidebar_expander.set_subtitle(
+                _("All {total} items visible").format(total=total)
+            )
         elif visible_count == 0:
-            self._sidebar_expander.set_subtitle("Todos os itens ocultos")
+            self._sidebar_expander.set_subtitle(_("All items hidden"))
         elif visible_count == 1:
-            self._sidebar_expander.set_subtitle(f"1 de {total} itens visível")
+            self._sidebar_expander.set_subtitle(
+                _("1 of {total} items visible").format(total=total)
+            )
         else:
-            self._sidebar_expander.set_subtitle(f"{visible_count} de {total} itens visíveis")
+            self._sidebar_expander.set_subtitle(
+                _("{count} of {total} items visible").format(
+                    count=visible_count, total=total
+                )
+            )
 
         is_default = (
             self._prefs.library_order == list(DEFAULT_LIBRARY_ORDER) and not hidden
@@ -1052,12 +1169,10 @@ class PreferencesDialog(Adw.Dialog):
         self._crossfade_dur_row.set_sensitive(cf_on)
         self._gapless_row.set_sensitive(not cf_on)
         if cf_on:
-            self._gapless_row.set_subtitle(
-                "Substituído temporariamente enquanto a transição suave estiver ligada"
-            )
+            self._gapless_row.set_subtitle(_("Disabled while crossfade is active"))
         else:
             self._gapless_row.set_subtitle(
-                "Emenda faixas consecutivas sem silêncio entre elas"
+                _("Play consecutive tracks without silence between them")
             )
 
     def _on_gapless_toggled(self, row: Adw.SwitchRow, _pspec: object) -> None:
@@ -1187,19 +1302,27 @@ class PreferencesDialog(Adw.Dialog):
         elif oid == "end-of-track":
             self._player.set_sleep_timer_end_of_track()
             self.add_toast(
-                Adw.Toast(title="Temporizador: pausar ao fim da faixa atual", use_markup=False, timeout=2)
+                Adw.Toast(
+                    title=_("Sleep timer: pause at end of track"),
+                    use_markup=False,
+                    timeout=2,
+                )
             )
         else:
             self._player.set_sleep_timer(mins)
             self.add_toast(
-                Adw.Toast(title=f"Temporizador definido para {lbl}", use_markup=False, timeout=2)
+                Adw.Toast(
+                    title=_("Sleep timer set for {duration}").format(duration=lbl),
+                    use_markup=False,
+                    timeout=2,
+                )
             )
 
     def _on_cancel_sleep_clicked(self, _btn: Gtk.Button) -> None:
         if self._player is not None:
             self._player.cancel_sleep_timer()
             self.add_toast(
-                Adw.Toast(title="Temporizador cancelado", use_markup=False, timeout=2)
+                Adw.Toast(title=_("Sleep timer canceled"), use_markup=False, timeout=2)
             )
 
     def _on_player_sleep_timer_changed(
@@ -1214,18 +1337,18 @@ class PreferencesDialog(Adw.Dialog):
         self._syncing_sleep_ui = True
         try:
             if end_of_track:
-                self._sleep_status_row.set_title("Pausará ao terminar a faixa atual")
+                self._sleep_status_row.set_title(_("Pausing at end of track"))
                 self._sleep_status_row.set_subtitle("")
                 self._sleep_status_row.set_visible(True)
                 if "end-of-track" in self._sleep_option_ids:
                     self._sleep_row.set_selected(self._sleep_option_ids.index("end-of-track"))
             elif remaining_sec > 0:
                 self._sleep_status_row.set_title(
-                    f"Pausando em {format_duration(remaining_sec)}"
+                    _("Pausing in {remaining}").format(
+                        remaining=format_duration(remaining_sec)
+                    )
                 )
-                self._sleep_status_row.set_subtitle(
-                    "O volume diminuirá suavemente nos últimos segundos"
-                )
+                self._sleep_status_row.set_subtitle(_("Volume will fade out gently"))
                 self._sleep_status_row.set_visible(True)
                 if self._player is not None:
                     preset_id = str(self._player.sleep_timer_preset_minutes)
@@ -1276,8 +1399,12 @@ class PreferencesDialog(Adw.Dialog):
         # Always show Rondino's own permanent managed library folder
         managed_dir = get_rondino_library_dir()
         managed_row = Adw.ActionRow(use_markup=False)
-        managed_row.set_title("Biblioteca do Rondino")
-        managed_row.set_subtitle(f"{_format_folder_subtitle(str(managed_dir))} • Sempre ativa")
+        managed_row.set_title(_("Rondino Library"))
+        managed_row.set_subtitle(
+            _("{path} • Always active").format(
+                path=_format_folder_subtitle(str(managed_dir))
+            )
+        )
         managed_row.add_prefix(Gtk.Image.new_from_icon_name("io.github.teteonauta.Rondino-symbolic"))
         self._folders_group.add(managed_row)
         self._rows.append(managed_row)
@@ -1285,16 +1412,18 @@ class PreferencesDialog(Adw.Dialog):
         folders = self._prefs.music_folders
         if not folders:
             empty_row = Adw.ActionRow(
-                title="Nenhuma pasta extra adicionada",
-                subtitle="O Rondino monitora apenas sua própria pasta acima. Adicione outras pastas se desejar.",
+                title=_("No extra folders added"),
+                subtitle=_("Rondino monitors its own folder above. Add more folders if needed."),
             )
             empty_row.add_prefix(Gtk.Image.new_from_icon_name("folder-symbolic"))
 
             default_dir = get_music_directory()
             restore_btn = Gtk.Button(
-                label=f"Usar {default_dir.name}",
+                label=_("Use {folder}").format(folder=default_dir.name),
                 valign=Gtk.Align.CENTER,
-                tooltip_text=f"Adicionar pasta padrão ({_format_folder_subtitle(str(default_dir))})",
+                tooltip_text=_("Add default folder ({path})").format(
+                    path=_format_folder_subtitle(str(default_dir))
+                ),
             )
             restore_btn.add_css_class("flat")
             restore_btn.connect("clicked", lambda _b: self._add_paths([str(default_dir)]))
@@ -1309,7 +1438,7 @@ class PreferencesDialog(Adw.Dialog):
             title = path.name or folder_str
             subtitle = _format_folder_subtitle(folder_str)
             if not path.is_dir():
-                subtitle = f"{subtitle} • Pasta não encontrada"
+                subtitle = _("{path} • Folder not found").format(path=subtitle)
 
             row = Adw.ActionRow(use_markup=False)
             row.set_title(title)
@@ -1318,7 +1447,7 @@ class PreferencesDialog(Adw.Dialog):
 
             remove_btn = Gtk.Button(
                 icon_name="user-trash-symbolic",
-                tooltip_text=f"Remover {title} da biblioteca",
+                tooltip_text=_("Remove {folder} from library").format(folder=title),
                 valign=Gtk.Align.CENTER,
             )
             remove_btn.add_css_class("flat")
@@ -1331,7 +1460,7 @@ class PreferencesDialog(Adw.Dialog):
 
     def _on_add_folders_clicked(self, _btn: Gtk.Button) -> None:
         dialog = Gtk.FileDialog(
-            title="Selecionar Pastas de Música",
+            title=_("Select Music Folders"),
             modal=True,
         )
         default_dir = get_music_directory()
@@ -1359,16 +1488,22 @@ class PreferencesDialog(Adw.Dialog):
     def _add_paths(self, paths: list[str]) -> None:
         added = self._prefs.add_music_folders(paths)
         if not added:
-            self.add_toast(Adw.Toast(title="Pasta já está na biblioteca", use_markup=False, timeout=2))
+            self.add_toast(
+                Adw.Toast(title=_("Folder already in library"), use_markup=False, timeout=2)
+            )
             return
         self._rebuild_folder_rows()
 
         def _on_scanned(count: int) -> None:
-            word = "faixa" if count == 1 else "faixas"
+            track_word = n_("track", "tracks", count)
             if len(added) == 1:
-                msg = f'Pasta "{Path(added[0]).name}" adicionada — {count} {word}'
+                msg = _('Added "{name}" — {count} {tracks}').format(
+                    name=Path(added[0]).name, count=count, tracks=track_word
+                )
             else:
-                msg = f"{len(added)} pastas adicionadas — {count} {word}"
+                msg = _("{folders} folders added — {count} {tracks}").format(
+                    folders=len(added), count=count, tracks=track_word
+                )
             self.add_toast(Adw.Toast(title=msg, use_markup=False, timeout=2))
 
         self._on_folders_changed(self._prefs.music_folders, _on_scanned)
@@ -1379,8 +1514,10 @@ class PreferencesDialog(Adw.Dialog):
         self._rebuild_folder_rows()
 
         def _on_scanned(count: int) -> None:
-            word = "faixa" if count == 1 else "faixas"
-            msg = f'Pasta "{Path(path_str).name}" removida — {count} {word}'
+            track_word = n_("track", "tracks", count)
+            msg = _('Removed "{name}" — {count} {tracks}').format(
+                name=Path(path_str).name, count=count, tracks=track_word
+            )
             self.add_toast(Adw.Toast(title=msg, use_markup=False, timeout=2))
 
         self._on_folders_changed(self._prefs.music_folders, _on_scanned)

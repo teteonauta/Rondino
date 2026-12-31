@@ -20,6 +20,7 @@ gi.require_version("GObject", "2.0")
 from gi.repository import Gio, GLib, GObject
 
 from rondino.content_rating import normalize_content_rating
+from rondino.i18n import _, n_
 from rondino.models import Album, Playlist, PlaylistFolder, Track, natural_sort_key
 from rondino.scanner import (
     ScanResult,
@@ -837,8 +838,8 @@ class LibraryManager(GObject.Object):
 
             favorites_pl = Playlist(
                 playlist_id="pl-favoritas",
-                name="Favoritas",
-                description="Suas músicas favoritas",
+                name=_("Favorites"),
+                description=_("Tracks you marked as favorites"),
                 cover_id="pl-favoritas",
                 cover_path="",
                 is_favorites=True,
@@ -1432,7 +1433,7 @@ class LibraryManager(GObject.Object):
         cover_path: str = "",
         initial_tracks: list[Track] | None = None,
     ) -> Playlist:
-        clean_name = name.strip() or f"Nova Playlist {self._playlist_counter}"
+        clean_name = name.strip() or _("New Playlist {num}").format(num=self._playlist_counter)
         playlist_id = f"pl-custom-{self._playlist_counter}"
         self._playlist_counter += 1
 
@@ -1486,7 +1487,7 @@ class LibraryManager(GObject.Object):
         cover_id: str = "",
         cover_path: str = "",
     ) -> Playlist:
-        clean_name = name.strip() or f"Playlist Inteligente {self._playlist_counter}"
+        clean_name = name.strip() or _("Smart Playlist {num}").format(num=self._playlist_counter)
         playlist_id = f"pl-smart-{self._playlist_counter}"
         self._playlist_counter += 1
 
@@ -1613,7 +1614,7 @@ class LibraryManager(GObject.Object):
         return self._folders_by_id.get(folder_id)
 
     def create_folder(self, name: str) -> PlaylistFolder:
-        clean_name = name.strip() or f"Nova Pasta {self._folder_counter}"
+        clean_name = name.strip() or _("New Folder {num}").format(num=self._folder_counter)
         folder_id = f"folder-{self._folder_counter}"
         self._folder_counter += 1
         folder = PlaylistFolder(folder_id=folder_id, name=clean_name, expanded=True)
@@ -1705,25 +1706,25 @@ class LibraryManager(GObject.Object):
                     uri_labels[uri] = label
 
         for trk in list(self.tracks):
-            _check_uri(trk.uri, "Biblioteca", f"{trk.title} — {trk.artist}")
+            _check_uri(trk.uri, _("Library"), f"{trk.title} — {trk.artist}")
 
         saved = self._read_playlists_state()
         for uri in saved.get("favorites", []):
             if isinstance(uri, str):
-                _check_uri(uri, "Favoritas")
+                _check_uri(uri, _("Favorites"))
         for item in saved.get("playlists", []):
             if isinstance(item, dict):
-                pl_name = str(item.get("name") or "Playlist")
+                pl_name = str(item.get("name") or _("Playlist"))
                 for uri in item.get("track_uris", []):
                     if isinstance(uri, str):
-                        _check_uri(uri, f'Playlist "{pl_name}"')
+                        _check_uri(uri, _('Playlist "{name}"').format(name=pl_name))
 
         meta_sections = (
-            ("tracks", "Metadados"),
-            ("play_counts", "Histórico"),
-            ("ratings", "Avaliações"),
-            ("skip_counts", "Pulos"),
-            ("playback_options", "Opções"),
+            ("tracks", _("Metadata")),
+            ("play_counts", _("History")),
+            ("ratings", _("Ratings")),
+            ("skip_counts", _("Skips")),
+            ("playback_options", _("Options")),
         )
         for key, label in meta_sections:
             mapping = self._meta_store.get(key)
@@ -1870,7 +1871,7 @@ class LibraryManager(GObject.Object):
         """Remove a track from Rondino's library, optionally trashing its file (+ .lrc sidecar)."""
         live = self._resolve_live_track(track)
         if not live.uri:
-            return False, "Faixa sem arquivo local associado"
+            return False, _("Track has no local file")
 
         local_path = uri_to_local_path(live.uri)
         was_managed = self.is_track_managed_by_rondino(live)
@@ -1882,7 +1883,7 @@ class LibraryManager(GObject.Object):
                     gfile.trash(None)
             except Exception as exc:
                 logger.warning("Falha ao mover %s para a lixeira: %s", live.uri, exc)
-                return False, f"Não foi possível mover para a Lixeira: {exc}"
+                return False, _("Could not move to Trash: {error}").format(error=exc)
 
             if local_path is not None:
                 lrc = self._find_sidecar_lrc(local_path)
@@ -1900,8 +1901,8 @@ class LibraryManager(GObject.Object):
                 self._meta_store["excluded_uris"] = [u for u in excl if u != live.uri]
             self.clean_missing_entries([live.uri])
             if was_managed:
-                return True, f'"{live.title}" removida da biblioteca'
-            return True, f'"{live.title}" movida para a Lixeira'
+                return True, _('"{title}" removed from library').format(title=live.title)
+            return True, _('"{title}" moved to Trash').format(title=live.title)
 
         # Keep file on disk: remember excluded URI so rescans don't re-add it
         excl_list = list(self._meta_store.get("excluded_uris", []))
@@ -1909,7 +1910,7 @@ class LibraryManager(GObject.Object):
             excl_list.append(live.uri)
             self._meta_store["excluded_uris"] = excl_list
         self.clean_missing_entries([live.uri])
-        return True, f'"{live.title}" removida da biblioteca (arquivo mantido)'
+        return True, _('"{title}" removed from library (file kept)').format(title=live.title)
 
     def remove_tracks_from_library(
         self, tracks: list[Track], *, trash_file: bool = False
@@ -1924,7 +1925,7 @@ class LibraryManager(GObject.Object):
                 unique_live.append(live)
 
         if not unique_live:
-            return 0, "Nenhuma faixa com arquivo local selecionada"
+            return 0, _("No local tracks selected")
 
         if len(unique_live) == 1:
             ok, msg = self.remove_track_from_library(unique_live[0], trash_file=trash_file)
@@ -1969,12 +1970,23 @@ class LibraryManager(GObject.Object):
 
             count = len(removed_uris)
             if count == 0:
-                return 0, "Não foi possível mover os arquivos para a Lixeira"
-            word = "música" if count == 1 else "músicas"
-            suffix = f" ({failed_count} com erro)" if failed_count else ""
+                return 0, _("Could not move files to Trash")
             if all_managed:
-                return count, f"{count} {word} removidas da biblioteca{suffix}"
-            return count, f"{count} {word} movidas para a Lixeira{suffix}"
+                msg = n_(
+                    "{count} track removed from library",
+                    "{count} tracks removed from library",
+                    count,
+                ).format(count=count)
+            else:
+                msg = n_(
+                    "{count} track moved to Trash",
+                    "{count} tracks moved to Trash",
+                    count,
+                ).format(count=count)
+            if failed_count:
+                err_part = _("{count} failed").format(count=failed_count)
+                msg = f"{msg} ({err_part})"
+            return count, msg
 
         # Keep files on disk: add all URIs to excluded_uris and clean once
         excl_list = list(self._meta_store.get("excluded_uris", []))
@@ -1987,8 +1999,12 @@ class LibraryManager(GObject.Object):
         self._meta_store["excluded_uris"] = excl_list
         self.clean_missing_entries(removed_uris)
         count = len(removed_uris)
-        word = "música" if count == 1 else "músicas"
-        return count, f"{count} {word} removidas da biblioteca (arquivos mantidos)"
+        msg = n_(
+            "{count} track removed from library (files kept)",
+            "{count} tracks removed from library (files kept)",
+            count,
+        ).format(count=count)
+        return count, msg
 
     def trash_track_file(self, track: Track) -> tuple[bool, str]:
         """Safely move a track's audio file to the system Trash and remove it from the library."""
@@ -2349,8 +2365,8 @@ class LibraryManager(GObject.Object):
                 raw_artist = (meta_track.album_artist or meta_track.artist or "").strip()
                 raw_album = (meta_track.album or "").strip()
 
-            safe_artist = self._sanitize_folder_component(raw_artist, "Artista Desconhecido")
-            safe_album = self._sanitize_folder_component(raw_album, "Álbum Desconhecido")
+            safe_artist = self._sanitize_folder_component(raw_artist, _("Unknown Artist"))
+            safe_album = self._sanitize_folder_component(raw_album, _("Unknown Album"))
 
             target_dir = managed_root / safe_artist / safe_album
             try:
@@ -2477,7 +2493,7 @@ class LibraryManager(GObject.Object):
 
         playlist = self.create_playlist(
             name=name,
-            description=f"Importada de {src_path.name}",
+            description=_("Imported from {filename}").format(filename=src_path.name),
             initial_tracks=matched,
         )
         return playlist, len(matched), missing

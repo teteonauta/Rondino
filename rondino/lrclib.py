@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 
 from rondino import VERSION
+from rondino.i18n import _
 from rondino.models import Track
 from rondino.scanner import format_lrc_rich, parse_lrc_rich, parse_ttml_lyrics
 
@@ -36,10 +37,10 @@ class LyricsCandidate:
     @property
     def sync_label(self) -> str:
         if self.synced_lrc and self.is_word_synced:
-            return "Palavra por palavra"
+            return _("Word-by-word")
         if self.synced_lrc:
-            return "Sincronizada"
-        return "Texto"
+            return _("Synced")
+        return _("Plain text")
 
 logger = logging.getLogger(__name__)
 
@@ -318,10 +319,10 @@ def fetch_lyrics_online_detailed(
     duration = int(track.duration or 0)
 
     if not title:
-        return "", "", "", False, "A faixa precisa de título para buscar a letra."
+        return "", "", "", False, _("Track needs a title to search for lyrics.")
 
     if not (use_betterlyrics or use_unison or use_lrcmux or use_lrclib):
-        return "", "", "", False, "Ative ao menos uma fonte de letras em Configurações → Serviços."
+        return "", "", "", False, _("Enable a lyrics source in Preferences → Services.")
 
     best_line: tuple[str, str] | None = None  # (synced_lrc, source_name)
     best_plain: tuple[str, str] | None = None  # (plain_text, source_name)
@@ -343,7 +344,7 @@ def fetch_lyrics_online_detailed(
                 "",
                 source_name,
                 True,
-                f"Letra palavra por palavra encontrada via {source_name}.",
+                _("Word-synced lyrics found via {source}.").format(source=source_name),
             )
         if synced and best_line is None:
             best_line = (synced, source_name)
@@ -352,13 +353,25 @@ def fetch_lyrics_online_detailed(
 
     if best_line is not None:
         synced_txt, src = best_line
-        return synced_txt, "", src, False, f"Letra sincronizada encontrada via {src}."
+        return (
+            synced_txt,
+            "",
+            src,
+            False,
+            _("Synced lyrics found via {source}.").format(source=src),
+        )
 
     if best_plain is not None:
         plain_txt, src = best_plain
-        return "", plain_txt, src, False, f"Letra em texto encontrada via {src}."
+        return (
+            "",
+            plain_txt,
+            src,
+            False,
+            _("Plain lyrics found via {source}.").format(source=src),
+        )
 
-    return "", "", "", False, "Nenhuma letra encontrada para esta faixa nas fontes ativas."
+    return "", "", "", False, _("No lyrics found for this track.")
 
 
 def _build_lyrics_preview(synced_lrc: str, plain_lyrics: str) -> tuple[str, int]:
