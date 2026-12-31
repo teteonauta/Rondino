@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rondino — Local Music Player for GNOME</title>
+  <meta name="description" content="A native local music player and library manager for GNOME built with GTK 4, Libadwaita, and GStreamer." />
+  <meta property="og:title" content="Rondino — Local Music Player for GNOME" />
+  <meta property="og:description" content="Gapless playback, equalizer, smart playlists, synchronized lyrics, and full library organization in a native GTK 4 and Libadwaita interface." />
+  <meta property="og:image" content="https://teteonauta.github.io/Rondino/screenshots/01-home.png" />
+  <meta property="og:type" content="website" />
+  <meta name="theme-color" content="#3584e4" />
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script>
+    (function () {
+      var saved = localStorage.getItem("rondino-site-theme");
+      var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      var theme = saved || (prefersDark ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+</head>
+<body>
+  <!-- GNOME-style Header Bar -->
+  <header class="topbar" role="banner">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand" aria-label="Rondino Home">
+        <img src="assets/icon.png" alt="" width="28" height="28" class="brand-icon" />
+        <span class="brand-name">Rondino</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#highlights" data-i18n="nav.features">Features</a>
+        <a href="#gallery" data-i18n="nav.gallery">Screenshots</a>
+        <a href="#install" data-i18n="nav.install">Download</a>
+        <a href="https://github.com/teteonauta/Rondino/wiki" target="_blank" rel="noopener" data-i18n="nav.wiki">Wiki</a>
+        <a href="https://github.com/teteonauta/Rondino" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="lang-toggle" class="icon-pill" type="button" aria-label="Switch language" title="Switch language">
+          <span id="lang-label">PT</span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle light and dark theme" title="Toggle theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero (apps.gnome.org + os.gnome.org style) -->
+    <section class="hero">
+      <div class="hero-backdrop" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="hero-app-icon-wrap">
+          <img src="assets/icon.png" alt="Rondino application icon" width="112" height="112" class="hero-app-icon" />
+        </div>
+
+        <div class="hero-meta-pill">
+          <span class="meta-dot" aria-hidden="true"></span>
+          <span data-i18n="hero.badge">Version 1.0.0 · GTK 4 &amp; Libadwaita</span>
+        </div>
+
+        <h1 class="hero-title">Rondino</h1>
+        <p class="hero-subtitle" data-i18n="hero.subtitle">
+          A native local music player and library manager for GNOME.
+        </p>
+
+        <div class="hero-cta">
+          <a href="#install" class="btn btn-suggested">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span data-i18n="hero.download">Download v1.0.0</span>
+          </a>
+          <a href="https://github.com/teteonauta/Rondino" target="_blank" rel="noopener" class="btn btn-pill">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/>
+            </svg>
+            <span data-i18n="hero.source">View Source</span>
+          </a>
+          <a href="https://github.com/teteonauta/Rondino/wiki" target="_blank" rel="noopener" class="btn btn-pill">
+            <span data-i18n="hero.docs">Read Wiki</span>
+          </a>
+        </div>
+
+        <!-- Interactive GNOME Window Showcase (follows page light/dark theme) -->
+        <div class="hero-showcase">
+          <div class="adw-toggle-group" role="tablist" aria-label="Application views">
+            <button class="adw-toggle is-active" type="button" role="tab" aria-selected="true" data-view="home" data-i18n="showcase.home">Home</button>
+            <button class="adw-toggle" type="button" role="tab" aria-selected="false" data-view="now-playing" data-i18n="showcase.nowPlaying">Now Playing</button>
+            <button class="adw-toggle" type="button" role="tab" aria-selected="false" data-view="album" data-i18n="showcase.album">Album</button>
+            <button class="adw-toggle" type="button" role="tab" aria-selected="false" data-view="artists" data-i18n="showcase.artists">Artists</button>
+            <button class="adw-toggle" type="button" role="tab" aria-selected="false" data-view="preferences" data-i18n="showcase.preferences">Preferences</button>
+          </div>
+
+          <div class="window-frame">
+            <img
+              id="hero-preview-img"
+              src="screenshots/01-home.png"
+              alt="Rondino Home dashboard"
+              width="1280"
+              height="800"
+              class="window-img"
+            />
+          </div>
+          <p class="showcase-caption" id="hero-preview-caption" data-i18n="showcase.caption.home">
+            Home dashboard with listening summary, top picks, and 10 locally generated personalized mixes.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Animated Feature Highlights (os.gnome.org / GNOME Release Notes style) -->
+    <section id="highlights" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title" data-i18n="highlights.title">Designed for listening</h2>
+          <p class="section-lead" data-i18n="highlights.lead">
+            Every view follows Libadwaita conventions while giving your local music collection the tools it needs.
+          </p>
+        </div>
+
+        <div class="feature-rows">
+          <!-- Row 1: Now Playing & Synced Lyrics -->
+          <article class="feature-row reveal">
+            <div class="feature-media">
+              <div class="window-frame window-frame-demo">
+                <img
+                  src="assets/demos/now-playing.webp"
+                  alt="Animated preview of Rondino Now Playing view with synchronized lyrics"
+                  width="960"
+                  height="600"
+                  loading="lazy"
+                  class="window-img"
+                />
+              </div>
+            </div>
+            <div class="feature-copy">
+              <span class="feature-kicker kicker-blue" data-i18n="hl1.kicker">Now Playing</span>
+              <h3 data-i18n="hl1.title">Lyrics that move with the music</h3>
+              <p data-i18n="hl1.body">
+                Open Now Playing in a window or fullscreen (F11) with high-resolution artwork, an adaptive backdrop extracted from the album cover, and centered lyrics. Rondino supports word- and syllable-synced lyrics (Enhanced LRC and TTML), standard line-synced .lrc files, and plain text.
+              </p>
+              <ul class="feature-list">
+                <li data-i18n="hl1.li1">Auto-hiding top bar in fullscreen mode</li>
+                <li data-i18n="hl1.li2">Side-by-side Up Next queue with recent playback history</li>
+                <li data-i18n="hl1.li3">Lossless and Hi-Res audio badges with sample rate details</li>
+              </ul>
+            </div>
+          </article>
+
+          <!-- Row 2: Library & Home -->
+          <article class="feature-row feature-row-reverse reveal">
+            <div class="feature-media">
+              <div class="window-frame window-frame-demo">
+                <img
+                  src="assets/demos/navigation.webp"
+                  alt="Animated preview of Rondino Home, Albums, Album Detail, and Artists views"
+                  width="960"
+                  height="600"
+                  loading="lazy"
+                  class="window-img"
+                />
+              </div>
+            </div>
+            <div class="feature-copy">
+              <span class="feature-kicker kicker-teal" data-i18n="hl2.kicker">Library</span>
+              <h3 data-i18n="hl2.title">Your collection, neatly organized</h3>
+              <p data-i18n="hl2.body">
+                Browse by Recently Added, Artists, Albums, Songs, Genres, and Composers — or start from the Home dashboard with 10 mixes generated locally from your listening habits. Reorder or hide sidebar sections and pick your preferred grid size per view.
+              </p>
+              <ul class="feature-list">
+                <li data-i18n="hl2.li1">Multi-selection with Ctrl, Shift, or drag to batch queue or remove</li>
+                <li data-i18n="hl2.li2">Drop files or folders onto the window to copy into Rondino's managed folder</li>
+                <li data-i18n="hl2.li3">Built for large collections with responsive virtualized views</li>
+              </ul>
+            </div>
+          </article>
+
+          <!-- Row 3: Audio Engine & Equalizer -->
+          <article class="feature-row reveal">
+            <div class="feature-media">
+              <div class="window-frame window-frame-demo">
+                <img
+                  src="assets/demos/audio-eq.webp"
+                  alt="Animated preview of Rondino 10-band equalizer and Preferences tabs"
+                  width="960"
+                  height="600"
+                  loading="lazy"
+                  class="window-img"
+                />
+              </div>
+            </div>
+            <div class="feature-copy">
+              <span class="feature-kicker kicker-purple" data-i18n="hl3.kicker">Audio Engine</span>
+              <h3 data-i18n="hl3.title">Gapless playback and live equalization</h3>
+              <p data-i18n="hl3.body">
+                Powered by a dual-deck GStreamer pipeline with true gapless transitions, configurable equal-power crossfade, ReplayGain normalization, and a 10-band live equalizer from 29 Hz to 15 kHz.
+              </p>
+              <ul class="feature-list">
+                <li data-i18n="hl3.li1">Track or album ReplayGain mode with a soft limiter</li>
+                <li data-i18n="hl3.li2">Per-track start/end times, remember position, and skip when shuffling</li>
+                <li data-i18n="hl3.li3">Sleep timer by duration or end of current track</li>
+              </ul>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- GNOME Circle-style Feature Cards Grid -->
+    <section class="section section-tinted">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title" data-i18n="grid.title">Everything local music needs</h2>
+          <p class="section-lead" data-i18n="grid.lead">
+            Optional online metadata, real tag writing, smart playlists, and full GNOME desktop integration.
+          </p>
+        </div>
+
+        <div class="cards-grid">
+          <article class="adw-card reveal">
+            <div class="card-icon-badge badge-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+              </svg>
+            </div>
+            <h3 data-i18n="card1.title">Smart Playlists &amp; Folders</h3>
+            <p data-i18n="card1.body">
+              Group playlists into folders, reorder tracks with drag and drop, or create dynamic Smart Playlists by rating, plays, skips, genre, year, codec, and Lossless/Hi-Res quality.
+            </p>
+          </article>
+
+          <article class="adw-card reveal">
+            <div class="card-icon-badge badge-teal" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="2" y1="12" x2="22" y2="12"></line>
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+              </svg>
+            </div>
+            <h3 data-i18n="card2.title">Optional Online Services</h3>
+            <p data-i18n="card2.body">
+              Enable free sources for lyrics (BetterLyrics, Unison, LRCMUX, LRCLIB), artwork and tags (iTunes, Deezer, MusicBrainz), and artist bios (Wikipedia) — always with a preview before applying.
+            </p>
+          </article>
+
+          <article class="adw-card reveal">
+            <div class="card-icon-badge badge-purple" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+                <line x1="7" y1="7" x2="7.01" y2="7"></line>
+              </svg>
+            </div>
+            <h3 data-i18n="card3.title">Direct Audio Tag Writing</h3>
+            <p data-i18n="card3.body">
+              Edit single tracks or batch-edit whole albums — titles, covers, lyrics, star ratings, and Explicit/Clean labels — and save changes directly back into .mp3, .flac, .m4a, .ogg, and .opus files.
+            </p>
+          </article>
+
+          <article class="adw-card reveal">
+            <div class="card-icon-badge badge-green" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13"></path>
+                <circle cx="6" cy="18" r="3"></circle>
+                <circle cx="18" cy="16" r="3"></circle>
+              </svg>
+            </div>
+            <h3 data-i18n="card4.title">Lossless &amp; Hi-Res Aware</h3>
+            <p data-i18n="card4.body">
+              Detects codec, bit depth, and sample rate automatically, surfacing clean Lossless and Hi-Res badges in Now Playing, Track Info, and Smart Playlist rules.
+            </p>
+          </article>
+
+          <article class="adw-card reveal">
+            <div class="card-icon-badge badge-orange" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
+              </svg>
+            </div>
+            <h3 data-i18n="card5.title">Library Maintenance</h3>
+            <p data-i18n="card5.body">
+              Locate duplicate tracks, clean up references to files moved or deleted from disk, and import or export standard .m3u and .m3u8 playlists.
+            </p>
+          </article>
+
+          <article class="adw-card reveal">
+            <div class="card-icon-badge badge-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                <line x1="8" y1="21" x2="16" y2="21"></line>
+                <line x1="12" y1="17" x2="12" y2="21"></line>
+              </svg>
+            </div>
+            <h3 data-i18n="card6.title">Native GNOME Desktop</h3>
+            <p data-i18n="card6.body">
+              Follows your system light/dark style, accent color, and language (English &amp; Portuguese). Includes MPRIS2 controls, background playback, notifications, and file manager opening.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screenshots Gallery with Lightbox -->
+    <section id="gallery" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title" data-i18n="gallery.title">Screenshots</h2>
+          <p class="section-lead" data-i18n="gallery.lead">
+            Click any screen to view it at full size.
+          </p>
+        </div>
+
+        <div class="gallery-grid" id="gallery-grid">
+          <button type="button" class="gallery-item reveal" data-idx="0">
+            <img src="screenshots/01-home.png" data-dark="screenshots/01-home.png" data-light="assets/light/01-home.png" alt="Home view" loading="lazy" />
+            <span data-i18n="gal.home">Home Dashboard</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="1">
+            <img src="screenshots/02-home-mixes.png" data-dark="screenshots/02-home-mixes.png" data-light="screenshots/02-home-mixes.png" alt="Personalized mixes and top artists" loading="lazy" />
+            <span data-i18n="gal.mixes">Personalized Mixes</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="2">
+            <img src="screenshots/03-now-playing.png" data-dark="screenshots/03-now-playing.png" data-light="assets/light/03-now-playing.png" alt="Now Playing with synchronized lyrics" loading="lazy" />
+            <span data-i18n="gal.nowPlaying">Now Playing &amp; Lyrics</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="3">
+            <img src="screenshots/04-album-detail.png" data-dark="screenshots/04-album-detail.png" data-light="assets/light/04-album-detail.png" alt="Album detail view" loading="lazy" />
+            <span data-i18n="gal.album">Album Detail</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="4">
+            <img src="screenshots/05-artists.png" data-dark="screenshots/05-artists.png" data-light="assets/light/05-artists.png" alt="Artists view" loading="lazy" />
+            <span data-i18n="gal.artists">Artists</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="5">
+            <img src="screenshots/06-albums-grid.png" data-dark="screenshots/06-albums-grid.png" data-light="assets/light/06-albums-grid.png" alt="Albums grid" loading="lazy" />
+            <span data-i18n="gal.albums">Albums Grid</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="6">
+            <img src="screenshots/07-preferences.png" data-dark="screenshots/07-preferences.png" data-light="assets/light/07-preferences.png" alt="Preferences dialog" loading="lazy" />
+            <span data-i18n="gal.prefs">Preferences</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="7">
+            <img src="screenshots/08-audio-eq.png" data-dark="screenshots/08-audio-eq.png" data-light="screenshots/08-audio-eq.png" alt="Audio and 10-band equalizer" loading="lazy" />
+            <span data-i18n="gal.eq">Audio &amp; Equalizer</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="8">
+            <img src="screenshots/09-services.png" data-dark="screenshots/09-services.png" data-light="screenshots/09-services.png" alt="Optional online services" loading="lazy" />
+            <span data-i18n="gal.services">Online Services</span>
+          </button>
+          <button type="button" class="gallery-item reveal" data-idx="9">
+            <img src="screenshots/10-smart-playlist.png" data-dark="screenshots/10-smart-playlist.png" data-light="screenshots/10-smart-playlist.png" alt="Smart Playlist editor" loading="lazy" />
+            <span data-i18n="gal.smart">Smart Playlists</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download & Install (apps.gnome.org style) -->
+    <section id="install" class="section section-tinted">
+      <div class="container container-narrow">
+        <div class="section-header">
+          <h2 class="section-title" data-i18n="install.title">Get Rondino</h2>
+          <p class="section-lead" data-i18n="install.lead">
+            Prebuilt packages for Linux are available on GitHub Releases, or run directly from source.
+          </p>
+        </div>
+
+        <div class="install-card">
+          <div class="adw-toggle-group install-tabs" role="tablist" aria-label="Installation method">
+            <button class="adw-toggle is-active" type="button" role="tab" aria-selected="true" data-install="flatpak">Flatpak</button>
+            <button class="adw-toggle" type="button" role="tab" aria-selected="false" data-install="rpm">Fedora (RPM)</button>
+            <button class="adw-toggle" type="button" role="tab" aria-selected="false" data-install="deb">Ubuntu / Debian</button>
+            <button class="adw-toggle" type="button" role="tab" aria-selected="false" data-install="source" data-i18n="install.sourceTab">Source</button>
+          </div>
+
+          <div class="install-panel" id="install-panel">
+            <div class="install-top-row">
+              <div>
+                <h3 id="install-heading">Flatpak</h3>
+                <p id="install-desc" data-i18n="install.flatpakDesc">Works across Linux distributions using the GNOME 48 runtime.</p>
+              </div>
+              <a id="install-dl-btn" href="https://github.com/teteonauta/Rondino/releases/download/v1.0.0/rondino-1.0.0-x86_64.flatpak" class="btn btn-suggested btn-sm">
+                <span id="install-dl-label" data-i18n="install.downloadFlatpak">Download .flatpak</span>
+              </a>
+            </div>
+
+            <div class="code-box">
+              <pre><code id="install-cmd">flatpak install rondino-1.0.0-x86_64.flatpak
+flatpak run io.github.teteonauta.Rondino</code></pre>
+              <button id="copy-cmd" class="copy-btn" type="button" data-i18n="install.copy">Copy</button>
+            </div>
+          </div>
+
+          <div class="install-footer-links">
+            <a href="https://github.com/teteonauta/Rondino/releases/tag/v1.0.0" target="_blank" rel="noopener" data-i18n="install.allAssets">
+              View all v1.0.0 release assets &amp; SHA-256 checksums →
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Minimal GNOME-style Footer -->
+  <footer class="footer" role="contentinfo">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/icon.png" alt="" width="24" height="24" />
+        <div>
+          <strong>Rondino</strong>
+          <p data-i18n="footer.note">Free software under GPL-3.0-or-later · Built with GTK 4, Libadwaita, and GStreamer.</p>
+        </div>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/teteonauta/Rondino/releases" target="_blank" rel="noopener" data-i18n="footer.releases">Releases</a>
+        <a href="https://github.com/teteonauta/Rondino/wiki" target="_blank" rel="noopener" data-i18n="footer.wiki">Wiki</a>
+        <a href="https://github.com/teteonauta/Rondino/issues" target="_blank" rel="noopener" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/teteonauta/Rondino" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Fullscreen Screenshot Lightbox -->
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview" hidden>
+    <button id="lb-close" class="lb-btn lb-close" type="button" aria-label="Close">✕</button>
+    <button id="lb-prev" class="lb-btn lb-prev" type="button" aria-label="Previous">‹</button>
+    <figure class="lb-figure">
+      <img id="lb-img" src="" alt="" />
+      <figcaption id="lb-caption"></figcaption>
+    </figure>
+    <button id="lb-next" class="lb-btn lb-next" type="button" aria-label="Next">›</button>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
