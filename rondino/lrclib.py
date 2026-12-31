@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import json
 import logging
 import urllib.error
@@ -11,6 +13,33 @@ import urllib.request
 from rondino import VERSION
 from rondino.models import Track
 from rondino.scanner import format_lrc_rich, parse_lrc_rich, parse_ttml_lyrics
+
+
+@dataclass
+class LyricsCandidate:
+    """Single lyrics result returned by an online provider for user selection."""
+
+    source: str  # "BetterLyrics" | "Unison" | "LRCMUX" | "LRCLIB"
+    title: str
+    artist: str
+    album: str
+    synced_lrc: str = ""
+    plain_lyrics: str = ""
+    is_word_synced: bool = False
+    preview_text: str = ""
+    line_count: int = 0
+
+    @property
+    def raw_text(self) -> str:
+        return self.synced_lrc if self.synced_lrc else self.plain_lyrics
+
+    @property
+    def sync_label(self) -> str:
+        if self.synced_lrc and self.is_word_synced:
+            return "Palavra por palavra"
+        if self.synced_lrc:
+            return "Sincronizada"
+        return "Texto"
 
 logger = logging.getLogger(__name__)
 
@@ -330,6 +359,183 @@ def fetch_lyrics_online_detailed(
         return "", plain_txt, src, False, f"Letra em texto encontrada via {src}."
 
     return "", "", "", False, "Nenhuma letra encontrada para esta faixa nas fontes ativas."
+
+
+def _build_lyrics_preview(synced_lrc: str, plain_lyrics: str) -> tuple[str, int]:
+    """Return a clean human-readable multi-line preview and total line count."""
+    if synced_lrc:
+        s_lines, _w_lines, _p = parse_lrc_rich(synced_lrc)
+        clean_lines = [txt.strip() for _ts, txt in s_lines if txt.strip()]
+    else:
+        clean_lines = [ln.strip() for ln in plain_lyrics.splitlines() if ln.strip()]
+    return "\n".join(clean_lines), len(clean_lines)
+
+
+def _fetch_lrclib_candidates(
+    title: str, artist: str, album: str, duration: int, timeout: float, limit: int = 4
+) -> list[LyricsCandidate]:
+    """Fetch multiple distinct candidates from LRCLIB (/api/get + /api/search)."""
+    out: list[LyricsCandidate] = []
+    seen_sigs: set[str] = set()
+
+    def _add(item: dict) -> None:
+        synced = str(item.get("syncedLyrics") or "").strip()
+        plain = str(item.get("plainLyrics") or "").strip()
+        if not synced and not plain:
+            return
+        is_word = False
+        if synced:
+            s_lines, w_lines, _p = parse_lrc_rich(synced)
+            synced = format_lrc_rich(s_lines, w_lines) if s_lines else synced
+            is_word = any(bool(w) for w in w_lines)
+            plain = ""
+        preview, count = _build_lyrics_preview(synced, plain)
+        sig = f"{bool(synced)}|{preview[:160].casefold()}"
+        if not preview or sig in seen_sigs:
+            return
+        seen_sigs.add(sig)
+        out.append(
+            LyricsCandidate(
+                source="LRCLIB",
+                title=str(item.get("trackName") or title).strip() or title,
+                artist=str(item.get("artistName") or artist).strip() or artist,
+                album=str(item.get("albumName") or album).strip(),
+                synced_lrc=synced,
+                plain_lyrics=plain,
+                is_word_synced=is_word,
+                preview_text=preview,
+                line_count=count,
+            )
+        )
+
+    if artist:
+        params: dict[str, str] = {"track_name": title, "artist_name": artist}
+        if album:
+            params["album_name"] = album
+        if duration > 0:
+            params["duration"] = str(duration)
+        try:
+            payload = _request_json(
+                f"{_LRCLIB_GET_URL}?{urllib.parse.urlencode(params)}", timeout=timeout
+            )
+            if isinstance(payload, dict):
+                _add(payload)
+        except Exception:
+            pass
+
+    search_params: dict[str, str] = {"track_name": title}
+    if artist:
+        search_params["artist_name"] = artist
+    try:
+        results = _request_json(
+            f"{_LRCLIB_SEARCH_URL}?{urllib.parse.urlencode(search_params)}",
+            timeout=timeout,
+        )
+        if isinstance(results, list):
+            valid = [
+                it
+                for it in results
+                if isinstance(it, dict)
+                and (
+                    str(it.get("syncedLyrics") or "").strip()
+                    or str(it.get("plainLyrics") or "").strip()
+                )
+            ]
+            valid.sort(
+                key=lambda item: (
+                    0 if str(item.get("syncedLyrics") or "").strip() else 1,
+                    abs(float(item.get("duration") or 0) - duration)
+                    if (duration > 0 and float(item.get("duration") or 0) > 0)
+                    else 0.0,
+                )
+            )
+            for it in valid:
+                _add(it)
+                if len(out) >= limit:
+                    break
+    except Exception as exc:
+        logger.debug("LRCLIB candidate search failed: %s", exc)
+    return out
+
+
+def search_lyrics_online_candidates(
+    track: Track,
+    timeout: float = 8.0,
+    *,
+    use_betterlyrics: bool = True,
+    use_unison: bool = True,
+    use_lrcmux: bool = True,
+    use_lrclib: bool = True,
+) -> list[LyricsCandidate]:
+    """Query all enabled lyrics providers in parallel and return all available candidates."""
+    title = (track.title or "").strip()
+    artist = (track.artist or "").strip()
+    album = (track.album or "").strip()
+    duration = int(track.duration or 0)
+
+    if not title or not (use_betterlyrics or use_unison or use_lrcmux or use_lrclib):
+        return []
+
+    def _wrap_single(src: str, fn) -> list[LyricsCandidate]:
+        synced, plain, is_word = fn()
+        if not synced and not plain:
+            return []
+        preview, count = _build_lyrics_preview(synced, plain)
+        if not preview:
+            return []
+        return [
+            LyricsCandidate(
+                source=src,
+                title=title,
+                artist=artist,
+                album=album,
+                synced_lrc=synced,
+                plain_lyrics=plain,
+                is_word_synced=is_word,
+                preview_text=preview,
+                line_count=count,
+            )
+        ]
+
+    tasks: list[tuple[int, object]] = []
+    if use_betterlyrics:
+        tasks.append(
+            (0, lambda: _wrap_single("BetterLyrics", lambda: _fetch_betterlyrics(title, artist, album, duration, timeout)))
+        )
+    if use_unison:
+        tasks.append(
+            (1, lambda: _wrap_single("Unison", lambda: _fetch_unison(title, artist, timeout)))
+        )
+    if use_lrcmux:
+        tasks.append(
+            (2, lambda: _wrap_single("LRCMUX", lambda: _fetch_lrcmux(title, artist, album, duration, timeout)))
+        )
+    if use_lrclib:
+        tasks.append(
+            (3, lambda: _fetch_lrclib_candidates(title, artist, album, duration, timeout))
+        )
+
+    ordered: list[tuple[int, list[LyricsCandidate]]] = []
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futs = [(prio, pool.submit(fn)) for prio, fn in tasks]  # type: ignore[arg-type]
+        for prio, fut in futs:
+            try:
+                ordered.append((prio, fut.result()))
+            except Exception as exc:
+                logger.debug("Lyrics provider task failed: %s", exc)
+
+    ordered.sort(key=lambda pair: pair[0])
+    all_cands: list[LyricsCandidate] = []
+    for _prio, cands in ordered:
+        all_cands.extend(cands)
+
+    # Sort richest sync type first while preserving provider order within each tier
+    all_cands.sort(
+        key=lambda c: (
+            0 if (c.synced_lrc and c.is_word_synced) else (1 if c.synced_lrc else 2)
+        )
+    )
+    return all_cands
 
 
 def fetch_lyrics_online(

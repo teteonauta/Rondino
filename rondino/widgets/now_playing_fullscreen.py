@@ -650,9 +650,12 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
         self._lyrics_panel.add_css_class("stage-lyrics")
         self._side_stack.add_named(self._lyrics_panel, "lyrics")
 
-        # Pure GNOME / Libadwaita Card for Queue ('A Seguir') — no duplicate Now Playing row
-        queue_card = Adw.ToolbarView(vexpand=True, hexpand=True)
-        queue_card.add_css_class("card")
+        # Pure GNOME / Libadwaita glass card for Queue ('A Seguir') — clipped cleanly to rounded corners
+        queue_card = Adw.ToolbarView(
+            overflow=Gtk.Overflow.HIDDEN,
+            vexpand=True,
+            hexpand=True,
+        )
         queue_card.add_css_class("stage-queue-card")
 
         queue_header = Adw.HeaderBar(
@@ -996,6 +999,8 @@ class NowPlayingFullscreenView(Adw.BreakpointBin):
 
     def _on_track_changed(self, _player: PlayerController, track: Track | None) -> None:
         if track is None:
+            self._cover_token += 1
+            self._cover_img.set_paintable(None)
             self._title_lbl.set_label("Rondino")
             self._artist_lbl.set_label("Nenhuma música tocando")
             self._artist_btn.set_sensitive(False)
