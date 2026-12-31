@@ -115,14 +115,37 @@ def _http_get_json(url: str, *, timeout: int = _HTTP_TIMEOUT) -> object | None:
 
 
 def _mb_get_json(url: str) -> object | None:
-    """Rate-limited GET for MusicBrainz (max 1 req/s per MusicBrainz guidelines)."""
+    """Rate-limited GET for MusicBrainz (max 1 req/s, with 1 retry on transient HTTP 503)."""
     global _MB_LAST_REQ
-    with _MB_LOCK:
-        wait = 1.05 - (time.monotonic() - _MB_LAST_REQ)
-        if wait > 0:
-            time.sleep(wait)
-        _MB_LAST_REQ = time.monotonic()
-    return _http_get_json(url, timeout=12)
+    for attempt in range(2):
+        with _MB_LOCK:
+            wait = 1.15 - (time.monotonic() - _MB_LAST_REQ)
+            if wait > 0:
+                time.sleep(wait)
+            _MB_LAST_REQ = time.monotonic()
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": _USER_AGENT,
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                if resp.status != 200:
+                    return None
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 503 and attempt == 0:
+                time.sleep(1.25)
+                continue
+            logger.debug("MusicBrainz HTTP %s (%s)", exc.code, url)
+            return None
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            logger.debug("MusicBrainz GET failed (%s): %s", url, exc)
+            return None
+    return None
 
 
 def _extract_year(date_str: str | None) -> int:
@@ -484,9 +507,15 @@ def _search_musicbrainz_tracks(title: str, artist: str, album: str = "", limit: 
         return []
     qs = urllib.parse.urlencode({"query": " AND ".join(parts), "fmt": "json", "limit": str(limit)})
     payload = _mb_get_json(f"https://musicbrainz.org/ws/2/recording/?{qs}")
-    if not isinstance(payload, dict):
-        return []
-    recs = payload.get("recordings")
+    recs = payload.get("recordings") if isinstance(payload, dict) else None
+    if (not isinstance(recs, list) or not recs) and _escape_lucene(album) and len(parts) > 1:
+        # Retry without strict album filter (handles Remastered / Deluxe edition tags cleanly)
+        fallback_parts = [p for p in parts if not p.startswith("release:")]
+        qs_fb = urllib.parse.urlencode(
+            {"query": " AND ".join(fallback_parts), "fmt": "json", "limit": str(limit)}
+        )
+        payload = _mb_get_json(f"https://musicbrainz.org/ws/2/recording/?{qs_fb}")
+        recs = payload.get("recordings") if isinstance(payload, dict) else None
     if not isinstance(recs, list):
         return []
 
