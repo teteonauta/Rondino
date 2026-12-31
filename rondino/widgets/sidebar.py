@@ -13,18 +13,19 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
+from rondino.i18n import _
 from rondino.library import LibraryManager
 from rondino.models import Playlist, PlaylistFolder
 from rondino.preferences import DEFAULT_LIBRARY_ORDER
 from rondino.widgets.context_menu import popup_context_menu
 
 LIBRARY_ITEMS_META: dict[str, tuple[str, str]] = {
-    "recent": ("Adicionadas Recentemente", "document-open-recent-symbolic"),
-    "artists": ("Artistas", "avatar-default-symbolic"),
-    "albums": ("Álbuns", "media-optical-symbolic"),
-    "songs": ("Músicas", "audio-x-generic-symbolic"),
-    "genres": ("Gêneros", "rondino-genre-symbolic"),
-    "composers": ("Compositores", "document-edit-symbolic"),
+    "recent": (_("Recently Added"), "document-open-recent-symbolic"),
+    "artists": (_("Artists"), "avatar-default-symbolic"),
+    "albums": (_("Albums"), "media-optical-symbolic"),
+    "songs": (_("Songs"), "audio-x-generic-symbolic"),
+    "genres": (_("Genres"), "rondino-genre-symbolic"),
+    "composers": (_("Composers"), "document-edit-symbolic"),
 }
 
 
@@ -351,20 +352,20 @@ class RondinoSidebar(Adw.Bin):
         right_click.connect("pressed", self._on_right_click)
         self._listbox.add_controller(right_click)
 
-        # --- Top primary tab: Início ---
-        self._add_nav_row("home", "Início", "go-home-symbolic")
+        # --- Top primary tab: Home ---
+        self._add_nav_row("home", _("Home"), "go-home-symbolic")
 
-        # --- Section: Biblioteca (reorderable via drag-and-drop, hideable) ---
-        self._lib_header_row = self._add_section_header("Biblioteca")
+        # --- Section: Library (reorderable via drag-and-drop, hideable) ---
+        self._lib_header_row = self._add_section_header(_("Library"))
         for view_id in self._library_order:
             self._insert_library_row(view_id)
         self._sync_library_visibility()
 
         # --- Section: Playlists (with Folders) ---
-        self._pl_header_row = self._add_section_header("Playlists")
+        self._pl_header_row = self._add_section_header(_("Playlists"))
         self._add_nav_row(
             "all-playlists",
-            "Todas as Playlists",
+            _("All Playlists"),
             "view-list-symbolic",
             drop_folder_target="",
         )
@@ -390,7 +391,7 @@ class RondinoSidebar(Adw.Bin):
         if with_add_folder:
             add_btn = Gtk.Button(
                 icon_name="folder-new-symbolic",
-                tooltip_text="Nova Pasta de Playlists",
+                tooltip_text=_("New Playlist Folder"),
                 valign=Gtk.Align.CENTER,
             )
             add_btn.add_css_class("flat")
@@ -699,17 +700,17 @@ class RondinoSidebar(Adw.Bin):
             self._context_folder_id = row.folder_id
             menu = Gio.Menu()
             sec = Gio.Menu()
-            sec.append("Renomear Pasta…", "sidebar-folder.rename")
+            sec.append(_("Rename Folder…"), "sidebar-folder.rename")
             menu.append_section(None, sec)
             danger = Gio.Menu()
-            danger.append("Excluir Pasta", "sidebar-folder.delete")
+            danger.append(_("Delete Folder"), "sidebar-folder.delete")
             menu.append_section(None, danger)
             self._popup_at(menu, x, y)
             return
 
         if row is self._pl_header_row:
             menu = Gio.Menu()
-            menu.append("Nova Pasta de Playlists…", "sidebar-folder.create")
+            menu.append(_("New Playlist Folder…"), "sidebar-folder.create")
             self._popup_at(menu, x, y)
             return
 
@@ -723,13 +724,13 @@ class RondinoSidebar(Adw.Bin):
             menu = Gio.Menu()
             move_sec = Gio.Menu()
             if v_idx > 0:
-                move_sec.append("Mover para Cima", "sidebar-lib.move-up")
+                move_sec.append(_("Move Up"), "sidebar-lib.move-up")
             if 0 <= v_idx < len(visible) - 1:
-                move_sec.append("Mover para Baixo", "sidebar-lib.move-down")
+                move_sec.append(_("Move Down"), "sidebar-lib.move-down")
             if move_sec.get_n_items() > 0:
                 menu.append_section(None, move_sec)
             vis_sec = Gio.Menu()
-            vis_sec.append("Ocultar da Barra Lateral", "sidebar-lib.hide")
+            vis_sec.append(_("Hide from Sidebar"), "sidebar-lib.hide")
             menu.append_section(None, vis_sec)
             self._popup_at(menu, x, y)
             return
@@ -743,9 +744,9 @@ class RondinoSidebar(Adw.Bin):
             menu = Gio.Menu()
             main_section = Gio.Menu()
             if playlist.tracks:
-                main_section.append("Reproduzir", "sidebar-pl.play")
+                main_section.append(_("Play"), "sidebar-pl.play")
             if not playlist.is_favorites:
-                edit_label = "Editar Regras…" if playlist.is_smart else "Editar Playlist…"
+                edit_label = _("Edit Rules…") if playlist.is_smart else _("Edit Playlist…")
                 main_section.append(edit_label, "sidebar-pl.edit")
             if main_section.get_n_items() > 0:
                 menu.append_section(None, main_section)
@@ -753,12 +754,12 @@ class RondinoSidebar(Adw.Bin):
             if not playlist.is_favorites:
                 folder_sub = Gio.Menu()
                 new_f_sec = Gio.Menu()
-                new_f_sec.append("Nova Pasta…", "sidebar-pl.new-folder-for-playlist")
+                new_f_sec.append(_("New Folder…"), "sidebar-pl.new-folder-for-playlist")
                 folder_sub.append_section(None, new_f_sec)
 
                 targets_sec = Gio.Menu()
                 if playlist.folder_id:
-                    root_item = Gio.MenuItem.new("Sem pasta (Raiz)", "sidebar-pl.move-to-folder")
+                    root_item = Gio.MenuItem.new(_("No Folder (Root)"), "sidebar-pl.move-to-folder")
                     root_item.set_action_and_target_value(
                         "sidebar-pl.move-to-folder", GLib.Variant.new_string("")
                     )
@@ -775,11 +776,11 @@ class RondinoSidebar(Adw.Bin):
                     folder_sub.append_section(None, targets_sec)
 
                 org_sec = Gio.Menu()
-                org_sec.append_submenu("Mover para Pasta", folder_sub)
+                org_sec.append_submenu(_("Move to Folder"), folder_sub)
                 menu.append_section(None, org_sec)
 
                 danger_section = Gio.Menu()
-                danger_section.append("Excluir Playlist", "sidebar-pl.delete")
+                danger_section.append(_("Delete Playlist"), "sidebar-pl.delete")
                 menu.append_section(None, danger_section)
 
             if menu.get_n_items() > 0:

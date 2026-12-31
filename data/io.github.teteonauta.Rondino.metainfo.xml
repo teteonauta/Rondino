@@ -6,6 +6,7 @@
 
   <name>Rondino</name>
   <summary>Local music player for GNOME</summary>
+  <summary xml:lang="pt">Player de música local para GNOME</summary>
   <summary xml:lang="pt-BR">Player de música local para GNOME</summary>
 
   <description>

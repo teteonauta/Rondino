@@ -17,6 +17,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk
 
 from rondino import APP_ID, APP_NAME, VERSION
+from rondino.i18n import _
 from rondino.window import RondinoWindow
 
 
@@ -152,7 +153,9 @@ class RondinoApplication(Adw.Application):
             application_icon=APP_ID,
             version=VERSION,
             developer_name="Matheus (teteonauta)",
-            comments="Player de música local para GNOME com organização avançada de biblioteca, playlists inteligentes, equalizador e letras sincronizadas.",
+            comments=_(
+                "Local music player for GNOME with smart playlists, equalizer, and synced lyrics."
+            ),
             license_type=Gtk.License.GPL_3_0,
             website="https://github.com/teteonauta/Rondino",
             issue_url="https://github.com/teteonauta/Rondino/issues",

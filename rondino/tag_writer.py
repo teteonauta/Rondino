@@ -17,6 +17,7 @@ from PIL import Image
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio
 
+from rondino.i18n import _
 from rondino.models import Track
 from rondino.scanner import format_lrc_rich
 
@@ -189,7 +190,7 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
         elif not track.cover_path:
             tags.delall("APIC")
         tags.save(str(audio_path))
-        return True, "Tags MP3 gravadas com sucesso"
+        return True, _("MP3 tags saved")
 
     if ext in (".m4a", ".m4b", ".mp4"):
         mp4 = MP4(str(audio_path))
@@ -230,7 +231,7 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
         elif not track.cover_path:
             mp4.pop("covr", None)
         mp4.save()
-        return True, "Tags MP4/M4A gravadas com sucesso"
+        return True, _("MP4/M4A tags saved")
 
     if ext == ".flac":
         fl = FLAC(str(audio_path))
@@ -276,11 +277,11 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
         elif not track.cover_path:
             fl.clear_pictures()
         fl.save()
-        return True, "Tags FLAC gravadas com sucesso"
+        return True, _("FLAC tags saved")
 
     mf = mutagen.File(str(audio_path), easy=True)
     if mf is None:
-        return False, "Formato não suportado pelo mutagen"
+        return False, _("Format not supported by mutagen")
     mf["title"] = [track.title]
     mf["artist"] = [track.artist]
     mf["album"] = [track.album]
@@ -295,18 +296,19 @@ def _write_with_mutagen(audio_path: Path, track: Track) -> tuple[bool, str]:
     mf["tracknumber"] = [str(max(1, track.track_number))]
     mf["discnumber"] = [str(max(1, track.disc_number))]
     mf.save()
-    return True, "Tags gravadas com sucesso"
+    return True, _("Tags saved")
 
 
 def _write_with_ffmpeg(audio_path: Path, track: Track) -> tuple[bool, str]:
     """Losslessly rewrite audio file tags (and cover when supported) via ffmpeg -c:a copy."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
-        return False, "ffmpeg não encontrado no sistema"
+        return False, _("ffmpeg not found on the system")
 
     ext = audio_path.suffix.lower()
     if ext not in _FFMPEG_TAG_EXTS:
-        return False, f"Formato {ext or '(sem extensão)'} não suportado para gravação de tags"
+        fmt = ext or _("no extension")
+        return False, _("Format {ext} not supported for writing tags").format(ext=fmt)
 
     cover_tmp: Path | None = None
     embed_cover = False
@@ -389,16 +391,16 @@ def _write_with_ffmpeg(audio_path: Path, track: Track) -> tuple[bool, str]:
             check=False,
         )
         if proc.returncode != 0 or not out_tmp.is_file() or out_tmp.stat().st_size == 0:
-            err = (proc.stderr or "").strip() or f"código {proc.returncode}"
+            err = (proc.stderr or "").strip() or _("exit code {code}").format(code=proc.returncode)
             logger.warning("ffmpeg falhou ao gravar tags em %s: %s", audio_path, err)
             try:
                 out_tmp.unlink(missing_ok=True)
             except OSError:
                 pass
-            return False, f"Falha ao gravar no arquivo ({err})"
+            return False, _("Failed to write to file ({error})").format(error=err)
 
         os.replace(out_tmp, audio_path)
-        return True, "Tags gravadas no arquivo com sucesso"
+        return True, _("Tags written to file")
     except Exception as exc:
         logger.warning("Erro ao gravar tags via ffmpeg em %s: %s", audio_path, exc)
         try:
@@ -422,12 +424,12 @@ def write_track_tags_to_file(track: Track) -> tuple[bool, str]:
     """
     audio_path = uri_to_local_path(track.uri)
     if audio_path is None or not audio_path.is_file():
-        return False, "Arquivo de áudio não encontrado no disco"
+        return False, _("Audio file not found on disk")
 
     path_lock = _get_path_lock(audio_path)
     with _TAG_WRITE_SEMAPHORE, path_lock:
         if not audio_path.is_file():
-            return False, "Arquivo de áudio não encontrado no disco"
+            return False, _("Audio file not found on disk")
 
         if track.synced_lyrics:
             _write_sidecar_lrc(audio_path, track.synced_lyrics, track.word_synced_lyrics)

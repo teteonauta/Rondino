@@ -23,6 +23,7 @@ gi.require_version("Gst", "1.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk
 
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Album, Track
 from rondino.online_metadata import ArtistInfoCandidate, TrackMetadataCandidate, _escape_lucene
@@ -229,7 +230,10 @@ class AuditEndToEndTests(unittest.TestCase):
         self.assertEqual(len(trk.synced_lyrics), 2)
         self.assertEqual(trk.synced_lyrics[0][1], "Hello world")
         self.assertEqual(trk.cover_path, saved_cover, "Applying lyrics must never wipe cover art!")
-        self.assertEqual(toasts, ["1 letra salva"])
+        self.assertEqual(
+            toasts,
+            [n_("Lyrics saved for {count} track", "Lyrics saved for {count} tracks", 1).format(count=1)],
+        )
 
         # Verify persistence across metadata store reload
         meta_file = self.data_dir / "rondino" / "metadata.json"
@@ -281,7 +285,10 @@ class AuditEndToEndTests(unittest.TestCase):
         self.assertTrue(trk.cover_path and Path(trk.cover_path).is_file())
         ov = self.lib._meta_store["tracks"].get(trk.uri, {})
         self.assertFalse(ov.get("cover_removed", False))
-        self.assertEqual(toasts, ["1 álbum atualizado"])
+        self.assertEqual(
+            toasts,
+            [n_("{count} album updated", "{count} albums updated", 1).format(count=1)],
+        )
 
         # Artists mode
         art_toasts: list[str] = []
@@ -309,7 +316,10 @@ class AuditEndToEndTests(unittest.TestCase):
         prof = self.lib.get_artist_profile(alb.artist)
         self.assertTrue(prof["photo_path"] and Path(prof["photo_path"]).is_file())
         self.assertIn("psicodélico", prof["description"])
-        self.assertEqual(art_toasts, ["1 artista atualizado"])
+        self.assertEqual(
+            art_toasts,
+            [n_("{count} artist updated", "{count} artists updated", 1).format(count=1)],
+        )
 
     def test_track_info_batch_edit_and_artist_dialogs_full_save(self) -> None:
         """Instantiate & save TrackInfoDialog, BatchTrackEditDialog, ArtistEditorDialog with &/< names."""
@@ -561,7 +571,10 @@ class AuditEndToEndTests(unittest.TestCase):
             self.assertEqual(len(self.lib.tracks), 0)
             self.assertEqual(len(self.lib.albums), 0)
             self.assertTrue(self.mp3_path.is_file())
-            self.assertIn("removidas", msg)
+            self.assertTrue(
+                "removed" in msg.casefold() or "removidas" in msg.casefold(),
+                msg,
+            )
         finally:
             player.shutdown()
 

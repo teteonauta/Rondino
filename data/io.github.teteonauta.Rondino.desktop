@@ -1,8 +1,10 @@
 [Desktop Entry]
 Name=Rondino
 GenericName=Music Player
+GenericName[pt]=Player de Música
 GenericName[pt_BR]=Player de Música
 Comment=Local music player for GNOME with smart playlists, equalizer, and synchronized lyrics
+Comment[pt]=Player de música local para GNOME com playlists inteligentes, equalizador e letras sincronizadas
 Comment[pt_BR]=Player de música local para GNOME com playlists inteligentes, equalizador e letras sincronizadas
 Exec=rondino %U
 Icon=io.github.teteonauta.Rondino

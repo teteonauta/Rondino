@@ -12,6 +12,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, Gio, Gtk, Pango
 
 from rondino.cover_generator import get_playlist_cover_manager
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Playlist, format_duration
 from rondino.player import PlayerController
@@ -88,7 +89,7 @@ class PlaylistsOverview(Gtk.Box):
 
         title_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         title_lbl = Gtk.Label(
-            label="Todas as Playlists",
+            label=_("All Playlists"),
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             width_chars=1,
@@ -114,7 +115,7 @@ class PlaylistsOverview(Gtk.Box):
         if on_import_playlist is not None:
             import_btn = Gtk.Button(
                 icon_name="document-open-symbolic",
-                tooltip_text="Importar Playlist",
+                tooltip_text=_("Import Playlist"),
                 valign=Gtk.Align.CENTER,
                 halign=Gtk.Align.CENTER,
             )
@@ -125,14 +126,14 @@ class PlaylistsOverview(Gtk.Box):
 
         if on_create_smart_playlist is not None:
             smart_btn = Gtk.Button(
-                tooltip_text="Criar playlist automática baseada em regras",
+                tooltip_text=_("Create an automatic rule-based playlist"),
                 valign=Gtk.Align.CENTER,
             )
             smart_btn.add_css_class("pill")
             smart_btn.set_child(
                 Adw.ButtonContent(
                     icon_name="emblem-system-symbolic",
-                    label="Nova Playlist Inteligente",
+                    label=_("New Smart Playlist"),
                 )
             )
             smart_btn.connect("clicked", lambda _b: on_create_smart_playlist())
@@ -141,7 +142,7 @@ class PlaylistsOverview(Gtk.Box):
         new_btn = Gtk.Button(valign=Gtk.Align.CENTER)
         new_btn.add_css_class("pill")
         new_btn.add_css_class("suggested-action")
-        new_btn.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label="Nova Playlist"))
+        new_btn.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label=_("New Playlist")))
         new_btn.connect("clicked", lambda _b: on_create_playlist())
         btn_row.append(new_btn)
 
@@ -177,8 +178,8 @@ class PlaylistsOverview(Gtk.Box):
         self._content_stack.add_named(
             Adw.StatusPage(
                 icon_name="edit-find-symbolic",
-                title="Nenhuma playlist encontrada",
-                description="Tente buscar por outro nome ou faixa.",
+                title=_("No playlists found"),
+                description=_("Try searching for another name or track."),
             ),
             "empty-search",
         )
@@ -222,7 +223,7 @@ class PlaylistsOverview(Gtk.Box):
         for _card, _frame, cover_img, name_lbl, sub_lbl, playlist in self._cards_by_id.values():
             name_lbl.set_label(playlist.name)
             count = len(playlist.tracks)
-            sub_lbl.set_label(f"{count} faixas" if count != 1 else "1 faixa")
+            sub_lbl.set_label(n_("{count} track", "{count} tracks", count).format(count=count))
             self._load_card_cover(playlist, cover_img, cover_size)
 
     def _load_card_cover(self, playlist: Playlist, cover_img: Gtk.Image, cover_size: int) -> None:
@@ -272,7 +273,9 @@ class PlaylistsOverview(Gtk.Box):
 
     def _update_meta(self) -> None:
         count = len(self._library.playlists)
-        self._meta_lbl.set_label("1 playlist" if count == 1 else f"{count} playlists")
+        self._meta_lbl.set_label(
+            n_("{count} playlist", "{count} playlists", count).format(count=count)
+        )
 
     def _append_card(self, playlist: Playlist) -> None:
         cover_size = GRID_COVER_SIZES[self._zoom_level]
@@ -310,7 +313,7 @@ class PlaylistsOverview(Gtk.Box):
 
         play_btn = Gtk.Button(
             icon_name="media-playback-start-symbolic",
-            tooltip_text=f"Reproduzir {playlist.name}",
+            tooltip_text=_("Play {title}").format(title=playlist.name),
             halign=Gtk.Align.END,
             valign=Gtk.Align.END,
         )
@@ -345,7 +348,7 @@ class PlaylistsOverview(Gtk.Box):
 
         count = len(playlist.tracks)
         sub_lbl = Gtk.Label(
-            label=f"{count} faixas" if count != 1 else "1 faixa",
+            label=n_("{count} track", "{count} tracks", count).format(count=count),
             xalign=0.0,
             halign=Gtk.Align.FILL,
             ellipsize=Pango.EllipsizeMode.END,
@@ -382,17 +385,17 @@ class PlaylistsOverview(Gtk.Box):
         menu = Gio.Menu()
         main_sec = Gio.Menu()
         if playlist.tracks:
-            main_sec.append("Reproduzir", "pl-card.play")
-            main_sec.append("Reproduzir a Seguir", "pl-card.play-next")
+            main_sec.append(_("Play"), "pl-card.play")
+            main_sec.append(_("Play Next"), "pl-card.play-next")
         if not playlist.is_favorites:
-            edit_lbl = "Editar Regras…" if playlist.is_smart else "Editar Playlist…"
+            edit_lbl = _("Edit Rules…") if playlist.is_smart else _("Edit Playlist…")
             main_sec.append(edit_lbl, "pl-card.edit")
         if main_sec.get_n_items() > 0:
             menu.append_section(None, main_sec)
 
         if not playlist.is_favorites:
             del_sec = Gio.Menu()
-            del_sec.append("Excluir Playlist", "pl-card.delete")
+            del_sec.append(_("Delete Playlist"), "pl-card.delete")
             menu.append_section(None, del_sec)
 
         if menu.get_n_items() == 0:
@@ -433,7 +436,7 @@ class PlaylistsOverview(Gtk.Box):
         _card, _frame, cover_img, name_lbl, sub_lbl, _pl = entry
         name_lbl.set_label(playlist.name)
         count = len(playlist.tracks)
-        sub_lbl.set_label(f"{count} faixas" if count != 1 else "1 faixa")
+        sub_lbl.set_label(n_("{count} track", "{count} tracks", count).format(count=count))
         if self.get_mapped():
             cover_size = GRID_COVER_SIZES[self._zoom_level]
             self._load_card_cover(playlist, cover_img, cover_size)
@@ -503,9 +506,9 @@ class PlaylistDetailView(Gtk.Box):
         banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
         banner.add_css_class("detail-banner")
 
-        # Clicking the cover opens the playlist editor (disabled for built-in Favoritas)
+        # Clicking the cover opens the playlist editor (disabled for built-in Favorites)
         self._cover_btn = Gtk.Button(
-            tooltip_text="Clique para editar a capa da playlist",
+            tooltip_text=_("Click to edit playlist cover"),
             valign=Gtk.Align.CENTER,
         )
         self._cover_btn.add_css_class("flat")
@@ -556,7 +559,7 @@ class PlaylistDetailView(Gtk.Box):
 
         self._shuffle_btn = Gtk.Button(
             icon_name="media-playlist-shuffle-symbolic",
-            tooltip_text="Aleatório",
+            tooltip_text=_("Shuffle"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -569,14 +572,14 @@ class PlaylistDetailView(Gtk.Box):
         self._play_btn.add_css_class("pill")
         self._play_btn.add_css_class("suggested-action")
         self._play_btn.set_child(
-            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label="Reproduzir")
+            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label=_("Play"))
         )
         self._play_btn.connect("clicked", self._on_play)
         actions_row.append(self._play_btn)
 
         self._edit_btn = Gtk.Button(
             icon_name="document-edit-symbolic",
-            tooltip_text="Editar Playlist",
+            tooltip_text=_("Edit Playlist"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -587,7 +590,7 @@ class PlaylistDetailView(Gtk.Box):
 
         self._export_btn = Gtk.Button(
             icon_name="document-save-symbolic",
-            tooltip_text="Exportar playlist (.m3u8)",
+            tooltip_text=_("Export playlist (.m3u8)"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -612,8 +615,8 @@ class PlaylistDetailView(Gtk.Box):
         )
         self._empty = Adw.StatusPage(
             icon_name="folder-music-symbolic",
-            title="Playlist vazia",
-            description="Clique com o botão direito em qualquer música para adicioná-la aqui.",
+            title=_("Empty playlist"),
+            description=_("Right-click any track to add it here."),
             vexpand=True,
         )
 
@@ -663,30 +666,29 @@ class PlaylistDetailView(Gtk.Box):
         elif playlist.is_smart and isinstance(playlist.smart_spec, SmartPlaylistSpec):
             desc_text = summarize_smart_spec(playlist.smart_spec)
         else:
-            desc_text = "Sem descrição"
+            desc_text = _("No description")
         self._description.set_label(desc_text)
         self._description.set_visible(True)
 
         count = len(playlist.tracks)
         dur = format_duration(playlist.total_duration)
-        self._stats.set_label(
-            f"{count} {'faixa' if count == 1 else 'faixas'} • {dur}" if count > 0 else "0 faixas"
-        )
+        trk_txt = n_("{count} track", "{count} tracks", count).format(count=count)
+        self._stats.set_label(f"{trk_txt} • {dur}" if count > 0 else _("0 tracks"))
         self._play_btn.set_sensitive(count > 0)
         self._shuffle_btn.set_sensitive(count > 0)
         editable = not playlist.is_favorites
         self._edit_btn.set_visible(editable)
         self._edit_btn.set_tooltip_text(
-            "Editar Regras" if playlist.is_smart else "Editar Playlist"
+            _("Edit Rules") if playlist.is_smart else _("Edit Playlist")
         )
-        # Keep sensitive=True so Favoritas cover art never renders dimmed/greyed out!
+        # Keep sensitive=True so Favorites cover art never renders dimmed/greyed out!
         self._cover_btn.set_can_target(editable)
         self._cover_btn.set_focusable(editable)
         self._cover_btn.set_tooltip_text(
             (
-                "Clique para editar as regras da playlist inteligente"
+                _("Click to edit smart playlist rules")
                 if playlist.is_smart
-                else "Clique para editar a capa da playlist"
+                else _("Click to edit playlist cover")
             )
             if editable
             else None
@@ -694,21 +696,21 @@ class PlaylistDetailView(Gtk.Box):
 
         if playlist.is_favorites:
             self._empty.set_icon_name("starred-symbolic")
-            self._empty.set_title("Nenhuma música favorita")
+            self._empty.set_title(_("No favorite tracks"))
             self._empty.set_description(
-                "Clique no ícone de estrela em qualquer música para adicioná-la aos Favoritos."
+                _("Star any track to add it to Favorites.")
             )
         elif playlist.is_smart:
             self._empty.set_icon_name("emblem-system-symbolic")
-            self._empty.set_title("Nenhuma música corresponde")
+            self._empty.set_title(_("No matching tracks"))
             self._empty.set_description(
-                "Clique no botão de editar acima para ajustar as regras desta playlist inteligente."
+                _("Click Edit above to adjust this smart playlist's rules.")
             )
         else:
             self._empty.set_icon_name("folder-music-symbolic")
-            self._empty.set_title("Playlist vazia")
+            self._empty.set_title(_("Empty playlist"))
             self._empty.set_description(
-                "Clique com o botão direito em qualquer música para adicioná-la aqui."
+                _("Right-click any track to add it here.")
             )
 
         self._table.set_context_playlist(playlist)
@@ -769,7 +771,7 @@ class PlaylistDetailView(Gtk.Box):
             c for c in self._playlist.name if c.isalnum() or c in (" ", "-", "_")
         ).strip() or "playlist"
         dlg = Gtk.FileDialog(
-            title="Exportar Playlist (.m3u8)",
+            title=_("Export Playlist (.m3u8)"),
             initial_name=f"{safe_name}.m3u8",
         )
         pl = self._playlist
@@ -787,10 +789,16 @@ class PlaylistDetailView(Gtk.Box):
             try:
                 count = export_m3u8(pl, Path(path_str))
                 if hasattr(parent, "show_toast"):
-                    parent.show_toast(f'Playlist exportada ({count} faixas)')
+                    parent.show_toast(
+                        n_(
+                            "Exported playlist ({count} track)",
+                            "Exported playlist ({count} tracks)",
+                            count,
+                        ).format(count=count)
+                    )
             except Exception:
                 if hasattr(parent, "show_toast"):
-                    parent.show_toast("Não foi possível exportar a playlist")
+                    parent.show_toast(_("Could not export playlist"))
 
         dlg.save(parent, None, _done)
 

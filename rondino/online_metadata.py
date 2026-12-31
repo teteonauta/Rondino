@@ -28,6 +28,7 @@ gi.require_version("GLib", "2.0")
 from gi.repository import GLib
 
 from rondino import APP_NAME, VERSION
+from rondino.i18n import _, is_portuguese
 
 logger = logging.getLogger(__name__)
 
@@ -626,11 +627,11 @@ def _search_musicbrainz_albums(album: str, artist: str, limit: int = 4) -> list[
 
 
 # ----------------------------------------------------------------------
-# Provider 4: Wikipédia PT (Portuguese Artist Biographies)
+# Provider 4: Wikipedia (Locale-aware PT / EN Artist Biographies)
 # ----------------------------------------------------------------------
 
 
-_MUSIC_KEYWORDS = (
+_MUSIC_KEYWORDS_PT = (
     "cantor",
     "cantora",
     "músico",
@@ -647,11 +648,35 @@ _MUSIC_KEYWORDS = (
     "discografia",
 )
 
+_MUSIC_KEYWORDS_EN = (
+    "singer",
+    "musician",
+    "music",
+    "band",
+    "duo",
+    "musical group",
+    "rapper",
+    "songwriter",
+    "composer",
+    "dj",
+    "record producer",
+    "album",
+    "discography",
+)
 
-def _fetch_wikipedia_summary(page_title: str) -> tuple[str, str, str]:
-    """Return `(resolved_title, extract, thumbnail_url)` from pt.wikipedia.org."""
+
+def _wikipedia_lang_config() -> tuple[str, tuple[str, ...], str]:
+    """Return `(host, keywords, search_terms)` for the active UI language."""
+    if is_portuguese():
+        return "pt.wikipedia.org", _MUSIC_KEYWORDS_PT, "cantor OR banda OR músico"
+    return "en.wikipedia.org", _MUSIC_KEYWORDS_EN, "singer OR band OR musician"
+
+
+def _fetch_wikipedia_summary(page_title: str, *, host: str | None = None) -> tuple[str, str, str]:
+    """Return `(resolved_title, extract, thumbnail_url)` from the active locale's Wikipedia."""
+    wiki_host = host or _wikipedia_lang_config()[0]
     encoded = urllib.parse.quote(page_title.replace(" ", "_"), safe="")
-    payload = _http_get_json(f"https://pt.wikipedia.org/api/rest_v1/page/summary/{encoded}")
+    payload = _http_get_json(f"https://{wiki_host}/api/rest_v1/page/summary/{encoded}")
     if not isinstance(payload, dict):
         return "", "", ""
     if str(payload.get("type") or "") == "disambiguation":
@@ -668,28 +693,31 @@ def _search_wikipedia_artist_bio(artist_name: str) -> ArtistInfoCandidate | None
     if not clean:
         return None
 
+    wiki_host, keywords, search_terms = _wikipedia_lang_config()
+    wiki_source = _("Wikipedia")
+
     # 1. Try direct summary lookup first (fast single request)
-    title, extract, thumb = _fetch_wikipedia_summary(clean)
-    if extract and any(kw in extract.casefold() for kw in _MUSIC_KEYWORDS):
+    title, extract, thumb = _fetch_wikipedia_summary(clean, host=wiki_host)
+    if extract and any(kw in extract.casefold() for kw in keywords):
         return ArtistInfoCandidate(
-            source="Wikipédia",
+            source=wiki_source,
             name=title or clean,
             photo_url=thumb,
             bio=extract,
             score=0.95,
         )
 
-    # 2. Fallback: search pt.wikipedia with music context
+    # 2. Fallback: search locale Wikipedia with music context
     qs = urllib.parse.urlencode(
         {
             "action": "query",
             "list": "search",
-            "srsearch": f"{clean} cantor OR banda OR músico",
+            "srsearch": f"{clean} {search_terms}",
             "format": "json",
             "srlimit": "3",
         }
     )
-    payload = _http_get_json(f"https://pt.wikipedia.org/w/api.php?{qs}")
+    payload = _http_get_json(f"https://{wiki_host}/w/api.php?{qs}")
     if not isinstance(payload, dict):
         return None
     query_obj = payload.get("query")
@@ -705,10 +733,10 @@ def _search_wikipedia_artist_bio(artist_name: str) -> ArtistInfoCandidate | None
             continue
         if _similarity(clean, re.sub(r"\s*\([^)]*\)\s*$", "", hit_title)) < 0.55:
             continue
-        t, ext, pic = _fetch_wikipedia_summary(hit_title)
-        if ext and any(kw in ext.casefold() for kw in _MUSIC_KEYWORDS):
+        t, ext, pic = _fetch_wikipedia_summary(hit_title, host=wiki_host)
+        if ext and any(kw in ext.casefold() for kw in keywords):
             return ArtistInfoCandidate(
-                source="Wikipédia",
+                source=wiki_source,
                 name=t or clean,
                 photo_url=pic,
                 bio=ext,
@@ -786,7 +814,7 @@ def search_artist_info(
         top = deezer_hits[0]
         results.append(
             ArtistInfoCandidate(
-                source="Deezer + Wikipédia",
+                source=_("Deezer + Wikipedia"),
                 name=top.name,
                 photo_url=top.photo_url or wiki_hit.photo_url,
                 bio=wiki_hit.bio,

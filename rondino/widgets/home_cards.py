@@ -13,6 +13,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
 from rondino.cover_generator import get_playlist_cover_manager
+from rondino.i18n import _
 from rondino.models import Album, Playlist, Track
 from rondino.widgets.content_badge import ContentRatingBadge
 
@@ -187,7 +188,7 @@ class _FeaturedPosterCard(Gtk.Box):
             if on_shuffle is not None:
                 shuf_btn = Gtk.Button(
                     icon_name="media-playlist-shuffle-symbolic",
-                    tooltip_text=f"Reproduzir {title} em ordem aleatória",
+                    tooltip_text=_("Shuffle {title}").format(title=title),
                 )
                 shuf_btn.add_css_class("home-hero-action-btn")
                 shuf_btn.connect("clicked", lambda _b: on_shuffle())
@@ -195,7 +196,7 @@ class _FeaturedPosterCard(Gtk.Box):
             if on_play is not None:
                 play_btn = Gtk.Button(
                     icon_name="media-playback-start-symbolic",
-                    tooltip_text=f"Reproduzir {title}",
+                    tooltip_text=_("Play {title}").format(title=title),
                 )
                 play_btn.add_css_class("home-hero-action-btn")
                 play_btn.add_css_class("primary-play")
@@ -353,7 +354,7 @@ class _CompactTrackRow(Gtk.Box):
 
         more_btn = Gtk.Button(
             icon_name="view-more-horizontal-symbolic",
-            tooltip_text="Mais opções",
+            tooltip_text=_("More options"),
             valign=Gtk.Align.CENTER,
         )
         more_btn.add_css_class("flat")
@@ -489,7 +490,7 @@ class _HomeCard(Gtk.Box):
             if on_shuffle is not None:
                 shuf_btn = Gtk.Button(
                     icon_name="media-playlist-shuffle-symbolic",
-                    tooltip_text=f"Reproduzir {title} em ordem aleatória",
+                    tooltip_text=_("Shuffle {title}").format(title=title),
                 )
                 shuf_btn.add_css_class("home-card-overlay-btn")
                 shuf_btn.connect("clicked", lambda _b: on_shuffle())
@@ -497,7 +498,7 @@ class _HomeCard(Gtk.Box):
             if on_play is not None:
                 play_btn = Gtk.Button(
                     icon_name="media-playback-start-symbolic",
-                    tooltip_text=f"Reproduzir {title}",
+                    tooltip_text=_("Play {title}").format(title=title),
                 )
                 play_btn.add_css_class("home-card-overlay-btn")
                 play_btn.connect("clicked", lambda _b: on_play())
@@ -652,7 +653,7 @@ class _HomeShelf(Gtk.Box):
         if on_action is not None:
             title_btn = Gtk.Button(
                 halign=Gtk.Align.START,
-                tooltip_text=action_label or f"Abrir {title}",
+                tooltip_text=action_label or _("Open {title}").format(title=title),
             )
             title_btn.add_css_class("flat")
             title_btn.add_css_class("home-shelf-title-btn")
@@ -706,7 +707,7 @@ class _HomeShelf(Gtk.Box):
 
         self._prev_btn = Gtk.Button(
             icon_name="go-previous-symbolic",
-            tooltip_text="Rolar para a esquerda",
+            tooltip_text=_("Scroll left"),
             valign=Gtk.Align.CENTER,
             visible=False,
         )
@@ -717,7 +718,7 @@ class _HomeShelf(Gtk.Box):
 
         self._next_btn = Gtk.Button(
             icon_name="go-next-symbolic",
-            tooltip_text="Rolar para a direita",
+            tooltip_text=_("Scroll right"),
             valign=Gtk.Align.CENTER,
             visible=False,
         )

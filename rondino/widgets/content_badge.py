@@ -9,6 +9,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
+from rondino.i18n import _
+
 
 class ContentRatingBadge(Gtk.Label):
     """Discreet badge displaying 'E' (Explicit) or 'C' (Clean) next to a track title.
@@ -56,14 +58,14 @@ class ContentRatingBadge(Gtk.Label):
         if rating == "explicit":
             self._has_rating = True
             self.set_label("E")
-            self.set_tooltip_text("Conteúdo explícito")
+            self.set_tooltip_text(_("Explicit content"))
             self.add_css_class("explicit")
             self.remove_css_class("clean")
             self._sync_visibility()
         elif rating == "clean":
             self._has_rating = True
             self.set_label("C")
-            self.set_tooltip_text("Versão limpa (Clean)")
+            self.set_tooltip_text(_("Clean version"))
             self.add_css_class("clean")
             self.remove_css_class("explicit")
             self._sync_visibility()

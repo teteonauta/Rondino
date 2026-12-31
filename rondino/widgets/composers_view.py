@@ -16,6 +16,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from rondino.artwork import load_item_cover_async
+from rondino.i18n import _, n_
 from rondino.library import LibraryManager
 from rondino.models import Album, Track, format_duration, natural_sort_key
 from rondino.player import PlayerController
@@ -28,12 +29,16 @@ _COMPOSER_ALBUM_COVERS: dict[str, int] = {
     "large": 96,
 }
 
-UNKNOWN_COMPOSER_LABEL = "Sem Compositor"
+UNKNOWN_COMPOSER_LABEL = _("No Composer")
+
+
+def _unknown_composer_label() -> str:
+    return _("No Composer")
 
 
 def _normalize_composer(raw: str) -> str:
     clean = (raw or "").strip()
-    return clean if clean else UNKNOWN_COMPOSER_LABEL
+    return clean if clean else _unknown_composer_label()
 
 
 class ComposersView(Adw.BreakpointBin):
@@ -92,7 +97,7 @@ class ComposersView(Adw.BreakpointBin):
 
         left_header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         left_header.add_css_class("content-view-header")
-        lbl = Gtk.Label(label="Compositores", xalign=0.0)
+        lbl = Gtk.Label(label=_("Composers"), xalign=0.0)
         lbl.add_css_class("title-2")
         self._composers_meta = Gtk.Label(xalign=0.0)
         self._composers_meta.add_css_class("caption")
@@ -135,7 +140,7 @@ class ComposersView(Adw.BreakpointBin):
         compact_back_btn = Gtk.Button(halign=Gtk.Align.START)
         compact_back_btn.add_css_class("flat")
         compact_back_btn.set_child(
-            Adw.ButtonContent(icon_name="go-previous-symbolic", label="Compositores")
+            Adw.ButtonContent(icon_name="go-previous-symbolic", label=_("Composers"))
         )
         compact_back_btn.connect("clicked", lambda _b: self._nav_split.set_show_content(False))
         self._compact_back_row.append(compact_back_btn)
@@ -179,7 +184,7 @@ class ComposersView(Adw.BreakpointBin):
         )
         self._shuffle_btn = Gtk.Button(
             icon_name="media-playlist-shuffle-symbolic",
-            tooltip_text="Ordem Aleatória",
+            tooltip_text=_("Shuffle"),
             valign=Gtk.Align.CENTER,
             halign=Gtk.Align.CENTER,
         )
@@ -192,7 +197,7 @@ class ComposersView(Adw.BreakpointBin):
         self._play_btn.add_css_class("pill")
         self._play_btn.add_css_class("suggested-action")
         self._play_btn.set_child(
-            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label="Reproduzir")
+            Adw.ButtonContent(icon_name="media-playback-start-symbolic", label=_("Play"))
         )
         self._play_btn.connect("clicked", self._on_play_composer)
         actions_box.append(self._play_btn)
@@ -229,8 +234,8 @@ class ComposersView(Adw.BreakpointBin):
             show_content=False,
             min_sidebar_width=295,
             max_sidebar_width=295,
-            sidebar=Adw.NavigationPage.new(left_col, "Compositores"),
-            content=Adw.NavigationPage.new(right_col, "Detalhes"),
+            sidebar=Adw.NavigationPage.new(left_col, _("Composers")),
+            content=Adw.NavigationPage.new(right_col, _("Details")),
             vexpand=True,
             hexpand=True,
         )
@@ -334,7 +339,7 @@ class ComposersView(Adw.BreakpointBin):
             margin_end=6,
         )
         avatar = Adw.Avatar(size=avatar_size, text=cname, show_initials=True)
-        if cname == UNKNOWN_COMPOSER_LABEL:
+        if cname == _unknown_composer_label():
             avatar.set_icon_name("document-edit-symbolic")
             avatar.set_show_initials(False)
         box.append(avatar)
@@ -356,8 +361,10 @@ class ComposersView(Adw.BreakpointBin):
 
         ac = len(albs)
         tc = len(trks)
+        alb_txt = n_("{count} album", "{count} albums", ac).format(count=ac)
+        trk_txt = n_("{count} track", "{count} tracks", tc).format(count=tc)
         sub_lbl = Gtk.Label(
-            label=f"{ac} {'álbum' if ac == 1 else 'álbuns'} • {tc} {'faixa' if tc == 1 else 'faixas'}",
+            label=f"{alb_txt} • {trk_txt}",
             xalign=0.0,
             ellipsize=Pango.EllipsizeMode.END,
             single_line_mode=True,
@@ -386,7 +393,7 @@ class ComposersView(Adw.BreakpointBin):
 
         if not names:
             self._selected_composer = ""
-            self._detail_name.set_label("Nenhum compositor")
+            self._detail_name.set_label(_("No composers"))
             self._detail_meta.set_label("")
             self._clear_albums_container()
             return
@@ -463,15 +470,16 @@ class ComposersView(Adw.BreakpointBin):
             flat = [t for _, ts in grouped for t in ts]
             self._composer_map[cname] = (grouped, flat)
 
+        unknown_label = _unknown_composer_label()
         names = list(self._composer_map.keys())
         if self._sort_mode == "name-desc":
-            named = [c for c in names if c != UNKNOWN_COMPOSER_LABEL]
+            named = [c for c in names if c != unknown_label]
             named.sort(key=natural_sort_key, reverse=True)
-            names = named + ([UNKNOWN_COMPOSER_LABEL] if UNKNOWN_COMPOSER_LABEL in self._composer_map else [])
+            names = named + ([unknown_label] if unknown_label in self._composer_map else [])
         elif self._sort_mode == "albums-desc":
             names.sort(
                 key=lambda c: (
-                    c == UNKNOWN_COMPOSER_LABEL,
+                    c == unknown_label,
                     -len(self._composer_map[c][0]),
                     natural_sort_key(c),
                 )
@@ -479,18 +487,19 @@ class ComposersView(Adw.BreakpointBin):
         elif self._sort_mode == "tracks-desc":
             names.sort(
                 key=lambda c: (
-                    c == UNKNOWN_COMPOSER_LABEL,
+                    c == unknown_label,
                     -len(self._composer_map[c][1]),
                     natural_sort_key(c),
                 )
             )
         else:
-            names.sort(key=lambda c: (c == UNKNOWN_COMPOSER_LABEL, natural_sort_key(c)))
+            names.sort(key=lambda c: (c == unknown_label, natural_sort_key(c)))
 
         self._sorted_composer_names = names
-        real_count = sum(1 for c in names if c != UNKNOWN_COMPOSER_LABEL)
-        word = "compositor" if real_count == 1 else "compositores"
-        self._composers_meta.set_label(f"{real_count} {word}")
+        real_count = sum(1 for c in names if c != unknown_label)
+        self._composers_meta.set_label(
+            n_("{count} composer", "{count} composers", real_count).format(count=real_count)
+        )
 
         visible_names = (
             [c for c in names if self._matches_composer_query(c)] if self._query else names
@@ -507,7 +516,7 @@ class ComposersView(Adw.BreakpointBin):
         albs, trks = self._composer_map[cname]
 
         self._detail_avatar.set_text(cname)
-        if cname == UNKNOWN_COMPOSER_LABEL:
+        if cname == _unknown_composer_label():
             self._detail_avatar.set_icon_name("document-edit-symbolic")
             self._detail_avatar.set_show_initials(False)
         else:
@@ -518,9 +527,9 @@ class ComposersView(Adw.BreakpointBin):
         ac = len(albs)
         tc = len(trks)
         total_dur = format_duration(sum(t.duration for t in trks))
-        self._detail_meta.set_label(
-            f"{ac} {'álbum' if ac == 1 else 'álbuns'} • {tc} {'faixa' if tc == 1 else 'faixas'} • {total_dur}"
-        )
+        alb_txt = n_("{count} album", "{count} albums", ac).format(count=ac)
+        trk_txt = n_("{count} track", "{count} tracks", tc).format(count=tc)
+        self._detail_meta.set_label(f"{alb_txt} • {trk_txt} • {total_dur}")
         self._render_composer_albums(albs, trks)
 
     def _on_composer_row_activated(self, _lb: Gtk.ListBox, _row: Gtk.ListBoxRow) -> None:
@@ -549,7 +558,7 @@ class ComposersView(Adw.BreakpointBin):
             section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, hexpand=True)
 
             hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, hexpand=True)
-            cov_btn = Gtk.Button(tooltip_text=f"Abrir álbum {alb.title}")
+            cov_btn = Gtk.Button(tooltip_text=_("Open album {title}").format(title=alb.title))
             cov_btn.add_css_class("flat")
             cov_btn.add_css_class("detail-cover-btn")
             cov_frame = Gtk.Box(overflow=Gtk.Overflow.HIDDEN)
@@ -591,7 +600,9 @@ class ComposersView(Adw.BreakpointBin):
             parts = [alb.artist]
             if alb.year > 0:
                 parts.append(str(alb.year))
-            parts.append(f"{len(tracks)} {'faixa' if len(tracks) == 1 else 'faixas'}")
+            parts.append(
+                n_("{count} track", "{count} tracks", len(tracks)).format(count=len(tracks))
+            )
             sub_lbl = Gtk.Label(
                 label=" • ".join(parts),
                 xalign=0.0,
@@ -606,7 +617,7 @@ class ComposersView(Adw.BreakpointBin):
 
             play_alb_btn = Gtk.Button(
                 icon_name="media-playback-start-symbolic",
-                tooltip_text="Reproduzir álbum",
+                tooltip_text=_("Play album"),
                 valign=Gtk.Align.CENTER,
             )
             play_alb_btn.add_css_class("flat")

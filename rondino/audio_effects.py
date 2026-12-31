@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from rondino.i18n import _
+
 # Standard GStreamer `equalizer-10bands` center frequencies
 EQ_BAND_FREQUENCIES: tuple[str, ...] = (
     "29 Hz",
@@ -34,16 +36,16 @@ EQ_MAX_DB: float = 12.0
 
 # Musical 10-band presets (dB values for band0..band9)
 EQ_PRESETS: tuple[tuple[str, str, tuple[float, ...]], ...] = (
-    ("flat", "Plano (Flat)", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
-    ("rock", "Rock", (4.5, 3.5, 2.0, 0.5, -1.0, -0.5, 1.5, 3.0, 4.0, 4.5)),
-    ("pop", "Pop", (-1.0, 1.5, 3.0, 3.5, 2.0, 0.0, -1.0, -1.0, 1.5, 2.5)),
-    ("electronic", "Eletrônica", (5.0, 4.0, 1.5, 0.0, -1.5, 1.0, 2.0, 3.0, 4.0, 4.5)),
-    ("acoustic", "Acústico", (3.0, 2.5, 1.5, 0.5, 1.5, 2.0, 2.5, 3.0, 2.5, 1.5)),
-    ("jazz", "Jazz", (2.5, 2.0, 1.0, 1.5, -1.0, -1.0, 0.5, 1.5, 2.5, 3.0)),
-    ("classical", "Clássica", (3.0, 2.5, 1.5, 0.5, -0.5, -0.5, 0.0, 1.5, 2.5, 3.5)),
-    ("bass-boost", "Grave Intenso", (6.5, 5.5, 4.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.5)),
-    ("vocal", "Voz", (-2.0, -1.5, 0.0, 2.0, 4.0, 4.5, 3.5, 2.0, 0.5, -1.0)),
-    ("custom", "Personalizado", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ("flat", _("Flat"), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    ("rock", _("Rock"), (4.5, 3.5, 2.0, 0.5, -1.0, -0.5, 1.5, 3.0, 4.0, 4.5)),
+    ("pop", _("Pop"), (-1.0, 1.5, 3.0, 3.5, 2.0, 0.0, -1.0, -1.0, 1.5, 2.5)),
+    ("electronic", _("Electronic"), (5.0, 4.0, 1.5, 0.0, -1.5, 1.0, 2.0, 3.0, 4.0, 4.5)),
+    ("acoustic", _("Acoustic"), (3.0, 2.5, 1.5, 0.5, 1.5, 2.0, 2.5, 3.0, 2.5, 1.5)),
+    ("jazz", _("Jazz"), (2.5, 2.0, 1.0, 1.5, -1.0, -1.0, 0.5, 1.5, 2.5, 3.0)),
+    ("classical", _("Classical"), (3.0, 2.5, 1.5, 0.5, -0.5, -0.5, 0.0, 1.5, 2.5, 3.5)),
+    ("bass-boost", _("Bass Boost"), (6.5, 5.5, 4.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.5)),
+    ("vocal", _("Vocal"), (-2.0, -1.5, 0.0, 2.0, 4.0, 4.5, 3.5, 2.0, 0.5, -1.0)),
+    ("custom", _("Custom"), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
 )
 
 EQ_PRESET_IDS: tuple[str, ...] = tuple(pid for pid, _lbl, _vals in EQ_PRESETS)
@@ -56,18 +58,18 @@ CROSSFADE_MIN_SECONDS: int = 1
 CROSSFADE_MAX_SECONDS: int = 12
 
 REPLAYGAIN_MODES: tuple[tuple[str, str], ...] = (
-    ("track", "Por faixa"),
-    ("album", "Por álbum"),
+    ("track", _("By track")),
+    ("album", _("By album")),
 )
 REPLAYGAIN_MODE_IDS: tuple[str, ...] = tuple(mid for mid, _lbl in REPLAYGAIN_MODES)
 
 SLEEP_TIMER_OPTIONS: tuple[tuple[str, str, int], ...] = (
-    ("off", "Desativado", 0),
-    ("15", "15 minutos", 15),
-    ("30", "30 minutos", 30),
-    ("45", "45 minutos", 45),
-    ("60", "1 hora", 60),
-    ("end-of-track", "Ao fim da faixa atual", -1),
+    ("off", _("Off"), 0),
+    ("15", _("15 minutes"), 15),
+    ("30", _("30 minutes"), 30),
+    ("45", _("45 minutes"), 45),
+    ("60", _("1 hour"), 60),
+    ("end-of-track", _("End of current track"), -1),
 )
 
 

@@ -17,6 +17,7 @@ from rondino.cover_generator import (
     get_playlist_cover_manager,
     resolve_style_id,
 )
+from rondino.i18n import _
 from rondino.models import Playlist
 
 
@@ -33,7 +34,7 @@ class PlaylistEditorDialog(Adw.Dialog):
     ) -> None:
         is_edit = playlist is not None
         super().__init__(
-            title="Editar Playlist" if is_edit else "Nova Playlist",
+            title=_("Edit Playlist") if is_edit else _("New Playlist"),
             content_width=450,
             content_height=560,
         )
@@ -60,11 +61,11 @@ class PlaylistEditorDialog(Adw.Dialog):
             show_start_title_buttons=False,
             show_end_title_buttons=False,
         )
-        cancel_btn = Gtk.Button(label="Cancelar")
+        cancel_btn = Gtk.Button(label=_("Cancel"))
         cancel_btn.connect("clicked", lambda _b: self.close())
         header.pack_start(cancel_btn)
 
-        self._save_btn = Gtk.Button(label="Salvar" if is_edit else "Criar")
+        self._save_btn = Gtk.Button(label=_("Save") if is_edit else _("Create"))
         self._save_btn.add_css_class("suggested-action")
         self._save_btn.connect("clicked", self._on_save_clicked)
         header.pack_end(self._save_btn)
@@ -112,19 +113,19 @@ class PlaylistEditorDialog(Adw.Dialog):
         pick_btn = Gtk.Button()
         pick_btn.add_css_class("pill")
         pick_btn.set_child(
-            Adw.ButtonContent(icon_name="insert-image-symbolic", label="Escolher Imagem…")
+            Adw.ButtonContent(icon_name="insert-image-symbolic", label=_("Choose Image…"))
         )
         pick_btn.connect("clicked", self._on_choose_image_clicked)
         cover_actions.append(pick_btn)
 
-        self._reset_cover_btn = Gtk.Button(label="Remover Foto")
+        self._reset_cover_btn = Gtk.Button(label=_("Remove Photo"))
         self._reset_cover_btn.add_css_class("pill")
         self._reset_cover_btn.connect("clicked", self._on_reset_custom_image)
         cover_actions.append(self._reset_cover_btn)
         cover_section.append(cover_actions)
 
         # 4 Apple Music-style dynamic cover presets
-        styles_label = Gtk.Label(label="Estilo da capa automática:", halign=Gtk.Align.CENTER)
+        styles_label = Gtk.Label(label=_("Automatic cover style:"), halign=Gtk.Align.CENTER)
         styles_label.add_css_class("caption")
         styles_label.add_css_class("dim-label")
         cover_section.append(styles_label)
@@ -154,14 +155,14 @@ class PlaylistEditorDialog(Adw.Dialog):
         # --- Native Libadwaita PreferencesGroup (boxed-list) for Name & Description ---
         fields_group = Adw.PreferencesGroup()
 
-        self._name_row = Adw.EntryRow(title="Nome")
+        self._name_row = Adw.EntryRow(title=_("Name"))
         if playlist is not None:
             self._name_row.set_text(playlist.name)
         self._name_row.connect("changed", self._on_name_changed)
         self._name_row.connect("entry-activated", self._on_save_clicked)
         fields_group.add(self._name_row)
 
-        self._desc_row = Adw.EntryRow(title="Descrição")
+        self._desc_row = Adw.EntryRow(title=_("Description"))
         if playlist is not None:
             self._desc_row.set_text(playlist.description)
         self._desc_row.connect("entry-activated", self._on_save_clicked)
@@ -171,7 +172,7 @@ class PlaylistEditorDialog(Adw.Dialog):
 
         # Optional delete button for user playlists
         if playlist is not None and not playlist.is_favorites and on_delete is not None:
-            delete_btn = Gtk.Button(label="Excluir Playlist", halign=Gtk.Align.CENTER)
+            delete_btn = Gtk.Button(label=_("Delete Playlist"), halign=Gtk.Align.CENTER)
             delete_btn.add_css_class("pill")
             delete_btn.add_css_class("destructive-action")
             delete_btn.connect("clicked", self._on_delete_clicked)
@@ -193,7 +194,7 @@ class PlaylistEditorDialog(Adw.Dialog):
             return text
         if self._playlist is not None:
             return self._playlist.name
-        return "Nova Playlist"
+        return _("New Playlist")
 
     def _current_tracks(self) -> list:
         if self._playlist is not None:
@@ -262,9 +263,9 @@ class PlaylistEditorDialog(Adw.Dialog):
         self._refresh_cover_preview()
 
     def _on_choose_image_clicked(self, _btn: Gtk.Button) -> None:
-        file_dialog = Gtk.FileDialog(title="Escolher Capa da Playlist")
+        file_dialog = Gtk.FileDialog(title=_("Choose Playlist Cover"))
         img_filter = Gtk.FileFilter()
-        img_filter.set_name("Imagens (PNG, JPEG, WebP, SVG)")
+        img_filter.set_name(_("Images (PNG, JPEG, WebP, SVG)"))
         for mime in ("image/png", "image/jpeg", "image/webp", "image/svg+xml"):
             img_filter.add_mime_type(mime)
 

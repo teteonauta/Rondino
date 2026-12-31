@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from rondino.i18n import _
 from rondino.library import LibraryManager
 from rondino.m3u import export_m3u8, parse_m3u_file
 from rondino.models import Playlist, Track
@@ -128,11 +129,11 @@ class TestM3UAndBatchEditing(unittest.TestCase):
 
                     mixes = build_personalized_mixes(lib)
                     titles = [m.title for m in mixes]
-                    self.assertIn("Em Alta", titles)
-                    self.assertIn("Essenciais", titles)
-                    self.assertIn("Para Reouvir", titles)
-                    self.assertIn("Mix Pop", titles)
-                    self.assertIn("Som Puro", titles)
+                    self.assertIn(_("Heavy Rotation"), titles)
+                    self.assertIn(_("Essentials"), titles)
+                    self.assertIn(_("Rediscover"), titles)
+                    self.assertIn(_("{genre} Mix").format(genre="Pop"), titles)
+                    self.assertIn(_("Pure Sound"), titles)
                 finally:
                     lib.shutdown()
 

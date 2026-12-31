@@ -10,6 +10,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gio, Gtk
 
 from rondino.artwork import get_item_cover_texture, load_square_image_texture
+from rondino.i18n import _
 from rondino.library import LibraryManager
 from rondino.models import Album
 from rondino.online_metadata import ArtistInfoCandidate
@@ -28,7 +29,7 @@ class ArtistEditorDialog(Adw.Dialog):
         on_saved=None,
     ) -> None:
         super().__init__(
-            title="Editar Artista",
+            title=_("Edit Artist"),
             content_width=460,
             content_height=520,
         )
@@ -49,13 +50,13 @@ class ArtistEditorDialog(Adw.Dialog):
             show_start_title_buttons=False,
             show_end_title_buttons=False,
         )
-        cancel_btn = Gtk.Button(label="Cancelar")
+        cancel_btn = Gtk.Button(label=_("Cancel"))
         cancel_btn.connect("clicked", lambda _b: self.close())
         header.pack_start(cancel_btn)
 
-        header.set_title_widget(Adw.WindowTitle(title="Editar Artista"))
+        header.set_title_widget(Adw.WindowTitle(title=_("Edit Artist")))
 
-        self._save_btn = Gtk.Button(label="Salvar")
+        self._save_btn = Gtk.Button(label=_("Save"))
         self._save_btn.add_css_class("suggested-action")
         self._save_btn.connect("clicked", self._on_save_clicked)
         header.pack_end(self._save_btn)
@@ -98,24 +99,24 @@ class ArtistEditorDialog(Adw.Dialog):
         pick_btn = Gtk.Button()
         pick_btn.add_css_class("pill")
         pick_btn.set_child(
-            Adw.ButtonContent(icon_name="insert-image-symbolic", label="Alterar Foto…")
+            Adw.ButtonContent(icon_name="insert-image-symbolic", label=_("Change Photo…"))
         )
         pick_btn.connect("clicked", self._on_choose_photo)
         btn_row.append(pick_btn)
 
-        self._remove_photo_btn = Gtk.Button(label="Remover Foto")
+        self._remove_photo_btn = Gtk.Button(label=_("Remove Photo"))
         self._remove_photo_btn.add_css_class("pill")
         self._remove_photo_btn.connect("clicked", self._on_remove_photo)
         btn_row.append(self._remove_photo_btn)
 
         has_artist_svc = bool(getattr(self._prefs, "has_any_artist_service", True))
         self._search_online_btn = Gtk.Button(
-            tooltip_text="Buscar foto oficial e biografia online",
+            tooltip_text=_("Search official photo and biography online"),
             visible=has_artist_svc,
         )
         self._search_online_btn.add_css_class("pill")
         self._search_online_btn.set_child(
-            Adw.ButtonContent(icon_name="edit-find-symbolic", label="Buscar online")
+            Adw.ButtonContent(icon_name="edit-find-symbolic", label=_("Search Online"))
         )
         self._search_online_btn.connect("clicked", self._on_search_artist_online)
         btn_row.append(self._search_online_btn)
@@ -123,15 +124,15 @@ class ArtistEditorDialog(Adw.Dialog):
         body.append(photo_sec)
 
         # --- Artist Name ---
-        name_group = Adw.PreferencesGroup(title="Informações")
-        self._name_row = Adw.EntryRow(title="Nome do Artista", text=artist_name)
+        name_group = Adw.PreferencesGroup(title=_("Details"))
+        self._name_row = Adw.EntryRow(title=_("Artist Name"), text=artist_name)
         self._name_row.connect("changed", lambda _r: self._update_save_sensitivity())
         name_group.add(self._name_row)
         body.append(name_group)
 
         # --- Description / Biography ---
         desc_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        desc_title = Gtk.Label(label="Descrição", xalign=0.0)
+        desc_title = Gtk.Label(label=_("Description"), xalign=0.0)
         desc_title.add_css_class("heading")
         desc_col.append(desc_title)
 
@@ -186,9 +187,9 @@ class ArtistEditorDialog(Adw.Dialog):
         self._refresh_photo_preview()
 
     def _on_choose_photo(self, _btn: Gtk.Button) -> None:
-        file_dialog = Gtk.FileDialog(title="Escolher Foto do Artista")
+        file_dialog = Gtk.FileDialog(title=_("Choose Artist Photo"))
         img_filter = Gtk.FileFilter()
-        img_filter.set_name("Imagens (PNG, JPEG, WebP, SVG)")
+        img_filter.set_name(_("Images (PNG, JPEG, WebP, SVG)"))
         for mime in ("image/png", "image/jpeg", "image/webp", "image/svg+xml"):
             img_filter.add_mime_type(mime)
 
