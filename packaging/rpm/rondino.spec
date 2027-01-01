@@ -1,5 +1,5 @@
 Name:           rondino
-Version:        1.0.0
+Version:        1.0.1
 Release:        1%{?dist}
 Summary:        Local music player for GNOME
 License:        GPL-3.0-or-later
@@ -64,6 +64,9 @@ chmod 0755 %{buildroot}%{_bindir}/rondino
 %{_datadir}/icons/hicolor/*/apps/rondino-*
 
 %changelog
+* Fri Jan 01 2027 Matheus <teteonauta@users.noreply.github.com> - 1.0.1-1
+- Maintenance release 1.0.1: EN/PT i18n, lyrics source picker, Light Mode fixes, and RAM/performance optimizations
+
 * Sun Dec 27 2026 Matheus <teteonauta@users.noreply.github.com> - 1.0.0-1
 - First stable release (1.0.0)
 

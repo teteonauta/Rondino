@@ -73,6 +73,17 @@
   </screenshots>
 
   <releases>
+    <release version="1.0.1" date="2027-01-01">
+      <description>
+        <p>Maintenance, localization, and performance release of Rondino:</p>
+        <ul>
+          <li>Full English (default) and Portuguese localization automatically detected from the system language, plus locale-aware Wikipedia artist biographies</li>
+          <li>Multi-source online lyrics picker with live preview in Track Info</li>
+          <li>Major memory and UI fluidity improvements: compressed in-memory lyrics, compact metadata storage, lazy scroll loading in Albums, Artists, Genres, and Composers, automatic offscreen view unloading, and lighter CSS shadows</li>
+          <li>Light Mode polish for Now Playing cover frames, frosted Up Next queue panel, and hover play buttons, plus equal-width Preferences tabs and responsive Home summary cards</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-27">
       <description>
         <p>First stable release of Rondino 1.0:</p>
