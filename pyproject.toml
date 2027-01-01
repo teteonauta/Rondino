@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rondino"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local music player for GNOME built with GTK 4, Libadwaita, and GStreamer"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["gnome", "gtk4", "libadwaita", "music", "audio", "player", "gstreamer"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: X11 Applications :: GTK",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: POSIX :: Linux",
@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/teteonauta/Rondino"
+Homepage = "https://teteonauta.github.io/Rondino/"
 Repository = "https://github.com/teteonauta/Rondino"
 Issues = "https://github.com/teteonauta/Rondino/issues"
 
