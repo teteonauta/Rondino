@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import colorsys
+import gc
 from pathlib import Path
 
 import gi
@@ -18,7 +19,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk
 
 from rondino import APP_ID, APP_NAME
-from rondino.artwork import shutdown_artwork_pool
+from rondino.artwork import shutdown_artwork_pool, trim_texture_cache
 from rondino.cover_generator import (
     RGB,
     get_playlist_cover_manager,
@@ -285,6 +286,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._navigating_programmatically = False
         self._search_debounce_id: int = 0
         self._prewarm_timers: list[int] = []
+        self._offscreen_trim_timer: int = 0
         self._active_search_query: str = ""
         self._back_stack: list[tuple[str, str, str]] = []
         self._in_background: bool = False
@@ -1460,6 +1462,7 @@ class RondinoWindow(Adw.ApplicationWindow):
         self._sync_back_button()
         self._sync_zoom_controls()
         self._sync_album_detail_tint()
+        self._schedule_offscreen_trim(view_id)
 
         if self._split_view.get_collapsed():
             self._split_view.set_show_sidebar(False)
@@ -2240,34 +2243,44 @@ class RondinoWindow(Adw.ApplicationWindow):
             self.fullscreen()
 
     def _start_background_prewarm(self) -> None:
-        """Gently pre-populate heavy views at low priority so first clicks never stall Frame 0."""
+        """Keep startup lean: views populate on demand with lazy scroll instead of prebuilding thousands of offscreen widgets."""
         self._cancel_background_prewarm()
-        targets = (
-            (350, self._home_view),
-            (700, self._albums_view),
-            (1050, self._recent_view),
-            (1400, self._songs_view),
-            (1750, self._all_playlists_view),
-        )
-        for delay_ms, view in targets:
-            holder: list[int] = [0]
 
-            def _run(v=view, h=holder) -> bool:
-                tid = h[0]
-                if tid in self._prewarm_timers:
-                    self._prewarm_timers.remove(tid)
-                if not self._is_shutdown and not self._in_background:
-                    v.prewarm()
+    def _schedule_offscreen_trim(self, active_view_id: str) -> None:
+        """Release offscreen widget trees & textures from inactive heavy views shortly after leaving them."""
+        if self._offscreen_trim_timer != 0:
+            GLib.source_remove(self._offscreen_trim_timer)
+            self._offscreen_trim_timer = 0
+
+        def _trim() -> bool:
+            self._offscreen_trim_timer = 0
+            if self._is_shutdown:
                 return False
+            current = self._content_stack.get_visible_child_name() or active_view_id
+            for name, view in (
+                ("albums", self._albums_view),
+                ("recent", self._recent_view),
+                ("artists", self._artists_view),
+                ("songs", self._songs_view),
+                ("genres", self._genres_view),
+                ("composers", self._composers_view),
+            ):
+                if name != current and hasattr(view, "release_offscreen_widgets"):
+                    view.release_offscreen_widgets()
+            trim_texture_cache(10 * 1024 * 1024)
+            return False
 
-            tid = GLib.timeout_add(delay_ms, _run, priority=GLib.PRIORITY_LOW)
-            holder[0] = tid
-            self._prewarm_timers.append(tid)
+        self._offscreen_trim_timer = GLib.timeout_add(
+            2500, _trim, priority=GLib.PRIORITY_LOW
+        )
 
     def _cancel_background_prewarm(self) -> None:
         for tid in self._prewarm_timers:
             GLib.source_remove(tid)
         self._prewarm_timers.clear()
+        if self._offscreen_trim_timer != 0:
+            GLib.source_remove(self._offscreen_trim_timer)
+            self._offscreen_trim_timer = 0
         if hasattr(self, "_home_view"):
             self._home_view.cancel_background_prewarm()
 
@@ -2294,6 +2307,18 @@ class RondinoWindow(Adw.ApplicationWindow):
         # Release the Wayland GdkSurface/GdkFrameClock so re-presenting later never hits
         # GTK 4.24's GDK_FRAME_PREPARING throttling-hint warning, while preserving the widget tree.
         self.unrealize()
+        for view in (
+            self._albums_view,
+            self._recent_view,
+            self._artists_view,
+            self._songs_view,
+            self._genres_view,
+            self._composers_view,
+        ):
+            if hasattr(view, "release_offscreen_widgets"):
+                view.release_offscreen_widgets()
+        trim_texture_cache(4 * 1024 * 1024)
+        gc.collect()
         self._update_background_portal_status()
 
     def restore_from_background(self) -> None:

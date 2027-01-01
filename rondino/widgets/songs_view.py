@@ -1004,6 +1004,13 @@ class SongsView(Gtk.Box):
         if self._tracks_dirty:
             self.reload_tracks()
 
+    def release_offscreen_widgets(self) -> None:
+        """Drop offscreen column-view row widgets when Songs view is hidden."""
+        if self.get_mapped():
+            return
+        self._table.set_tracks([])
+        self._tracks_dirty = True
+
     def _on_library_reloaded(self, _lib: LibraryManager) -> None:
         if self.get_mapped():
             self.reload_tracks()

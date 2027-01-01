@@ -389,6 +389,7 @@ class AlbumsView(Adw.Bin):
             hexpand=True,
         )
         self._scrolled.set_child(self._grid_overlay)
+        self._scrolled.get_vadjustment().connect("value-changed", self._on_grid_scrolled)
         vp = self._scrolled.get_child()
         if isinstance(vp, Gtk.Viewport):
             vp.set_scroll_to_focus(False)
@@ -415,6 +416,7 @@ class AlbumsView(Adw.Bin):
         token = self._populate_token
 
         for card in self._cards:
+            card._cover_img.set_from_paintable(None)
             self._grid.remove(card)
         self._cards.clear()
 
@@ -423,15 +425,27 @@ class AlbumsView(Adw.Bin):
             if self._allow_sort
             else list(self._albums)
         )
+        if self._query:
+            ordered_albums = [a for a in ordered_albums if self._matches_album(a)]
         self._pending_albums = ordered_albums
         self._update_header_meta()
         self._sync_empty_state()
 
-        # Append the first viewport chunk immediately (~36 cards, <12ms) so view
-        # transitions never drop frames, then stream remaining cards on idle ticks.
-        self._append_card_batch(token, batch_size=36)
+        # Render only the visible viewport chunk immediately (~28 cards, <15ms);
+        # remaining albums stream on demand as the user scrolls so 200+ or 5,000+
+        # album libraries never allocate thousands of offscreen GTK widgets & textures.
+        self._append_card_batch(token, batch_size=28)
 
-    def _append_card_batch(self, token: int, batch_size: int = 36) -> bool:
+    def _on_grid_scrolled(self, adj: Gtk.Adjustment) -> None:
+        if not self._pending_albums:
+            return
+        upper = adj.get_upper()
+        page = adj.get_page_size()
+        val = adj.get_value()
+        if upper <= page + 1.0 or (val + page) >= (upper - 480.0):
+            self._append_card_batch(self._populate_token, batch_size=24)
+
+    def _append_card_batch(self, token: int, batch_size: int = 24) -> bool:
         if token != self._populate_token or not self._pending_albums:
             return False
 
@@ -454,9 +468,28 @@ class AlbumsView(Adw.Bin):
             self._cards.append(card)
             self._grid.append(card)
 
-        if self._pending_albums:
-            GLib.idle_add(self._append_card_batch, token, batch_size, priority=GLib.PRIORITY_LOW)
         return False
+
+    def release_offscreen_widgets(self) -> None:
+        """Drop offscreen album cards & textures when this view is hidden to keep RAM low."""
+        if self.get_mapped():
+            return
+        self._populate_token += 1
+        self._detail_cover_token += 1
+        self._pending_albums.clear()
+        for card in self._cards:
+            card._cover_img.set_from_paintable(None)
+            self._grid.remove(card)
+        self._cards.clear()
+        self._grid_dirty = True
+        if self.visible_page_name != "detail":
+            self._detail_cover.set_from_paintable(None)
+            self._disc_track_rows.clear()
+            child = self._discs_container.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                self._discs_container.remove(child)
+                child = nxt
 
     def _update_header_meta(self) -> None:
         sel_albums = self.get_selected_albums()
@@ -802,11 +835,7 @@ class AlbumsView(Adw.Bin):
         self._update_header_meta()
 
     def select_all_visible(self) -> None:
-        visible_ids = {
-            c.album.album_id for c in self._cards if c.get_visible()
-        }
-        if not visible_ids and self._pending_albums:
-            visible_ids = {a.album_id for a in self._albums if self._matches_album(a)}
+        visible_ids = {a.album_id for a in self._albums if self._matches_album(a)}
         self._selected_album_ids = visible_ids
         self._sync_card_selection_styles()
         self._update_header_meta()
@@ -1244,9 +1273,12 @@ class AlbumsView(Adw.Bin):
             return
         self._query = normalized
         if not self._grid_dirty:
-            for card in self._cards:
-                card.set_visible(self._matches_album(card.album))
-            self._grid.queue_resize()
+            if self._pending_albums or normalized:
+                self._populate_cards()
+            else:
+                for card in self._cards:
+                    card.set_visible(self._matches_album(card.album))
+                self._grid.queue_resize()
         self._detail_table.set_search_query(query)
         if self._selected_album is not None and self._selected_album.has_multiple_discs:
             self._render_multi_disc_tracks(self._selected_album)

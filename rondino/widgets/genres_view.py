@@ -207,6 +207,8 @@ class GenresView(Adw.BreakpointBin):
         banner.append(info_col)
         right_col.append(banner)
 
+        self._pending_detail_albums: list[tuple[Album, list[Track]]] = []
+        self._pending_detail_genre: str = ""
         scroll = Gtk.ScrolledWindow(
             hscrollbar_policy=Gtk.PolicyType.NEVER,
             vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
@@ -214,6 +216,8 @@ class GenresView(Adw.BreakpointBin):
             vexpand=True,
             hexpand=True,
         )
+        self._albums_scroll = scroll
+        scroll.get_vadjustment().connect("value-changed", self._on_albums_scrolled)
         self._albums_container = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=22,
@@ -405,12 +409,34 @@ class GenresView(Adw.BreakpointBin):
             self._clear_albums_container()
 
     def _clear_albums_container(self) -> None:
+        self._pending_detail_albums.clear()
+        self._pending_detail_genre = ""
         self._track_rows.clear()
         child = self._albums_container.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
             self._albums_container.remove(child)
             child = nxt
+
+    def release_offscreen_widgets(self) -> None:
+        """Drop offscreen genre list rows and album detail widgets when hidden."""
+        if self.get_mapped():
+            return
+        self._albums_render_token += 1
+        self._clear_albums_container()
+        self._detail_cover.set_from_paintable(None)
+        child = self._listbox.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._listbox.remove(child)
+            child = nxt
+        self._list_dirty = True
+
+    def _on_albums_scrolled(self, adj: Gtk.Adjustment) -> None:
+        if not self._pending_detail_albums:
+            return
+        if (adj.get_value() + adj.get_page_size()) >= (adj.get_upper() - 480.0):
+            self._append_genre_albums_page(10)
 
     @GObject.Property(type=bool, default=False)
     def collapsed(self) -> bool:
@@ -528,13 +554,24 @@ class GenresView(Adw.BreakpointBin):
 
         self._clear_albums_container()
         self._albums_render_token += 1
+        self._pending_detail_genre = genre_name
+        self._pending_detail_albums = list(alb_pairs)
+        self._albums_scroll.get_vadjustment().set_value(0.0)
+        self._append_genre_albums_page(10)
+
+    def _append_genre_albums_page(self, page_size: int = 10) -> None:
+        if not self._pending_detail_albums:
+            return
+        genre_name = self._pending_detail_genre
         ren_tok = self._albums_render_token
         cover_sz = _GENRE_ALBUM_COVERS.get(self._zoom_level, 76)
         current = self._player.current_track
         current_id = current.track_id if current is not None else ""
         q = self._query
+        appended = 0
 
-        for album, alb_tracks in alb_pairs:
+        while self._pending_detail_albums and appended < page_size:
+            album, alb_tracks = self._pending_detail_albums.pop(0)
             visible_tracks = (
                 alb_tracks
                 if (not q or q in genre_name.casefold() or q in album.title.casefold() or q in album.artist.casefold())
@@ -542,6 +579,7 @@ class GenresView(Adw.BreakpointBin):
             )
             if not visible_tracks:
                 continue
+            appended += 1
 
             section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, hexpand=True)
             alb_header = Gtk.Box(

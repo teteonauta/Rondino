@@ -80,6 +80,8 @@ class ComposersView(Adw.BreakpointBin):
         self._list_render_token: int = 0
         self._list_dirty: bool = True
         self._albums_render_token: int = 0
+        self._pending_detail_albums: list[tuple[Album, list[Track]]] = []
+        self._detail_all_tracks: list[Track] = []
 
         self._track_menu = TrackContextMenuController(
             owner=self,
@@ -122,6 +124,7 @@ class ComposersView(Adw.BreakpointBin):
             vexpand=True,
         )
         list_scroll.set_child(self._listbox)
+        list_scroll.get_vadjustment().connect("value-changed", self._on_composer_list_scrolled)
         list_vp = list_scroll.get_child()
         if isinstance(list_vp, Gtk.Viewport):
             list_vp.set_scroll_to_focus(False)
@@ -214,6 +217,8 @@ class ComposersView(Adw.BreakpointBin):
             vexpand=True,
             hexpand=True,
         )
+        self._albums_scroll = scroll
+        scroll.get_vadjustment().connect("value-changed", self._on_albums_scrolled)
         self._albums_container = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=22,
@@ -399,7 +404,8 @@ class ComposersView(Adw.BreakpointBin):
             return
 
         avatar_size = {"small": 28, "medium": 36, "large": 44}.get(self._zoom_level, 36)
-        initial_count = 48
+        self._list_avatar_size = avatar_size
+        initial_count = 36
         if keep_composer:
             try:
                 keep_idx = names.index(keep_composer)
@@ -421,12 +427,13 @@ class ComposersView(Adw.BreakpointBin):
         if target is not None:
             self._listbox.select_row(target)
 
-        if self._pending_composer_cursor < len(self._pending_composer_names):
-            GLib.idle_add(
-                self._stream_composer_rows_batch,
-                token,
-                avatar_size,
-                priority=GLib.PRIORITY_LOW,
+    def _on_composer_list_scrolled(self, adj: Gtk.Adjustment) -> None:
+        if self._pending_composer_cursor >= len(self._pending_composer_names):
+            return
+        if (adj.get_value() + adj.get_page_size()) >= (adj.get_upper() - 360.0):
+            self._append_composer_rows_slice(
+                self._pending_composer_cursor + 36,
+                getattr(self, "_list_avatar_size", 36),
             )
 
     def _append_composer_rows_slice(self, end_idx: int, avatar_size: int) -> None:
@@ -537,6 +544,8 @@ class ComposersView(Adw.BreakpointBin):
             self._nav_split.set_show_content(True)
 
     def _clear_albums_container(self) -> None:
+        self._pending_detail_albums.clear()
+        self._detail_all_tracks = []
         self._track_rows.clear()
         child = self._albums_container.get_first_child()
         while child is not None:
@@ -544,17 +553,50 @@ class ComposersView(Adw.BreakpointBin):
             self._albums_container.remove(child)
             child = nxt
 
+    def release_offscreen_widgets(self) -> None:
+        """Drop offscreen composer rows and album detail widgets when hidden."""
+        if self.get_mapped():
+            return
+        self._list_render_token += 1
+        self._albums_render_token += 1
+        self._pending_composer_names.clear()
+        self._composer_rows_by_name.clear()
+        self._clear_albums_container()
+        child = self._listbox.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._listbox.remove(child)
+            child = nxt
+        self._list_dirty = True
+
+    def _on_albums_scrolled(self, adj: Gtk.Adjustment) -> None:
+        if not self._pending_detail_albums:
+            return
+        if (adj.get_value() + adj.get_page_size()) >= (adj.get_upper() - 480.0):
+            self._append_composer_albums_page(10)
+
     def _render_composer_albums(
         self, grouped: list[tuple[Album, list[Track]]], all_tracks: list[Track]
     ) -> None:
         self._clear_albums_container()
         self._albums_render_token += 1
+        self._pending_detail_albums = list(grouped)
+        self._detail_all_tracks = all_tracks
+        self._albums_scroll.get_vadjustment().set_value(0.0)
+        self._append_composer_albums_page(10)
+
+    def _append_composer_albums_page(self, page_size: int = 10) -> None:
+        if not self._pending_detail_albums:
+            return
+        chunk = self._pending_detail_albums[:page_size]
+        del self._pending_detail_albums[:page_size]
         render_token = self._albums_render_token
+        all_tracks = self._detail_all_tracks
         cover_sz = _COMPOSER_ALBUM_COVERS.get(self._zoom_level, 76)
         cur = self._player.current_track
         cur_id = cur.track_id if cur is not None else ""
 
-        for alb, tracks in grouped:
+        for alb, tracks in chunk:
             section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, hexpand=True)
 
             hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, hexpand=True)

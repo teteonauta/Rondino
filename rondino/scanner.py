@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import gc
 import hashlib
 import json
 import logging
@@ -857,7 +858,9 @@ def load_cached_library(music_dirs: list[Path]) -> ScanResult | None:
     if not tracks:
         return None
 
+    del entries
     albums = group_tracks_into_albums(tracks)
+    gc.collect()
     tracks.sort(key=lambda t: natural_sort_key(t.title))
     return ScanResult(music_dirs=roots, albums=albums, tracks=tracks)
 

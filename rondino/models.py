@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from functools import lru_cache
+import json
 import unicodedata
+import zlib
 
 import gi
 
@@ -52,6 +55,56 @@ def format_remaining(position: float, duration: float) -> str:
     """Format remaining time as -M:SS."""
     remaining = max(0, int(round(duration - position)))
     return f"-{format_duration(remaining)}"
+
+
+# Small LRU of recently decoded track lyrics so active playback & dialogs are O(1)
+# while idle tracks store only a tiny zlib-compressed blob (~600 bytes vs ~120 KB of Python tuples).
+_LYRICS_LRU: OrderedDict[
+    int,
+    tuple[
+        list[tuple[float, str]],
+        list[list[tuple[float, float, str]]],
+        str,
+    ],
+] = OrderedDict()
+_LYRICS_LRU_MAX = 8
+
+
+def _encode_lyrics_blob(
+    synced: list[tuple[float, str]],
+    word_synced: list[list[tuple[float, float, str]]],
+    plain: str,
+) -> bytes:
+    if not synced and not word_synced and not plain:
+        return b""
+    payload = json.dumps(
+        [synced, word_synced, plain],
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return zlib.compress(payload, level=1)
+
+
+def _decode_lyrics_blob(
+    blob: bytes,
+) -> tuple[
+    list[tuple[float, str]],
+    list[list[tuple[float, float, str]]],
+    str,
+]:
+    if not blob:
+        return [], [], ""
+    raw_synced, raw_words, raw_plain = json.loads(zlib.decompress(blob).decode("utf-8"))
+    synced = [(float(p[0]), str(p[1])) for p in raw_synced] if raw_synced else []
+    words = (
+        [
+            [(float(s[0]), float(s[1]), str(s[2])) for s in line]
+            for line in raw_words
+        ]
+        if raw_words
+        else []
+    )
+    return synced, words, str(raw_plain or "")
 
 
 class Track(GObject.Object):
@@ -166,19 +219,80 @@ class Track(GObject.Object):
             bitrate=max(0, int(bitrate)),
             is_lossless=bool(is_lossless),
         )
-        self.synced_lyrics: list[tuple[float, str]] = list(synced_lyrics) if synced_lyrics else []
-        self.word_synced_lyrics: list[list[tuple[float, float, str]]] = (
-            [list(line) for line in word_synced_lyrics] if word_synced_lyrics else []
-        )
-        self.plain_lyrics: str = plain_lyrics
+        synced_list = list(synced_lyrics) if synced_lyrics else []
+        word_list = [list(line) for line in word_synced_lyrics] if word_synced_lyrics else []
+        plain_str = plain_lyrics or ""
+        self._lyrics_blob: bytes = b""
+        self._has_lyrics_flag: bool = False
+        self._has_word_synced_flag: bool = False
+        self._set_lyrics_data(synced_list, word_list, plain_str)
+
+    def _set_lyrics_data(
+        self,
+        synced: list[tuple[float, str]],
+        word_synced: list[list[tuple[float, float, str]]],
+        plain: str,
+    ) -> None:
+        self._has_lyrics_flag = bool(synced or plain.strip())
+        self._has_word_synced_flag = any(bool(line) for line in word_synced)
+        self._lyrics_blob = _encode_lyrics_blob(synced, word_synced, plain)
+        _LYRICS_LRU.pop(id(self), None)
+
+    def _get_lyrics_data(
+        self,
+    ) -> tuple[
+        list[tuple[float, str]],
+        list[list[tuple[float, float, str]]],
+        str,
+    ]:
+        if not self._lyrics_blob:
+            return [], [], ""
+        key = id(self)
+        hit = _LYRICS_LRU.get(key)
+        if hit is not None:
+            _LYRICS_LRU.move_to_end(key)
+            return hit
+        decoded = _decode_lyrics_blob(self._lyrics_blob)
+        _LYRICS_LRU[key] = decoded
+        if len(_LYRICS_LRU) > _LYRICS_LRU_MAX:
+            _LYRICS_LRU.popitem(last=False)
+        return decoded
+
+    @property
+    def synced_lyrics(self) -> list[tuple[float, str]]:
+        return self._get_lyrics_data()[0]
+
+    @synced_lyrics.setter
+    def synced_lyrics(self, value: list[tuple[float, str]] | None) -> None:
+        _, words, plain = self._get_lyrics_data()
+        self._set_lyrics_data(list(value) if value else [], words, plain)
+
+    @property
+    def word_synced_lyrics(self) -> list[list[tuple[float, float, str]]]:
+        return self._get_lyrics_data()[1]
+
+    @word_synced_lyrics.setter
+    def word_synced_lyrics(self, value: list[list[tuple[float, float, str]]] | None) -> None:
+        synced, _, plain = self._get_lyrics_data()
+        word_list = [list(line) for line in value] if value else []
+        self._set_lyrics_data(synced, word_list, plain)
+
+    @property
+    def plain_lyrics(self) -> str:
+        return self._get_lyrics_data()[2]
+
+    @plain_lyrics.setter
+    def plain_lyrics(self, value: str) -> None:
+        synced, words, _ = self._get_lyrics_data()
+        self._set_lyrics_data(synced, words, str(value or ""))
 
     @property
     def has_lyrics(self) -> bool:
-        return bool(self.synced_lyrics or self.plain_lyrics.strip())
+        return self._has_lyrics_flag
 
     @property
     def has_word_synced_lyrics(self) -> bool:
-        return any(bool(line) for line in self.word_synced_lyrics)
+        return self._has_word_synced_flag
 
     @property
     def duration_str(self) -> str:
