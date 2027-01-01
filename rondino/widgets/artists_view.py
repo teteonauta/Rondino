@@ -152,6 +152,7 @@ class ArtistsView(Adw.BreakpointBin):
             vexpand=True,
         )
         list_scroll.set_child(self._listbox)
+        list_scroll.get_vadjustment().connect("value-changed", self._on_artist_list_scrolled)
         list_vp = list_scroll.get_child()
         if isinstance(list_vp, Gtk.Viewport):
             list_vp.set_scroll_to_focus(False)
@@ -291,6 +292,8 @@ class ArtistsView(Adw.BreakpointBin):
             vexpand=True,
             hexpand=True,
         )
+        self._pending_detail_albums: list[Album] = []
+        self._albums_scroll.get_vadjustment().connect("value-changed", self._on_albums_scrolled)
         self._albums_container = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=22,
@@ -484,9 +487,9 @@ class ArtistsView(Adw.BreakpointBin):
                 c = nxt
             return
 
-        # Render the first viewport synchronously (<= 48 rows) for instant responsiveness,
-        # and ensure keep_artist is materialized if it sits near the top.
-        initial_count = 48
+        # Render the first viewport synchronously (<= 36 rows) for instant responsiveness;
+        # remaining artists stream only as the user scrolls the sidebar list.
+        initial_count = 36
         if keep_artist:
             try:
                 keep_idx = names.index(keep_artist)
@@ -512,8 +515,13 @@ class ArtistsView(Adw.BreakpointBin):
             self._edit_artist_btn.set_visible(True)
             self._detail_avatar_btn.set_can_target(True)
 
-        if self._pending_artist_cursor < len(self._pending_artist_names):
-            GLib.idle_add(self._stream_artist_rows_batch, token, priority=GLib.PRIORITY_LOW)
+    def _on_artist_list_scrolled(self, adj: Gtk.Adjustment) -> None:
+        if self._pending_artist_cursor >= len(self._pending_artist_names):
+            return
+        if (adj.get_value() + adj.get_page_size()) >= (adj.get_upper() - 360.0):
+            self._append_artist_rows_slice(
+                self._pending_artist_cursor + 36, self._list_render_token
+            )
 
     def _append_artist_rows_slice(self, end_idx: int, token: int) -> None:
         end_idx = min(end_idx, len(self._pending_artist_names))
@@ -656,6 +664,36 @@ class ArtistsView(Adw.BreakpointBin):
         self._selected_artist = name
         self._render_artist_albums(name)
 
+    def release_offscreen_widgets(self) -> None:
+        """Drop offscreen artist rows and album sections when this view is hidden."""
+        if self.get_mapped():
+            return
+        self._list_render_token += 1
+        self._detail_avatar_token += 1
+        self._albums_render_token += 1
+        self._pending_artist_names.clear()
+        self._artist_rows_by_name.clear()
+        self._pending_detail_albums.clear()
+        self._track_rows.clear()
+        self._detail_avatar.set_from_paintable(None)
+        child = self._albums_container.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._albums_container.remove(child)
+            child = nxt
+        r = self._listbox.get_first_child()
+        while r is not None:
+            nxt = r.get_next_sibling()
+            self._listbox.remove(r)
+            r = nxt
+        self._list_dirty = True
+
+    def _on_albums_scrolled(self, adj: Gtk.Adjustment) -> None:
+        if not self._pending_detail_albums:
+            return
+        if (adj.get_value() + adj.get_page_size()) >= (adj.get_upper() - 480.0):
+            self._append_artist_albums_page(10)
+
     def _render_artist_albums(self, artist_name: str) -> None:
         albs, trks = self._artist_map.get(artist_name, ([], []))
         if not albs:
@@ -664,7 +702,6 @@ class ArtistsView(Adw.BreakpointBin):
         self._detail_avatar_token += 1
         av_tok = self._detail_avatar_token
         self._albums_render_token += 1
-        ren_tok = self._albums_render_token
         self._load_artist_avatar_async(
             artist_name,
             albs[0],
@@ -686,6 +723,7 @@ class ArtistsView(Adw.BreakpointBin):
         self._detail_desc.set_visible(bool(desc))
 
         # Clear previous album sections
+        self._pending_detail_albums.clear()
         self._track_rows.clear()
         child = self._albums_container.get_first_child()
         while child is not None:
@@ -693,14 +731,25 @@ class ArtistsView(Adw.BreakpointBin):
             self._albums_container.remove(child)
             child = nxt
 
+        self._pending_detail_albums = list(albs)
+        self._albums_scroll.get_vadjustment().set_value(0.0)
+        self._append_artist_albums_page(10)
+
+    def _append_artist_albums_page(self, page_size: int = 10) -> None:
+        if not self._pending_detail_albums:
+            return
+        ren_tok = self._albums_render_token
         cover_sz = _ALBUM_HEADER_COVERS.get(self._zoom_level, 76)
         current = self._player.current_track
         current_id = current.track_id if current is not None else ""
+        appended = 0
 
-        for album in albs:
+        while self._pending_detail_albums and appended < page_size:
+            album = self._pending_detail_albums.pop(0)
             filtered_tracks = self._filter_album_tracks(album)
             if self._query and not filtered_tracks:
                 continue
+            appended += 1
 
             section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, hexpand=True)
             section.add_css_class("artist-album-section")

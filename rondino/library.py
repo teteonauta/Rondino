@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import gc
 import hashlib
 import json
 import logging
@@ -25,10 +26,12 @@ from rondino.models import Album, Playlist, PlaylistFolder, Track, natural_sort_
 from rondino.scanner import (
     ScanResult,
     cache_cover_file,
+    format_lrc_rich,
     get_music_directory,
     get_rondino_library_dir,
     group_tracks_into_albums,
     load_cached_library,
+    parse_lrc_rich,
     scan_music_directories_incremental,
 )
 from rondino.smart_playlists import SmartPlaylistSpec, evaluate_smart_playlist
@@ -48,7 +51,7 @@ def _atomic_write_json(path: Path, payload: object) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False),
+            json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
             encoding="utf-8",
         )
         os.replace(tmp_path, path)
@@ -275,10 +278,50 @@ class LibraryManager(GObject.Object):
         try:
             raw = json.loads(self._metadata_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                return {
-                    "tracks": dict(raw.get("tracks", {}))
-                    if isinstance(raw.get("tracks"), dict)
-                    else {},
+                raw_tracks = raw.get("tracks", {})
+                compact_tracks: dict[str, dict] = {}
+                migrated = False
+                if isinstance(raw_tracks, dict):
+                    for uri, ov in raw_tracks.items():
+                        if not isinstance(ov, dict):
+                            continue
+                        if "synced_lyrics" in ov or "word_synced_lyrics" in ov:
+                            migrated = True
+                            entry = {
+                                k: v
+                                for k, v in ov.items()
+                                if k not in ("synced_lyrics", "word_synced_lyrics")
+                            }
+                            s_raw = ov.get("synced_lyrics")
+                            w_raw = ov.get("word_synced_lyrics")
+                            synced = (
+                                [
+                                    (float(p[0]), str(p[1]))
+                                    for p in s_raw
+                                    if isinstance(p, (list, tuple)) and len(p) == 2
+                                ]
+                                if isinstance(s_raw, list)
+                                else []
+                            )
+                            words: list[list[tuple[float, float, str]]] = []
+                            if isinstance(w_raw, list):
+                                for ln in w_raw:
+                                    if isinstance(ln, list):
+                                        words.append(
+                                            [
+                                                (float(s[0]), float(s[1]), str(s[2]))
+                                                for s in ln
+                                                if isinstance(s, (list, tuple)) and len(s) == 3
+                                            ]
+                                        )
+                                    else:
+                                        words.append([])
+                            entry["lrc_raw"] = format_lrc_rich(synced, words) if synced else ""
+                            compact_tracks[uri] = entry
+                        else:
+                            compact_tracks[uri] = ov
+                res = {
+                    "tracks": compact_tracks,
                     "play_counts": dict(raw.get("play_counts", {}))
                     if isinstance(raw.get("play_counts"), dict)
                     else {},
@@ -304,6 +347,11 @@ class LibraryManager(GObject.Object):
                     if isinstance(raw.get("artist_profiles"), dict)
                     else {},
                 }
+                del raw
+                if migrated:
+                    gc.collect()
+                    _atomic_write_json(self._metadata_path, res)
+                return res
         except Exception as exc:
             logger.warning("Falha ao ler metadados %s: %s", self._metadata_path, exc)
         return default
@@ -328,7 +376,9 @@ class LibraryManager(GObject.Object):
                 return False
             self._meta_dirty = False
             try:
-                raw_json = json.dumps(self._meta_store, indent=2, ensure_ascii=False)
+                raw_json = json.dumps(
+                    self._meta_store, separators=(",", ":"), ensure_ascii=False
+                )
             except Exception:
                 self._save_metadata_store()
                 return False
@@ -436,28 +486,37 @@ class LibraryManager(GObject.Object):
                 elif isinstance(ov.get("cover_path"), str) and ov["cover_path"]:
                     if _exists(ov["cover_path"]):
                         track.cover_path = ov["cover_path"]
-                if "synced_lyrics" in ov and isinstance(ov["synced_lyrics"], list):
-                    track.synced_lyrics = [
-                        (float(p[0]), str(p[1]))
-                        for p in ov["synced_lyrics"]
-                        if isinstance(p, (list, tuple)) and len(p) == 2
-                    ]
-                if "word_synced_lyrics" in ov and isinstance(ov["word_synced_lyrics"], list):
-                    parsed_words: list[list[tuple[float, float, str]]] = []
-                    for line in ov["word_synced_lyrics"]:
-                        if isinstance(line, list):
-                            parsed_words.append(
-                                [
-                                    (float(seg[0]), float(seg[1]), str(seg[2]))
-                                    for seg in line
-                                    if isinstance(seg, (list, tuple)) and len(seg) == 3
-                                ]
-                            )
-                        else:
-                            parsed_words.append([])
-                    track.word_synced_lyrics = (
-                        parsed_words if any(bool(w) for w in parsed_words) else []
-                    )
+                if "lrc_raw" in ov and isinstance(ov["lrc_raw"], str):
+                    if ov["lrc_raw"].strip():
+                        p_sync, p_words, _p_plain = parse_lrc_rich(ov["lrc_raw"])
+                        track.synced_lyrics = p_sync
+                        track.word_synced_lyrics = p_words
+                    else:
+                        track.synced_lyrics = []
+                        track.word_synced_lyrics = []
+                else:
+                    if "synced_lyrics" in ov and isinstance(ov["synced_lyrics"], list):
+                        track.synced_lyrics = [
+                            (float(p[0]), str(p[1]))
+                            for p in ov["synced_lyrics"]
+                            if isinstance(p, (list, tuple)) and len(p) == 2
+                        ]
+                    if "word_synced_lyrics" in ov and isinstance(ov["word_synced_lyrics"], list):
+                        parsed_words: list[list[tuple[float, float, str]]] = []
+                        for line in ov["word_synced_lyrics"]:
+                            if isinstance(line, list):
+                                parsed_words.append(
+                                    [
+                                        (float(seg[0]), float(seg[1]), str(seg[2]))
+                                        for seg in line
+                                        if isinstance(seg, (list, tuple)) and len(seg) == 3
+                                    ]
+                                )
+                            else:
+                                parsed_words.append([])
+                        track.word_synced_lyrics = (
+                            parsed_words if any(bool(w) for w in parsed_words) else []
+                        )
                 if "plain_lyrics" in ov and isinstance(ov["plain_lyrics"], str):
                     track.plain_lyrics = ov["plain_lyrics"]
 
@@ -1223,11 +1282,12 @@ class LibraryManager(GObject.Object):
 
             if live.uri:
                 entry = dict(tracks_meta.get(live.uri, {}))
-                entry["synced_lyrics"] = [[ts, txt] for ts, txt in live.synced_lyrics]
-                entry["word_synced_lyrics"] = (
-                    [[[s, e, t] for s, e, t in line] for line in live.word_synced_lyrics]
-                    if live.word_synced_lyrics
-                    else []
+                entry.pop("synced_lyrics", None)
+                entry.pop("word_synced_lyrics", None)
+                entry["lrc_raw"] = (
+                    format_lrc_rich(live.synced_lyrics, live.word_synced_lyrics)
+                    if live.synced_lyrics
+                    else ""
                 )
                 entry["plain_lyrics"] = live.plain_lyrics
                 tracks_meta[live.uri] = entry
@@ -1358,11 +1418,10 @@ class LibraryManager(GObject.Object):
             "content_rating": track.content_rating,
             "cover_path": track.cover_path,
             "cover_removed": cover_removed,
-            "synced_lyrics": [[ts, txt] for ts, txt in track.synced_lyrics],
-            "word_synced_lyrics": (
-                [[[s, e, t] for s, e, t in line] for line in track.word_synced_lyrics]
-                if track.word_synced_lyrics
-                else []
+            "lrc_raw": (
+                format_lrc_rich(track.synced_lyrics, track.word_synced_lyrics)
+                if track.synced_lyrics
+                else ""
             ),
             "plain_lyrics": track.plain_lyrics,
         }

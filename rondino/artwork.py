@@ -173,10 +173,10 @@ _FALLBACK_PALETTES = [
 ]
 
 _TEXTURE_CACHE: OrderedDict[tuple[str, int], Gdk.Texture] = OrderedDict()
-_TEXTURE_CACHE_MAX: int = 128
+_TEXTURE_CACHE_MAX: int = 48
 _FILE_TEXTURE_CACHE: OrderedDict[tuple[str, int], tuple[Gdk.Texture, int]] = OrderedDict()
 _FILE_TEXTURE_CACHE_BYTES: int = 0
-_FILE_TEXTURE_CACHE_MAX_BYTES: int = 64 * 1024 * 1024  # 64 MB RAM cap (supports HD stage covers)
+_FILE_TEXTURE_CACHE_MAX_BYTES: int = 18 * 1024 * 1024  # 18 MB RAM cap (lean & crisp)
 _CACHE_LOCK = threading.Lock()
 _IN_FLIGHT: dict[tuple[str, int], list[Callable[[Gdk.Texture | None], None]]] = {}
 _PENDING_QUEUE: deque[tuple[str, int]] = deque()
@@ -207,11 +207,22 @@ def _bucket_size(size: int) -> int:
     """Snap cover requests to 4 crisp tiers (96px lists / 256px grids / 512px banners / 1000px stage HD)."""
     if size <= 96:
         return 96
-    if size <= 320:
+    if size <= 420:
         return 256
-    if size <= 512:
+    if size <= 640:
         return 512
     return 1000
+
+
+def trim_texture_cache(target_bytes: int = 8 * 1024 * 1024) -> None:
+    """Evict least-recently-used decoded cover textures down to `target_bytes`."""
+    global _FILE_TEXTURE_CACHE_BYTES
+    with _CACHE_LOCK:
+        while _FILE_TEXTURE_CACHE_BYTES > target_bytes and len(_FILE_TEXTURE_CACHE) > 8:
+            _ev_key, (_ev_tex, ev_bytes) = _FILE_TEXTURE_CACHE.popitem(last=False)
+            _FILE_TEXTURE_CACHE_BYTES -= ev_bytes
+        while len(_TEXTURE_CACHE) > 20:
+            _TEXTURE_CACHE.popitem(last=False)
 
 
 def _get_thumb_cache_dir() -> Path:

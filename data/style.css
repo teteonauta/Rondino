@@ -8,14 +8,13 @@
 
 .floating-player-shadow {
     border-radius: 16px;
-    box-shadow: 0 6px 20px alpha(black, 0.22),
-                0 1px 3px alpha(black, 0.12);
-    transition: box-shadow 280ms ease;
+    box-shadow: 0 4px 12px alpha(black, 0.22),
+                0 1px 2px alpha(black, 0.10);
 }
 
 .rondino-content-surface.album-detail-tinted .floating-player-shadow {
-    box-shadow: 0 10px 30px alpha(black, 0.34),
-                0 2px 8px alpha(black, 0.18);
+    box-shadow: 0 6px 16px alpha(black, 0.28),
+                0 1px 4px alpha(black, 0.14);
 }
 
 .floating-player-bar {
@@ -316,8 +315,7 @@ navigation-split-view.rondino-inner-split > .sidebar-pane:backdrop {
     padding: 6px;
     border-radius: 11px;
     background-color: transparent;
-    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
-                box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: background-color 140ms ease;
 }
 
 .album-card:hover {
@@ -787,13 +785,12 @@ button.home-shelf-title-btn {
     border-radius: 14px;
     border: 1px solid alpha(@window_fg_color, 0.10);
     background-color: @card_bg_color;
-    box-shadow: 0 4px 16px alpha(black, 0.14);
-    transition: border-color 140ms ease, box-shadow 140ms ease;
+    box-shadow: 0 2px 8px alpha(black, 0.12);
+    transition: border-color 140ms ease;
 }
 
 .home-hero-slot:hover .home-hero-card {
-    border-color: alpha(@window_fg_color, 0.22);
-    box-shadow: 0 8px 22px alpha(black, 0.22);
+    border-color: alpha(@window_fg_color, 0.24);
 }
 
 .home-hero-panel {
